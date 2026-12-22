@@ -60,11 +60,28 @@ The engine and model controls are separate. A migrated installation also retains
 
 1. Leave model admission closed. Check the retirement hold before starting work. A fresh installation has an empty registry. With a hold, current runs skip and retired IDs cannot run again. For a one-time migration, verify terminal states, cleanup, leases and connector state with the original reviewed retirement release. Only that release’s `accept-retirement` command, run from its verified runtime or retained backup with the same primary home, can release the hold. Never edit the registry or manufacture a receipt.
 2. Run `check` again. `arm` is an explicit separate decision. A fresh setup never arms itself. Ordinary thread recovery settings stay unchanged.
-3. `disarm` closes new dispatches and revokes pending quota approvals. It does not cancel an in-flight turn. `inspect` shows the local charge count and outstanding lease. After a failed or uncertain send, inspect the associated run and external effects. For a terminal parent with an idle worker, `release <lease>` can clear that specific reservation while disarmed. A later `arm` repeats preflight.
+3. `disarm` closes new dispatches and revokes pending quota approvals. It does not cancel an in-flight turn. `inspect` shows the recent reservation count, pending decisions and outstanding leases. After a failed or uncertain send, inspect the associated run and external effects. For a terminal parent with an idle worker, `release <lease>` can clear that specific reservation while disarmed. A later `arm` repeats preflight.
 
 The worker disables automatic recovery, fallback and idle compaction. The loopback relay admits only the exact first request for a journaled permit, including the workflow, step, brief, provider, project and worker. The permit is spent before forwarding. Native retries, structured-output corrections and ambiguous sends cannot spend it twice. This protects the workflow dispatch path. An agent's tools and user-provided shell commands remain trusted. Never put model CLIs, nested agents or scheduling into a validation command or a brief.
 
-The shared budget allows one in-flight turn and up to ten reservations in a rolling five-hour window. A reservation conservatively counts attempts. Actual token use and cost vary. It reads `caches/delegation-quota/windows-v2.json` without refreshing it. Claude needs weekly and five-hour data. Codex requires weekly data and checks any additional reported windows. Every window must be fresh within ten minutes, have a future reset and have more than 20 percent remaining.
+## Parallel turns and local load
+
+Each independent operation can run alongside other authorized work on the same linked T3 server. There is no global turn count or fixed pool size. Only a short update of the local permit ledger is serialized. Each continuation requires its own idle transcript. The relay checks every active turn against its exact request. Unrecognized activity blocks dispatch. A provider limit leaves other providers available.
+
+Before issuing a permit, the guard checks the selected provider and samples the local machine. The worker command `check` reports `worker: "ready"` even when known turns are running. It reports `running`, `reservations`, `unconfirmed`, `quotaStops`, `providers` and `load` separately. Use `inspect` to identify a specific permit. The five-hour count is diagnostic. A long turn or a burst of simultaneous starts can still consume substantial quota between readings.
+
+Use the standalone [machine load helper](runtime/lib/machine-load.ts) before any optional local work.
+
+```ts
+import { machineLoad } from "./lib/machine-load.ts";
+
+const load = await machineLoad({ maxCpuPercent: 90, minAvailablePercent: 10 });
+if (load.ready) await runLocalJob();
+```
+
+The example shows the defaults. CPU is the busy share across all cores over about 250 ms. macOS must report normal kernel memory pressure. On Linux, the available fraction uses `MemAvailable / MemTotal`. Unknown measurements defer work. Existing workflow tasks wait in code, usually 30 seconds between load checks, without a permit or a model call. An absolute deadline can still expire. A busy machine never cancels work already sent.
+
+Quota comes from `caches/delegation-quota/windows-v2.json` and newer local T3 provider events. No provider request is made to obtain quota. Claude needs weekly and five-hour data. Codex requires weekly data and checks any additional reported window. Every window must be fresh within ten minutes, have a future reset and have more than 5 percent remaining. A reported Codex limit or spend stop blocks admission even if that event has no windows. A later balance or an omitted status does not clear a stop. An explicit false spend flag clears only the spend stop. The reader can see only the bounded local log tails from the last six hours. If a window available only in those logs becomes stale, the workflow requests an operator decision. A monitor has no reason to sample load or quota until it has concrete work.
 
 A quota stop can present a Desktop question. Check partial work, then choose to stop or authorize a single new attempt. A newer healthy quota observation can permit an early retry even before the original reset time. No timer calls a provider. Non-repeatable steps, unverified failures and uncertain receipts require inspection. A limit hit does not change recovery for ordinary threads.
 

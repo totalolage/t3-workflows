@@ -139,6 +139,20 @@ class Install(unittest.TestCase):
             self.install()
         self.assertFalse(self.live.exists())
 
+    def test_drained_parallel_ledger_only(self):
+        file = self.safety / "budget.json"
+        state = {"version":2, "armed":False, "active":[], "blocked":[], "calls":[], "failedAt":{}}
+        for change in ({"version":3}, {"armed":True}, {"active":None}, {"blocked":None},
+                       {"active":[{"token":"pending"}]}, {"blocked":[{"token":"limit"}]}):
+            save(file, {**state, **change})
+            with self.assertRaisesRegex(ValueError, "admission"):
+                self.install()
+            self.assertFalse((self.safety / "install.lock").exists())
+            self.assertFalse((self.safety / "installed.json").exists())
+        save(file, state)
+        self.install()
+        self.assertEqual(pkg.config(file), state)
+
     def test_empty_profile_without_lazy_scheduler_tables(self):
         self.db.execute("DROP TABLE cluster_messages")
         self.db.commit()

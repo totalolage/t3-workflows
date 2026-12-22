@@ -1,5 +1,7 @@
 // The stock T3 peer runs in a separate data directory on the same host.
 // Treat the peer and its single loopback route as part of model admission.
+import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { createConnection } from "node:net";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -115,13 +117,51 @@ export function registeredProject(root: string, project: string) {
   if (projects.length !== 1) throw Error("Register one matching project on the worker before dispatch.");
   return path;
 }
+
+type ActiveTurn = {
+  run?: string; step: string; thread?: string; spent: boolean; provider: string; digest: string;
+};
+
+// A peer is shared, but every unfinished provider effect must belong to one
+// spent permit. Read one snapshot, including the handoff before the primary
+// journal has learned the new worker thread ID. Never return private messages.
+export function workerReady(root: string, permits: ActiveTurn[]) {
+  const local = workerHome(root);
+  const db = new DatabaseSync(join(local,"userdata/statev2.sqlite"), {readOnly: true});
+  const refuse = () => { throw Error("Worker has unconfirmed work or automatic recovery. Inspect it before changing admission."); };
+  try {
+    db.exec("PRAGMA busy_timeout=2500; BEGIN");
+    if (db.prepare(`SELECT 1 FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL AND archived_at IS NULL AND json_extract(payload_json,'$.limitRecovery.autoResume') = 1
+        UNION ALL SELECT 1 FROM scheduled_tasks WHERE enabled=1 LIMIT 1`).get()) refuse();
+    const unfinished = db.prepare(`WITH busy(turn,thread) AS (
+        SELECT run_id,thread_id FROM orchestration_v2_projection_runs
+          WHERE completed_at IS NULL OR status NOT IN ('completed','failed','cancelled','interrupted','rolled_back')
+        UNION SELECT run_id,thread_id FROM orchestration_v2_projection_run_attempts
+          WHERE status NOT IN ('completed','failed','cancelled','interrupted','rolled_back')
+        UNION SELECT CASE WHEN effect_type='provider-turn.start' THEN json_extract(payload_json,'$.runId') END,thread_id
+          FROM orchestration_v2_effect_outbox WHERE effect_type IN ('provider-turn.start','thread-title.generate')
+          AND status NOT IN ('succeeded','failed','cancelled'))
+      SELECT b.thread, m.payload_json AS message, t.payload_json AS metadata
+      FROM busy b LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=b.turn AND r.thread_id=b.thread
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+        AND t.archived_at IS NULL AND t.deleted_at IS NULL
+      LEFT JOIN orchestration_v2_projection_turn_items m ON m.run_id=r.run_id AND m.type='user_message'`).all();
+    const available = new Set(permits.filter(p => p.spent && p.run));
+    const origin = data(root,"environment-id");
+    for (const row of unfinished) {
+      const t = JSON.parse(String(row.metadata)), text = JSON.parse(String(row.message))?.text;
+      if (typeof text !== "string" || t?.workflowRun?.environmentId !== origin || t.runtimeMode !== "auto") refuse();
+      const hash = createHash("sha256").update(text).digest("hex");
+      const match = [...available].find(p => p.digest === hash && p.run === t.workflowRun.runId &&
+        p.provider === t.modelSelection?.instanceId && (p.thread ? p.thread === row.thread : p.step === t.workflowRun.step));
+      if (!match) return refuse();
+      available.delete(match);
+    }
+    return unfinished.length;
+  } finally { db.close(); }
+}
+
 export function workerIdle(root: string) {
-  const local=workerHome(root);
-  const busy=rows(local,`SELECT
-    (SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE completed_at IS NULL OR status NOT IN ('completed','failed','cancelled','interrupted','rolled_back')) AS unfinished,
-    (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts WHERE status NOT IN ('completed','failed','cancelled','interrupted','rolled_back')) AS attempts,
-    (SELECT COUNT(*) FROM orchestration_v2_effect_outbox WHERE effect_type IN ('provider-turn.start','thread-title.generate') AND status NOT IN ('succeeded','failed','cancelled')) AS effects,
-    (SELECT COUNT(*) FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND archived_at IS NULL AND json_extract(payload_json,'$.limitRecovery.autoResume') = 1) AS automatic,
-    (SELECT COUNT(*) FROM scheduled_tasks WHERE enabled=1) AS schedules`)[0];
-  if (!busy || Object.values(busy).some(n=>n!==0)) throw Error("Worker has active or unconfirmed work. Inspect it before changing admission.");
+  workerReady(root, []);
 }

@@ -4,8 +4,9 @@ import { existsSync,realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "./run.mjs";
 import { state, cli, prepare, checkSource, identity, create, read, openRuns, settings, version } from "./prepare.mjs";
-import { workerIdle, t3home, address, verifyWorker, rows } from "../../lib/worker-v1.ts";
-import { budget } from "../../lib/model-budget-v1.ts";
+import { workerReady, workerIdle, t3home, address, verifyWorker, rows } from "../../lib/worker-v1.ts";
+import { machineLoad } from "../../lib/machine-load.ts";
+import { budget, initialLedger } from "../../lib/model-budget-v1.ts";
 import { checkQuota } from "../../lib/quota-v1.ts";
 import { registry } from "../../lib/retirement-registry.ts";
 import { admissionRun } from "../../lib/worker-evidence-v1.ts";
@@ -22,8 +23,10 @@ export function preflight(root) {
   if(versionInfo.serverVersion!==version || versionInfo.host!=="127.0.0.1" || identity(root)===link.environment)
     throw Error("Incompatible main T3 runtime");
   const providers={};
+  const file=join(state(root),"budget.json");
+  const failed=existsSync(file)?budget(root).ledger().failedAt:{};
   for (const p of ["Claude","Codex"]) {
-    try {checkQuota(root,[p],Date.now()/1000);providers[p]="ready";}
+    try {checkQuota(root,[p],Date.now()/1000,failed[p==="Claude"?"claudeAgent":"codex"]??-1);providers[p]="ready";}
     catch(error) {providers[p]=error.message;}
   }
   return {link,providers,retiring:old.length,held:retired.held};
@@ -54,11 +57,12 @@ export async function control([action,...args],root=t3home()) {
     return;
   }
   if(action==="inspect" && !args.length){
-    const ledger=existsSync(file)?read(file):null;
-    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger?.armed===true,
-      charged:ledger?.calls?.filter(at=>Date.now()/1000-at<18000).length,
-      blocked:!!ledger?.blocked, step:ledger?.active?.step, run:ledger?.active?.run, spent:ledger?.active?.spent,
-      lease:ledger?.active?.token},null,2));
+    const ledger=existsSync(file)?gate.ledger():initialLedger();
+    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger.armed,
+      charged:ledger.calls.length, blocked:ledger.blocked.map(({provider,step})=>({provider,step})),
+      leases:ledger.active.map(({step,run,spent,token,provider,uncertain})=>({
+        step,run,spent,lease:token,provider,uncertain:!!uncertain
+      }))},null,2));
     return;
   }
   if(action==="prepare" && [0,2].includes(args.length)){
@@ -80,14 +84,15 @@ export async function control([action,...args],root=t3home()) {
   if((action==="check" || action==="arm") && !args.length){
     const {link,providers,retiring,held}=preflight(root);
     await probe(link);
-    workerIdle(root);
-    const ledger=existsSync(file)?read(file):null;
-    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger?.armed===true,retiring,held,
-      outstanding:!!(ledger?.active || ledger?.blocked),worker:"idle",providers},null,2));
+    const load=await machineLoad();
+    const {running,current}=existsSync(file)?gate.inspect():{running:workerReady(root,[]),current:initialLedger()};
+    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:current.armed,retiring,held,
+      worker:"ready",running,reservations:current.active.length,quotaStops:current.blocked.length,
+      unconfirmed:current.active.filter(p=>p.uncertain).length,load,providers},null,2));
     if(action==="check") return;
     if(retiring || held) throw Error("Retire the historical runs with model dispatch closed first.");
     if(!Object.values(providers).includes("ready")) throw Error("No eligible quota readings");
-    if(!existsSync(file)) create(file,{armed:false,active:null,calls:[]});
+    if(!existsSync(file)) create(file,initialLedger());
     gate.setArmed(true,()=>{
       workerIdle(root);
       const current=preflight(root);

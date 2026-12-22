@@ -151,7 +151,7 @@ def build(tree, files, expected):
         raise
 
 
-def inactive(root):
+def stopped(root):
     directory(root)
     directory(root / "userdata")
     host = config(root / "userdata/server-runtime.json")
@@ -176,11 +176,18 @@ def inactive(root):
     budget = safety / "budget.json"
     if os.path.lexists(budget):
         gate = config(budget)
-        require(gate.get("armed") is False and gate["active"] is None and not gate.get("blocked"),
+        clear = (gate.get("version") == 2 and gate.get("active") == [] and gate.get("blocked") == []
+                 or "version" not in gate and gate.get("active", False) is None and not gate.get("blocked"))
+        require(gate.get("armed") is False and clear,
                 "Close admission and reconcile the existing lease first")
     require(not os.path.lexists(safety / "lock"), "Budget change in progress")
     require(not os.path.lexists(root / "workflow-worker/userdata/server-runtime.json"),
             "Stop the workflow worker before replacing its source")
+    return safety
+
+
+def inactive(root):
+    safety = stopped(root)
     db = root / "userdata/statev2.sqlite"
     conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
     try:
@@ -229,7 +236,7 @@ def current(tree, safety, adopt):
     return manifest(files)
 
 
-def replace(tree, staged, backup, root, expected, before):
+def replace(tree, staged, backup, root, expected, before, *, recheck=inactive):
     """Keep the live .git directory in place. Roll back each completed move on failure."""
     backup.mkdir(mode=0o700)
     saved, added = [], []
@@ -255,7 +262,7 @@ def replace(tree, staged, backup, root, expected, before):
             file.rename(tree / file.name)
             added.append(file)
         verify(tree, expected)
-        inactive(root)
+        recheck(root)
         os.replace(next_file, receipt)
     except BaseException:
         for file in reversed(added):

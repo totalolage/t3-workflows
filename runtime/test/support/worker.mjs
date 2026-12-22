@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { budget } from "../../lib/model-budget-v1.ts";
+import { budget, initialLedger } from "../../lib/model-budget-v1.ts";
 import { digest } from "../../lib/worker-evidence-v1.ts";
 
 export function workerFixture(t) {
@@ -25,8 +25,8 @@ export function workerFixture(t) {
     CREATE TABLE orchestration_v2_projection_threads(thread_id,payload_json,deleted_at,archived_at);
     CREATE TABLE orchestration_v2_projection_runs(run_id,thread_id,ordinal,status,completed_at);
     CREATE TABLE orchestration_v2_projection_turn_items(run_id,type,payload_json);
-    CREATE TABLE orchestration_v2_projection_run_attempts(status);
-    CREATE TABLE orchestration_v2_effect_outbox(effect_type,status);
+    CREATE TABLE orchestration_v2_projection_run_attempts(status,run_id,thread_id);
+    CREATE TABLE orchestration_v2_effect_outbox(effect_type,status,thread_id,payload_json);
     CREATE TABLE scheduled_tasks(enabled);
     INSERT INTO projection_projects VALUES('other-project','/fixture',null,null);`);
   const model = {instanceId:"codex",model:"gpt-6.2-sol"};
@@ -45,26 +45,26 @@ export function workerFixture(t) {
   write(worker+"/server-runtime.json",{origin:"http://127.0.0.1:31670",host:"127.0.0.1",port:31670,pid:process.pid,serverVersion:"0.1.16"});
   write(config,{autoResumeLimitedThreads:false,workflowsEnabled:false,idleCompaction:"off"});
   publish();
-  const gate = budget(root, () => clock, async () => true, () => true);
+  const gate = budget(root, () => clock, async () => true, () => true, async () => ({ready:true}));
   const admit = (permit, run="run-a") => {
     primary.prepare("INSERT INTO workflow_steps VALUES(?,?,'completed',?,'step',NULL,NULL,NULL)").run(run,"budget/admit/"+permit.step,JSON.stringify(JSON.stringify(permit)));
     return {
       clientRequestId:"workflow:"+digest(run+"/"+permit.step+"/0"),
       message:task.brief+"\n\nWorkflow dispatch "+permit.nonce+". Do this task once. Do not monitor, schedule or delegate it.",
       ...(permit.thread ? {threadId:permit.thread,mode:"queue"} :
-        {workflowRun:{runId:run,step:permit.step,environmentId:"primary"}, modelSelection:model, runtimeMode:"auto", projectId:"other-project"}),
+        {workflowRun:{runId:run,step:permit.step,environmentId:"primary"}, modelSelection:permit.model, runtimeMode:"auto", projectId:"other-project"}),
     };
   };
   const failTurn = (permit, args, failure="usage_limit", at=now) => {
     primary.prepare("INSERT INTO workflow_steps VALUES('run-a',?,'failed',NULL,'agent','worker-a','turn-a',?)").run(permit.step,peer);
     secondary.prepare("INSERT INTO orchestration_v2_projection_threads VALUES('worker-a',?,NULL,NULL)").run(JSON.stringify({
-      modelSelection:model,runtimeMode:"auto",workflowRun:{runId:"run-a",environmentId:"primary",step:permit.step}}));
+      modelSelection:permit.model,runtimeMode:"auto",workflowRun:{runId:"run-a",environmentId:"primary",step:permit.step}}));
     secondary.prepare("INSERT INTO orchestration_v2_projection_runs VALUES('turn-a','worker-a',1,'failed',?)").run(new Date(at*1000).toISOString());
     const insert = secondary.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES('turn-a',?,?)");
     insert.run("user_message",JSON.stringify({text:args.message}));
     insert.run("error",JSON.stringify({failure:{class:failure,resetAt:new Date((now+100)*1000).toISOString()}}));
   };
   return {root,peer,gate,windows,config,quota,write,state,primary,secondary,task,model,admit,failTurn,publish,
-    tick: n=>{clock+=n;},arm: (calls=[])=>write(state,{armed:true,active:null,calls}),
+    tick: n=>{clock+=n;},arm: (calls=[])=>write(state,{...initialLedger(calls),armed:true}),
     read:()=>JSON.parse(readFileSync(join(root,state)))};
 }
