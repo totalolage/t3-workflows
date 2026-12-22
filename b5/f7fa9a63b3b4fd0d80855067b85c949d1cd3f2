@@ -1,0 +1,44 @@
+README.md
+  h_7a529c697c9be7 63,67-84
+runtime/audit/runtime.json
+  h_7a529c697c9be7 12,16,22-23,37,41
+runtime/lib/machine-load.ts
+  h_7a529c697c9be7 1-185
+runtime/lib/model-budget-v1.ts
+  h_7a529c697c9be7 1,8-9,11,26-28,32,35-44,65-74,76-93,95-96,98-103,105-107,109-113,115-126,128,133-151,153-154,156-163,165-176,181-198,203-204,210-212,214-221,227,229,233-234,236-237,240,242-247,250,261,263-271,274-286,288,315,333,344
+runtime/lib/quota-events.ts
+  h_7a529c697c9be7 1-195
+runtime/lib/quota-v1.ts
+  h_7a529c697c9be7 3,9-17,32,34-35,40-65,68,71-74,77-83
+runtime/lib/worker-v1.ts
+  h_7a529c697c9be7 3-4,120-164,166
+runtime/support/worker/control.mjs
+  h_7a529c697c9be7 7-9,26-27,29,60-65,87-91,95
+runtime/test/machine-load.test.mjs
+  h_7a529c697c9be7 1-267
+runtime/test/model-budget.test.mjs
+  h_7a529c697c9be7 3,22,31,37-38,45,61-62,71,83,96,118,144,148,185,203-204,216,254,264,270,300-303,334,337,347,354,369,378,398,417,447,468,482-590
+runtime/test/parallel-budget.test.mjs
+  h_7a529c697c9be7 1-126
+runtime/test/quota-v1.test.mjs
+  h_7a529c697c9be7 3,6-7,13-17,31-48,70,72,76,113-531
+runtime/test/support/worker.mjs
+  h_7a529c697c9be7 5,28-29,48,55,61,68
+setup.py
+  h_7a529c697c9be7 154,179-181,186-190,239,265
+sources.json
+  h_7a529c697c9be7 5,16,20,26-27,41,45,55-56,59,62,71
+test_setup.py
+  h_7a529c697c9be7 142-155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b5f7fa9a63b3b4fd0d80855067b85c949d1cd3f2",
+  "prompts": {},
+  "humans": {
+    "h_7a529c697c9be7": {
+      "author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
