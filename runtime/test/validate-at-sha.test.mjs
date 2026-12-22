@@ -404,14 +404,19 @@ test("V15 the report note says the check ran past the threshold without calling 
 test("V15 processes left in the group after the shell exits are stopped once the grace passes; the result stands", async () => {
   const { dir, sha } = repo();
   const marker = join(HOME, "leftover-" + Math.random().toString(36).slice(2));
-  const t0 = Date.now();
-  const r = await go({ worktree: dir, sha, command: `(sleep 30; touch ${marker}) & echo '  Tests  2 passed (2)'` });
+  const id = "run-leftover-" + Math.random().toString(36).slice(2);
+  const t0 = performance.now();
+  // A killed sleep must never be treated as a completed timer by the subshell.
+  const r = await go({ worktree: dir, sha, command: `(sleep 30 && touch ${marker}) & echo '  Tests  2 passed (2)'` }, {}, undefined, id);
   assert.equal(r.result.verdict, "pass");
   assert.equal(r.result.exitCode, 0);
   assert.equal(r.result.leftoversStopped, true);
-  assert.ok(Date.now() - t0 < 20_000);
+  assert.ok(performance.now() - t0 < 20_000);
   await new Promise((res) => setTimeout(res, 500));
   assert.equal(existsSync(marker), false);
+  const pgid = Number(readFileSync(join(HOME, ".t3", "validate-at-sha", id, "pgid"), "utf8"));
+  assert.ok(Number.isInteger(pgid) && pgid > 1);
+  assert.throws(() => process.kill(-pgid, 0), { code: "ESRCH" });
 });
 test("V15 an explicit cancel still stops a check that is past its threshold", async () => {
   const { dir, sha } = repo();

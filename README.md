@@ -25,7 +25,8 @@ Use Node 24 and Python 3.15. Installations target the signed T3 Code 0.1.16 macO
 
 ```sh
 python3.15 -B setup.py
-python3.15 -B -m unittest -v test_setup
+python3.15 -B -m unittest -v test_setup test_versions test_online
+node --test test_registry.mjs
 (cd runtime && node --test --test-concurrency=4 test/*.test.mjs test/*.test.ts)
 (cd runtime && python3.15 -B test/dotfiles-repair.py)
 ```
@@ -34,7 +35,25 @@ python3.15 -B -m unittest -v test_setup
 
 ## Installation and upgrades
 
-Keep Workflows off. Use an existing local T3 configuration with its desktop server running. `T3CODE_HOME` defaults to `~/.t3`. Finish existing work using the installed release first. Preserve journals, subscription cursors and pending events. The installer refuses open runs, waits, pool reservations and unprocessed workflow messages. It leaves historical journals intact.
+For a managed installation, use the normal install command with the server, Workflows and the paired worker still running. Add the same `--overlay /path/to/checkout` for combined installations. `T3CODE_HOME` defaults to `~/.t3`.
+
+```sh
+python3.15 -B setup.py --install
+```
+
+New runs use the newest version of each name. Each existing run keeps its original handler, dependencies, waits, approvals and subscription. The installer checks the prior receipt, the journal and the worker interface, stages an immutable directory under `workflows/releases` and publishes one root import file. It checks the stock server's registered versions, triggers and definition revision with a short-lived read-only session, revokes the session and saves the receipt. It leaves settings, budgets and recovery unchanged.
+
+Run `python3.15 -B setup.py --prune` to remove drained versions. It uses the installed receipt. It keeps releases containing current handlers, open or paused work, unfinished cancellation cleanup, queued messages or a pinned child that a retained parent could still invoke. A durable timer protects its own run's version. An unattributed clock defers cleanup. Pruning keeps the private backup and history. From the installed directory, `node audit/inventory.mjs --json` shows current sources and `node audit/inventory.mjs --loaded --json` includes retained registrations.
+
+Verify the whole assembled release in an isolated stock server before publishing it. The offline inventory checks the supported workflow options and registrations. T3 additionally checks schemas and engine behavior. Reloading definitions in place can replay in-flight steps, so every external write needs a replay-safe receipt. The server and worker processes continue running.
+
+If interrupted, repeat the same operation with the same verified sources. `workflow-safety/online-pending.json` protects the transition. A visible version may already have new runs, so recovery verifies the saved plan and finishes it in place. If the registry, journal, receipt or source no longer agrees, leave service running and inspect the mismatch. Never delete the pending record or replace live files by hand.
+
+Ship one current version per name. Increase every version in an entrypoint whose code or local dependencies change. Keep the same workflow names between online releases. Renames, removals and incompatible worker interface changes require a separate migration plan. A refused update is not a request to stop services.
+
+### First setup
+
+On a fresh profile with the engine already off, prepare the stock server tools and the paired profile once.
 
 ```sh
 export T3CODE_HOME="$HOME/.t3"
@@ -43,7 +62,7 @@ node runtime/support/worker/control.mjs prepare
 python3.15 -B setup.py --install
 ```
 
-`prepare` creates owner-only local state, with a second stock T3 profile for workflow agent turns. It does not change primary settings. Use `--overlay` for a combined installation. To adopt a pre-existing, reviewed checkout once, add `--adopt` followed by the full reviewed Git revision. The installer compares the complete source tree against that snapshot and keeps the existing Git metadata. Subsequent installs compare the previous receipt instead. It stages the replacement, retains a private backup, and attempts rollback if verification fails. If interrupted, inspect `workflow-safety/install.lock`, the latest backup and the installation before trying again.
+`prepare` creates private local state. A cold installation checks that no prior work needs the old handlers. For one-time adoption of an existing reviewed checkout on an inactive profile, add `--adopt` and a full Git revision. The installer verifies all files and keeps the checkout metadata. Subsequent installs use the receipt. An empty enabled server with the stock tools already available also supports the online path.
 
 ## Run the worker
 
@@ -106,7 +125,7 @@ Validation uses the operating system's boot identity when reattaching. A previou
 
 ## Build a workflow
 
-Ship one version per workflow name. Drop superseded implementations after draining the old release. The [map](runtime/audit/WORKFLOWS.md) lists direct imports for each source file. Run `node audit/inventory.mjs --json` in `runtime` to see both `direct` imports and the full `dependencies` chain. The inventory rejects a second registration for a name.
+The [map](runtime/audit/WORKFLOWS.md) lists direct imports for each source file. Run `node audit/inventory.mjs --json` in `runtime` to see both `direct` imports and the full `dependencies` chain. The inventory rejects a second registration for a name.
 
 ### Current status and durable reports
 

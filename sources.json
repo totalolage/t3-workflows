@@ -1,7 +1,7 @@
 {
   "audit/WORKFLOWS.md": "265813090adc660c9ec598bb37a4b2c07ddc19e6facf72ef470f2f523788d2ee",
   "audit/check.mjs": "15bc3d8fb9a87c83033f93e6084820f17bfd5099d562dbc7120de37625dea2a1",
-  "audit/inventory.mjs": "0d316f1f4118375932b542ad3a1ded14cf3cbc04795564c75aec89d259f49ad9",
+  "audit/inventory.mjs": "1b466db438b0f741ae98658d3f6b6fbd2d91be41ef1bc6105a90aad8ad373d27",
   "audit/runtime.json": "21f26e3720ed6c18d7f330ff3477170ce9e5e7dd15cc986a1164778a522f6c92",
   "await-release-v2.ts": "93458f29c938a13c70cc788adae2af25f4a74b7fd319b75ba61ff7d2f0f560f8",
   "conversation-watch-support/events.ts": "c5ac1b90a92ff202017701e36a48162a4f9c74d59cf776f54a5d4d9d73b0720d",
@@ -73,7 +73,7 @@
   "test/support/registry.mjs": "46a6a735bff9a671cac9d35acec809b24c6a9fb80fb353ca015163299ea6084c",
   "test/support/status.mjs": "9663f66545c802eff3ee1f219b42fb2df6256dda199d3e24fab86714599c827a",
   "test/support/worker.mjs": "4b49a7426150b8acbb8b460fe9923210a321d80462658f378919d0dffa5ab3a9",
-  "test/validate-at-sha.test.mjs": "fa0c23e90710f1d481d3bb065193b56ea20ea3df481da315414f5f770df3b078",
+  "test/validate-at-sha.test.mjs": "e41b2c9998e245cd85576370f9b7a2047ac921ea6c0f13e16708f00902943509",
   "test/worker-control.test.mjs": "31f00f84cb19a16b472aa5a2019df0897e387f11520fc41a6cb3d1609cb5a38b",
   "validate-at-sha.ts": "c3c9109e1626e6a2f5d9e78324bfe8e1dccdb338f46c6f0572242ea5aff3b0a4"
 }

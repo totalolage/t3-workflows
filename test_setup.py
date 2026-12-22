@@ -116,10 +116,10 @@ class Install(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Already managed"):
             self.install(sha)
 
-    def test_enabled_open_armed_and_wrong_registry_fail(self):
-        for value in (True, "false", 0):
+    def test_malformed_settings_and_unsafe_cold_installs_fail(self):
+        for value in ("false", 0):
             save(self.data / "settings.json", {"workflowsEnabled":value})
-            with self.assertRaisesRegex(ValueError, "Disable"):
+            with self.assertRaisesRegex(ValueError, "Invalid Workflows setting"):
                 self.install()
         save(self.data / "settings.json", {})
         for ledger in ({"armed":True}, {"armed":False,"active":{"step":"one"}}, {"armed":False,"active":None,"blocked":"limit"}):

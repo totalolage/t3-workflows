@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Verify, assemble or install a T3 workflow library with an optional pinned overlay."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -159,7 +161,7 @@ def stopped(root):
             and type(host["pid"]) is int and host["pid"] > 1, "Expected the tested local T3 server")
     os.kill(host["pid"], 0)
     require(config(root / "userdata/settings.json").get("workflowsEnabled", False) is False,
-            "Disable production Workflows before installation")
+            "The cold installation was superseded by a live server. Rerun --install")
     safety = root / "workflow-safety"
     directory(safety, private=True)
     mutex = safety / "budget-mutex.sqlite"
@@ -273,10 +275,40 @@ def replace(tree, staged, backup, root, expected, before, *, recheck=inactive):
         raise
 
 
-def install(root, files, expected, adopt=None):
+@contextmanager
+def install_guard(root):
+    """Mutual exclusion without leaving a stale online lock on shutdown."""
     directory(root)
     safety = root / "workflow-safety"
     safety.mkdir(mode=0o700, exist_ok=True)
+    directory(safety, private=True)
+    fd = os.open(safety / "installer-mutex", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        require(stat.S_ISREG(os.fstat(fd).st_mode), "Invalid installer mutex")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("An installation is in progress") from exc
+        yield safety
+    finally:
+        os.close(fd)
+
+
+def install(root, files, expected, adopt=None):
+    with install_guard(root) as safety:
+        return install_locked(root, files, expected, adopt, safety)
+
+
+def install_locked(root, files, expected, adopt, safety):
+    enabled = config(root / "userdata/settings.json").get("workflowsEnabled", False)
+    require(type(enabled) is bool, "Invalid Workflows setting")
+    if enabled:
+        from online import update
+        return update(root, files, expected, adopt)
+
+    # A cold install remains available for an unused home. An interactive
+    # update never enters this branch, even on a busy server.
+    require(not os.path.lexists(safety / "online-pending.json"), "Finish the pending online update")
     inactive(root)
     lock = safety / "install.lock"
     lock.mkdir(mode=0o700)
@@ -305,11 +337,16 @@ def main():
     parser.add_argument("--overlay", type=Path, help="Checkout containing overlay.json and private runtime additions")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--out", type=Path, help="Assemble into a new directory")
-    group.add_argument("--install", action="store_true", help="Replace a disabled, unchanged installation")
+    group.add_argument("--install", action="store_true", help="Install or update in place. Keep running versions available on an enabled server")
+    group.add_argument("--prune", action="store_true", help="Remove only drained releases from an online installation")
     parser.add_argument("--adopt", help="Full commit of the one-time reviewed existing local source")
     args = parser.parse_args()
     require(args.install or not args.adopt, "--adopt requires --install")
     os.umask(0o077)
+    if args.prune:
+        from online import cleanup
+        require(not args.overlay, "Cleanup uses only the installed receipt")
+        return cleanup(Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3")).resolve(strict=True))
     files, expected = select(HERE, args.overlay.resolve(strict=True) if args.overlay else None)
     if args.install:
         root = Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3")).resolve(strict=True)
