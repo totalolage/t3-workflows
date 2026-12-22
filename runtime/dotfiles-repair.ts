@@ -1,3 +1,4 @@
+import { createStatus } from "./lib/status1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 // Run manually when a repair is needed. Only check and repair the local installation.
 import { execFile } from "node:child_process";
@@ -10,8 +11,10 @@ const enabled = store.entry("dotfiles-repair/enabled", Schema.Boolean);
 const last = store.entry("dotfiles-repair/last", Schema.String);
 
 workflow("dotfiles-repair", {
-  version: 3, concurrency: 1, payload: Tick,
+  version: 4, concurrency: 1, payload: Tick,
 }, Effect.fn(function* () {
+  const status = createStatus("Dotfiles");
+  yield* status("working", "Checking the local installation");
   const result = yield* step("reconcile", { returns: Schema.String }, Effect.gen(function* () {
     if (!Option.getOrElse(yield* enabled.get, () => false)) return "disabled";
     return yield* Effect.promise(async () => {
@@ -30,6 +33,13 @@ workflow("dotfiles-repair", {
       }
     });
   }));
+  const blocked = result.startsWith("blocked:");
+  const text = result === "disabled" ? "Local repairs are disabled"
+    : result.startsWith("deferred:") ? "Repair deferred"
+    : blocked ? "Installation needs attention"
+    : result.startsWith("repaired") ? "Installation repaired"
+    : result.startsWith("healthy") ? "Installation is healthy" : "Installation check finished";
+  yield* status(blocked ? "blocked" : "done", text);
   if (result === "disabled" || result === "deferred: sync in progress") return yield* skip(result);
   const state = result.replace(/ \((Claude|all) usage unavailable\)$/, "");
   const changed = yield* step("record", { returns: Schema.Boolean }, store.transaction(Effect.gen(function* () {
@@ -40,6 +50,6 @@ workflow("dotfiles-repair", {
   })));
   if (!changed && !result.startsWith("repaired")) return yield* skip(result);
   yield* title("Dotfiles · " + result);
-  if (result.startsWith("blocked:")) return yield* T3.stop(result);
+  if (blocked) return yield* T3.stop(result);
   return result;
 }));

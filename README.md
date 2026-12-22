@@ -108,7 +108,35 @@ Validation uses the operating system's boot identity when reattaching. A previou
 
 Ship one version per workflow name. Drop superseded implementations after draining the old release. The [map](runtime/audit/WORKFLOWS.md) lists direct imports for each source file. Run `node audit/inventory.mjs --json` in `runtime` to see both `direct` imports and the full `dependencies` chain. The inventory rejects a second registration for a name.
 
-Use [`safeRuntime(T3)`](runtime/lib/runtime-v1.ts) for every registration and agent call. Give one action a stable cause and step name. Use [`note`](runtime/lib/report1.ts) for visible progress and `ask` for a decision. A long note stores the complete text in a private file under `workflow-reports` and journals a short reference. Use [`droneAgent`](runtime/lib/drone1.ts) for one mechanical operation with explicit inputs. The helper has no fallback. For example, inside a workflow body with a concrete failed check and a registered project, use
+### Current status and durable reports
+
+Use [`createStatus`](runtime/lib/status1.ts) once inside each workflow body. Write a short, plain-English status before the first long wait and whenever the situation changes. Compute it from the request and recorded results. A quiet wake adds no record. Never fetch data or call a model for the sidebar.
+
+```ts
+import { createStatus } from "./lib/status1.ts";
+import { safeRuntime } from "./lib/runtime-v1.ts";
+
+const { workflow, tracking, wait } = safeRuntime(T3);
+
+// Inside a serial workflow body, after the checks were confirmed
+const status = createStatus("PR #" + p.pr);
+const { step, agent } = tracking(status);
+yield* status("waiting", "Checks passed, waiting for a review", {
+  facts: [{ label: "Checks", value: "Passed", ok: true }],
+});
+```
+
+Use the returned `step` for reconnecting reads and `agent` for guarded work. A retry or a busy worker temporarily shows a wait and restores the previous phase when work can continue. Prefer one serial writer. Independent parallel writers need separate, deterministic branch names, such as `createStatus("Build", "lint")`. Recreate them in the same place on replay. The clock runs inside the durable status step.
+
+Each completed `status/<slug>` is a full `t3wf/status` v1 snapshot. Read the latest in journal order. It includes `about`, `now`, `at` and `state` (`working`, `waiting`, `blocked` or `done`). Reserve `blocked` for work requiring outside help. Keep identifiers, message contents, log output and hashes out of display text. A fact's `ok` is `null` when unknown or neutral. Omitted facts and watches clear previous ones.
+
+Include `watch` only after confirming the subscription channel. `monitorOnly` joins a pure watch to the subscription row. Enable `controls` only when the workflow honours pause, resume and cancel. Set `cancelStopsRun` when cancellation ends monitoring. The frontend gives native decisions, pauses, errors and terminal state priority, including when a forced stop prevents a final record. An ended run has no controls.
+
+Keep durable evidence in notes, such as a release link, coverage gap or handoff. Preserve notes used for routing, including the original subscriber announcement on a shared conversation. A status change alone should never fill the reports inbox.
+
+### Decisions and evidence
+
+Use [`safeRuntime(T3)`](runtime/lib/runtime-v1.ts) for every registration and agent call. Give one action a stable cause and step name. Use [`note`](runtime/lib/report1.ts) for evidence the reader will need later and `ask` for a decision. A long note stores the complete text in a private file under `workflow-reports` and journals a short reference. Use [`droneAgent`](runtime/lib/drone1.ts) for one mechanical operation with explicit inputs. The helper has no fallback. For example, inside a workflow body with a concrete failed check and a registered project, use
 
 ```ts
 import { droneAgent } from "./lib/drone1.ts";

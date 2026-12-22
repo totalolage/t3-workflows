@@ -170,7 +170,7 @@ function harness(f, opts={}) {
       return {outcome:"done",value:"answer",thread:{threadId:"worker-a",environment:f.peer}};
     })},
   };
-  return {agent:guardedAgent(host,f.gate),journal,turns,decisions};
+  return {host,agent:guardedAgent(host,f.gate,opts.status),journal,turns,decisions};
 }
 test("a completed receipt can replay, but an interrupted reservation alone can never send",async t=>{
   const f=fixture(t);f.arm();
@@ -587,4 +587,33 @@ test("a transient worker readiness failure waits without a permit and then sampl
     assert.deepEqual(h.turns,["resume"]);
     assert.equal(waits,1);
   }
+});
+
+test("readiness waits keep the task and restore it before admission without an extra dispatch",async t=>{
+  const {createStatus}=await import("../lib/status1.ts");
+  const f=fixture(t);
+  f.arm();
+  const status=createStatus("Build");
+  let remaining=2;
+  const real=f.gate.startupDelay;
+  f.gate.startupDelay=(...args)=>remaining-- > 0 ? 60000 : real(...args);
+  const h=harness(f,{status,wake(){
+    const latest=[...h.journal.values()].filter(row=>row?.schema==="t3wf/status").at(-1);
+    assert.equal(latest.now,"Waiting for a worker to be ready");
+    assert.equal(latest.state,"waiting");
+    assert.equal(latest.about,"Build");
+    assert.deepEqual(h.turns,[]);
+    assert.equal(f.read().active.length,0);
+  }});
+  const previous=globalThis.T3;
+  globalThis.T3=h.host;
+  try {
+    await status("working","Checking the build").run();
+    await h.agent("build",f.task).run();
+    const keys=[...h.journal.keys()];
+    assert.deepEqual(keys.filter(n=>n.startsWith("status/")),["status/1","status/2","status/3"]);
+    assert.equal(h.journal.get("status/3").now,"Checking the build");
+    assert.ok(keys.indexOf("status/3")<keys.indexOf("budget/admit/build"));
+    assert.deepEqual(h.turns,["build"]);
+  } finally {globalThis.T3=previous;}
 });

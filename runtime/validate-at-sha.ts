@@ -1,3 +1,4 @@
+import { createStatus } from "./lib/status1.ts";
 import { bootId } from "./lib/boot-v1.ts";
 import { validationDisconnected } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
@@ -69,7 +70,7 @@ import { join } from "node:path";
 import { createParser, logTail, masksExit, slug, verdictOf } from "./lib/vas4-pure.ts";
 import { note } from "./lib/report1.ts";
 
-const { workflow, step, agent, title, tags, within, stop } = safeRuntime(T3);
+const { workflow, step, tracking, title, tags, within, stop } = safeRuntime(T3);
 const NAME = "validate-at-sha";
 const POOL = "validate-at-sha";
 
@@ -324,7 +325,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 16,
+    version: 17,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.
@@ -372,10 +373,15 @@ export const validateAtSha = workflow(
       };
     };
 
+    // The label may be a command or contain a private path. Keep it in the detailed report.
+    const status = createStatus("Validation");
+    const { agent } = tracking(status);
+    yield* status("waiting", "Waiting for a validation slot");
     const ran = yield* within(
       POOL,
       { limit: 1 },
       Effect.gen(function* () {
+        yield* status("working", "Checking the revision");
         const started = yield* step(
           "launch",
           { returns: Schema.Struct({ logPath: Schema.String, refused: Schema.NullOr(Ran) }) },
@@ -415,6 +421,8 @@ export const validateAtSha = workflow(
           const note = !pr ? "" : pr.state === "quiet" && pr.lastActivityAt ? `past ${pr.thresholdMinutes} min, no output or CPU since ${pr.lastActivityAt.slice(11, 16)}Z` : `past ${pr.thresholdMinutes} min, progressing`;
           if (note !== shown) {
             shown = note;
+            yield* status("working", pr?.state === "quiet" ? "No recent validation activity"
+              : pr?.state === "progressing" ? "Validation is making progress" : "Checking the revision");
             yield* title(`${label} @ ${p.sha.slice(0, 10)}${note ? ` (${note})` : ""}`);
           }
         }
@@ -427,6 +435,7 @@ export const validateAtSha = workflow(
       (ran.tests?.failed ?? 0) > 0 || (ran.tasks?.failed ?? 0) > 0;
     if (ran.verdict === "fail" && ran.logPath && confirmedFailure) {
       const tail = yield* step("log-tail", { returns: Schema.String }, Effect.sync(() => existsSync(ran.logPath!) ? logTail(readTail(ran.logPath!, 120_000), 60_000) : "(no log)"));
+      yield* status("working", "Investigating validation failures");
       const t = yield* agent.try("triage", {
         // Transient validation worktrees are not registered projects on the linked worker.
         project: p.project ?? join(t3home(), "scratch"),
@@ -474,6 +483,14 @@ export const validateAtSha = workflow(
       const text = lines.join("\n");
       yield* note({ workflow: NAME, runId: run.id, step: "report", ...(p.ownerThread ? { thread: p.ownerThread } : {}) }, text.length > 6000 ? `${text.slice(0, 5990)}\n…` : text, result.verdict === "pass" ? "done" : "failed");
     }
+    const passed = ran.verdict === "pass";
+    const unconfirmed = ran.verdict === "precondition" ||
+      (ran.verdict === "fail" && ran.exitCode === null && !confirmedFailure);
+    yield* status(unconfirmed ? "blocked" : "done", unconfirmed ? "Validation could not be confirmed"
+      : passed ? "Validation passed" : "Validation failed", {
+      facts: [{ label: "Result", value: unconfirmed ? "Inconclusive" : passed ? "Passed" : "Failed",
+        ok: unconfirmed ? null : passed }],
+    });
     return result;
   }),
 );

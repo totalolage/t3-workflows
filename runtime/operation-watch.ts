@@ -1,3 +1,4 @@
+import { createStatus } from "./lib/status1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 // Enable after review with t3 workflow store set operation-watch/enabled true.
 // The clock only schedules assessments. A slow checker cannot block checks of other workers.
@@ -18,7 +19,7 @@ const Reading = Schema.Struct({
 const inventory = () => Effect.tryPromise({ try: () => activeOperations(), catch: () => new Error("Cannot read local workflow progress") });
 const on = () => Effect.map(enabled.get, v => Option.isSome(v) && v.value);
 
-export const check = workflow("operation-check", { version: 2, payload: Target }, Effect.fn(function* (p: typeof Target.Type) {
+export const check = workflow("operation-check", { version: 3, payload: Target }, Effect.fn(function* (p: typeof Target.Type) {
   const state = store.entry("operation-watch/sample/" + p.id, State);
   const reading = yield* step("observe", { returns: Schema.NullOr(Reading) }, Effect.gen(function* () {
     if (!(yield* on())) return null;
@@ -49,6 +50,11 @@ export const check = workflow("operation-check", { version: 2, payload: Target }
   }));
   if (quietMinutes !== null) {
     yield* title("Possible stall · " + reading.label);
+    // Quiet observations are skipped. Only surface the first indication of a stall.
+    const status = createStatus("Operation progress");
+    yield* status("blocked", "No recent activity detected", {
+      facts: [{label: "Minutes without activity", value: String(quietMinutes), ok: null}],
+    });
     return yield* stop(`${reading.label} has shown no recorded activity for ${quietMinutes} minutes. Check the original run for a pending tool or delegate before intervening. The operation continues.` +
       (reading.current.kind === "validation" ? " It holds the shared validation slot." : ""));
   }
@@ -56,7 +62,7 @@ export const check = workflow("operation-check", { version: 2, payload: Target }
 }));
 
 export const clock = workflow("operation-watch", {
-  version: 2, concurrency: 1, payload: Tick, triggers: [every("5 minutes")],
+  version: 3, concurrency: 1, payload: Tick, triggers: [every("5 minutes")],
 }, Effect.fn(function* () {
   const scheduled = yield* step("scan", { returns: Schema.Number }, Effect.gen(function* () {
     if (!(yield* on())) return 0;
@@ -79,5 +85,9 @@ export const clock = workflow("operation-watch", {
     return count;
   }));
   if (!scheduled) return yield* skip("No progress checks due");
+  const status = createStatus("Operation progress");
+  yield* status("done", scheduled === 1 ? "Progress check scheduled" : "Progress checks scheduled", {
+    facts: [{label: "Checks scheduled", value: String(scheduled), ok: null}],
+  });
   return scheduled;
 }));

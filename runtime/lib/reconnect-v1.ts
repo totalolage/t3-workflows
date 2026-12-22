@@ -1,3 +1,4 @@
+import type { StatusReporter } from "./status1.ts";
 // An explicit policy for a read or a request with an idempotency check. Never
 // replay a model call, arbitrary subprocess or unconfirmed external write here.
 const transport = /\b(?:EAI_AGAIN|ENETDOWN|ENETUNREACH|ENETRESET|ECONNABORTED|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|EHOSTDOWN|ENOTFOUND|UND_ERR_(?:CONNECT_TIMEOUT|SOCKET|HEADERS_TIMEOUT))\b/i;
@@ -76,7 +77,7 @@ type Policy = true | {
 // Keep the original name, success codec and result for existing journals. Only
 // a transport failure generates another key. A restart during a delay reuses the
 // stored failure and the original durable timer, including time spent powered off.
-export function reconnectingSteps(host: typeof T3) {
+export function reconnectingSteps(host: typeof T3, status?: StatusReporter) {
   function run(optional: boolean, name: string, options: any, body: any) {
     const { reconnect, ...opts } = options;
     const call = optional ? host.step.try : host.step;
@@ -100,18 +101,25 @@ export function reconnectingSteps(host: typeof T3) {
           return yield* expire();
         if (optional) {
           const attempt = yield* host.step.try(key, opts, body);
-          if (attempt.outcome === "done" || !disconnected(attempt.reason)) return attempt;
+          if (attempt.outcome === "done" || !disconnected(attempt.reason)) {
+            if (n && status) yield* status.restore();
+            return attempt;
+          }
         } else {
           const returns = Schema.Union([Schema.Struct({ _tag: Schema.Literals([marker]) }), opts.returns]);
           const result = yield* host.step(key, { ...opts, returns }, Effect.catch(body, (e: unknown) =>
             disconnected(e) ? Effect.succeed({ _tag: marker }) : Effect.fail(e)));
-          if (result?._tag !== marker) return result;
+          if (result?._tag !== marker) {
+            if (n && status) yield* status.restore();
+            return result;
+          }
         }
         let delay = retryDelay(n + 1);
         if (end != null) {
           delay = Math.min(delay, yield* remaining(key + "/remaining"));
           if (!(delay > 0)) return yield* expire();
         }
+        if (status) yield* status.hold("Waiting for the connection to recover");
         yield* host.sleep("offline/" + (n + 1) + "/" + name, Duration.millis(delay));
       }
     });

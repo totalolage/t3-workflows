@@ -18,6 +18,7 @@ test("all workflow entry points go through the shared admission and retirement p
   const entries = JSON.parse(run("audit/inventory.mjs", "--json"));
   for (const [file, { dependencies, direct }] of Object.entries(entries)) {
     assert.ok(direct.includes("lib/runtime-v1.ts"), file);
+    assert.ok(direct.includes("lib/status1.ts"), file + " has no workflow status");
     assert.ok(direct.every(path => dependencies.includes(path)), file);
     for (const library of ["runtime-v1","model-budget-v1","retire-v1"]) {
       assert.ok(dependencies.includes("lib/"+library+".ts"), file+" is missing "+library);

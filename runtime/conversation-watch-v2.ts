@@ -4,7 +4,9 @@ import { DRONE } from "./lib/drone1.ts";
 import { acknowledge, persistBatch } from "./lib/pending-v1.ts";
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
-// Conversation-watch v14. Exangelos supplies events and T3 classifies their excerpts.
+// Conversation-watch v15. Exangelos supplies events and T3 classifies their excerpts.
+// Records its situation in plain words (lib/status1.ts), only from results already journaled. A person's pause is not a
+// status: the subscription shows it. The announce note stays: topic tooling reads it.
 // Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch with no resume, renew or replacement until a
 // person resumes it; a cancel records itself under monitor-control/conversation-watch/<run>, records a report once and
 // stops with reason "cancelled: ..."; a backlog pause is drained from the stored events, acknowledged, then resumed
@@ -26,6 +28,7 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 // that is no longer live loses it to the next claimant.
 //
 import { note as workflowNote } from "./lib/report1.ts";
+import { createStatus } from "./lib/status1.ts";
 import { ack, cancelOwn, Wake, type WakeEvent } from "./lib/exangelos.ts";
 import { Sub2, retireLegacy, Retired, releaseLease, Admission } from "./lib/v2g-xng.ts";
 import { claimLeaseStrict } from "./lib/lease-strict.ts";
@@ -35,7 +38,7 @@ import { conversationArgs, conversationTag, TEAMS_NOTE } from "./lib/v2h-pure.ts
 import { Health, finalObservation, guardSubscribe, pullBacklog, recordCancel, retargetUnlessCancelled, upkeepConversation } from "./lib/ml2-xng.ts";
 import { actionBy, backlogRange, isBacklog, isCancelled, isHeld, isLifecycle, isStalled, RESUMED, stopWho, whoText } from "./lib/ml2-pure.ts";
 
-const { workflow, step, agent, ask, wait, sleep, title, tags, stop, skip, store } = safeRuntime(T3);
+const { workflow, step, tracking, ask, wait, sleep, title, tags, stop, skip, store } = safeRuntime(T3);
 
 const RETRY = { times: 4, schedule: Schedule.exponential("10 seconds") };
 const NAME = "conversation-watch";
@@ -93,6 +96,8 @@ const cardTitle = (context: string, subject: string, reminder: boolean, delay: s
 const Clock = Schema.Struct({ now: Schema.Number, untilMs: Schema.NullOr(Schema.Number), openInMs: Schema.Number });
 
 const what = (p: Payload) => p.label ?? `${p.connector} ${p.selection}`;
+const service = (connector: string) => connector === "teams" ? "Teams" : "Slack";
+const aboutOf = (p: Payload) => topicText(p.label ?? "").trim() || `${service(p.connector)} conversation`;
 const lastSummary = (runId: string) => store.entry(`${NAME}/last/${runId}`, Schema.String);
 
 const Topic = Schema.Struct({ intent: Schema.String, enabled: Schema.Boolean });
@@ -115,7 +120,7 @@ const TopicQuestion = Schema.Struct({
 });
 // One independent decision per matching owner. Never suspend the connector loop for a person's answer.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 1, payload: TopicQuestion, asks: { question: "Conversation request" },
+  version: 2, payload: TopicQuestion, asks: { question: "Conversation request" },
 }, Effect.fn(function* (p: typeof TopicQuestion.Type) {
   const entry = store.entry(topicPrefix(p.parent) + p.owner, Topic);
   const same = (v: Option.Option<typeof Topic.Type>) => Option.isSome(v) ? v.value.enabled && v.value.intent === p.intent : false;
@@ -123,21 +128,38 @@ export const conversationTopicQuestion = workflow("conversation-topic-question",
   yield* tags([`owner:${p.owner}`, `watch:${p.parent}`]);
   const source = topicLink(p.source);
   yield* T3.subject(source === "[link withheld]" ? { threadId: p.owner } : source);
-  if (!(yield* active("current"))) return yield* skip("topic changed");
+  const status = createStatus(`${service(p.subject)} request`);
+  yield* status("working", "Checking the request");
+  if (!(yield* active("current"))) {
+    yield* status("done", "The watched topic changed");
+    return yield* skip("topic changed");
+  }
   for (const again of [false, true]) {
+    yield* status("waiting", "Waiting for the request to be handled");
     const answer = yield* ask(again ? "reminder" : "question", {
       kind: "question", title: `${again ? "Reminder — " : ""}${p.request} (${p.subject}). Handled dismisses this without replying. ${again ? "" : "Remind tomorrow asks again in " + p.delay + ". "}Stop watching unsubscribes only this topic.`,
       choices: again ? ["handled", "stop watching"] : ["handled", "remind tomorrow", "stop watching"],
       data: { body: p.source, ownerThread: p.owner, run: p.parent }, timeout: again ? "2 days" : "1 day",
     });
-    if (Option.isNone(answer)) return;
-    if (answer.value.choice === "stop watching") {
-      yield* step("unsubscribe", { returns: Schema.Void }, Effect.asVoid(entry.update(v => same(v) ? { intent: p.intent, enabled: false } : Option.isSome(v) ? v.value : undefined)));
+    if (Option.isNone(answer)) {
+      yield* status("done", "Request closed without an answer");
       return;
     }
-    if (again || answer.value.choice !== "remind tomorrow") return;
+    if (answer.value.choice === "stop watching") {
+      yield* step("unsubscribe", { returns: Schema.Void }, Effect.asVoid(entry.update(v => same(v) ? { intent: p.intent, enabled: false } : Option.isSome(v) ? v.value : undefined)));
+      yield* status("done", "Request closed");
+      return;
+    }
+    if (again || answer.value.choice !== "remind tomorrow") {
+      yield* status("done", "Request marked as handled");
+      return;
+    }
+    yield* status("waiting", "Waiting to show the reminder");
     yield* sleep("defer", p.delay);
-    if (!(yield* active("still-current"))) return;
+    if (!(yield* active("still-current"))) {
+      yield* status("done", "The watched topic changed");
+      return;
+    }
   }
 }));
 
@@ -164,13 +186,18 @@ const onEnd = (_p: Payload, end: { id: string }) =>
 
 const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   yield* title(`Watch: ${what(p)}`);
+  const status = createStatus(aboutOf(p));
+  const { step, agent } = tracking(status);
+  yield* status("working", "Starting the conversation watch");
   const shared = !!p.ownerThread;
   const ownerTags = p.ownerThread ? [`owner:${p.ownerThread}`] : [];
   if (ownerTags.length) yield* tags([NAME, p.connector, ...ownerTags]);
   if (p.ownerThread) yield* T3.subject(/^https:\/\//i.test(p.selection) ? p.selection : { threadId: p.ownerThread });
-  const admission = { until: p.until, onDeadline: (step: string) =>
-    workflowNote({ workflow: NAME, runId: run.id, step: "setup-gap", thread: p.ownerThread },
-      "Coverage gap during " + step + ". The connection did not recover before the watch deadline. Check the conversation for missed messages.", "warn") };
+  const admission = { until: p.until, onDeadline: (step: string) => Effect.gen(function* () {
+    yield* workflowNote({ workflow: NAME, runId: run.id, step: "setup-gap", thread: p.ownerThread },
+      "Coverage gap during " + step + ". The connection did not recover before the watch deadline. Check the conversation for missed messages.", "warn");
+    yield* status("done", "Could not start the watch before its deadline");
+  }) };
   const channel = `wake-${run.id}`;
 
   const options = { runId: run.id, workflow: NAME, connector: p.connector, args: conversationArgs(p), intent: `${p.intent} (workflow ${NAME})`, until: p.until, similarOk: p.replaces ? [...p.replaces] : undefined };
@@ -180,12 +207,18 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     guardSubscribe({ workflow: NAME, runId: run.id, connector: p.connector }, subscribePull(options)),
   );
   // Exangelos refused the subscription as a near-duplicate of another live run's: that run watches the conversation.
-  if (sub.duplicateOf) return yield* skip(`run ${sub.duplicateOf} already watches ${what(p)}`);
+  if (sub.duplicateOf) {
+    yield* status("done", "Already watched by another run");
+    return yield* skip(`run ${sub.duplicateOf} already watches ${what(p)}`);
+  }
   const tag = conversationTag(sub.subject);
   yield* tags([NAME, p.connector, tag, ...ownerTags]);
   // One watcher per conversation: the run that claims the lease first watches it; a run that finds a live holder skips.
   const admit = yield* step("admit", { reconnect: admission, returns: Admission, retry: RETRY }, claimLeaseStrict({ workflow: NAME, subject: sub.subject, runId: run.id }));
-  if (!admit.admitted) return yield* skip(`run ${admit.holder} already watches ${sub.subject}`);
+  if (!admit.admitted) {
+    yield* status("done", "Already watched by another run");
+    return yield* skip(`run ${admit.holder} already watches ${sub.subject}`);
+  }
   // The subscription was made pull-only so it wakes nobody until this run holds the lease: another lease user that
   // checks in between finds no delivering watcher it would have to step aside for. Only now does it wake this run.
   const target = yield* step("retarget", { reconnect: admission, returns: Schema.String, retry: RETRY }, retargetUnlessCancelled({ sub: sub.id, runId: run.id, workflow: NAME, channel }));
@@ -194,9 +227,16 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     yield* step("record-cancel", { returns: Schema.Void }, recordCancel(NAME, run.id, { connector: p.connector, subject: sub.subject, subscription: sub.id, by }));
     yield* workflowNote({ workflow: NAME, runId: run.id, step: "cancelled-before-start", thread: p.ownerThread },
       `Watch cancelled before intake\n\nExangelos subscription ${sub.id} was cancelled by ${whoText(by)}.`, "warn");
+    yield* status("done", "Watch cancelled before it started");
     return yield* stop(`cancelled: Exangelos subscription ${sub.id} was cancelled by ${stopWho(by)} before the watch started`);
   }
 
+  // Only now does the subscription wake this run's channel.
+  const situation = (state: "waiting" | "working" | "blocked" | "done", now: string) => status(state, now, {
+    // An ended run stays joined to its subscription but no longer honours the controls.
+    watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: p.connector },
+  });
+  let gap = false; // a coverage warning was recorded, so the end must not read as a complete watch
   yield* step("started", { returns: Schema.Number }, Effect.sync(() => Date.now()));
   if (p.ownerThread) {
     const owner = store.entry(topicPrefix(run.id) + p.ownerThread, Topic);
@@ -214,6 +254,10 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
           text.slice(0, 3500), "warn");
       }
     });
+  const gapNote = (name: string, text: string) => {
+    gap = true;
+    return statusNote(name, text);
+  };
   const conversation = shared ? `the ${p.connector} conversation` : what(p);
   const summarize = (events: ReadonlyArray<WakeEvent>) => summaryBrief(p.intent, events);
   // Each summary receives a fresh thread with only the batch excerpts.
@@ -267,6 +311,7 @@ New events:
 ${JSON.stringify(batch, null, 2)}
 \`\`\`
 ${cardInstructions}`;
+    yield* situation("working", "Sorting new messages");
     const { value: result } = yield* agent(`route-events-${name}`, {
       ...reader, project: p.project ?? scratchProject(), title: `Route events: ${what(p)}`, brief, returns: TopicResult,
     });
@@ -331,19 +376,21 @@ ${cardInstructions}`;
       if (!acceptsWake(wake, current, p.connector, sub.subject)) return;
       if (cutoffGaps.has(current)) return;
       const late = p.until && (yield* step(`late-${at}`, { returns: Schema.Boolean }, Effect.sync(() => Date.now() >= Date.parse(p.until!))));
-      const { part: t, gap } = segmentAtCutoff(handled, wake, late ? p.until : undefined);
-      if (gap) {
+      const { part: t, gap: cutoff } = segmentAtCutoff(handled, wake, late ? p.until : undefined);
+      if (cutoff) {
         cutoffGaps.add(current);
-        yield* statusNote("cutoff-gap-" + at, gap);
+        yield* gapNote("cutoff-gap-" + at, cutoff);
       }
       if (!t) return;
-      batch = batch.concat(excerpts(t.fresh, p));
+      const kept = excerpts(t.fresh, p);
+      batch = batch.concat(kept);
+      if (kept.length) yield* situation("working", "Collecting new messages");
       if (t.real) { batchReal = true; recoveries = 0; }
       // A hand-sent wake (source "manual", e.g. a test or a re-check) has no Exangelos events to acknowledge, and its
       // event numbers must not move the cursor that real events are judged by.
       if (t.ack) yield* persistBatch(at, wake.subscription, t.through, t.fresh);
       if (t.ack) yield* acknowledge(at, wake.subscription, p.until,
-        step(`ack-${at}`, { reconnect: true, returns: Schema.Void, retry: RETRY }, ack(wake.subscription, t.through)), statusNote);
+        step(`ack-${at}`, { reconnect: true, returns: Schema.Void, retry: RETRY }, ack(wake.subscription, t.through)), gapNote);
       if (t.advance) handled.set(wake.subscription, t.through);
     });
 
@@ -362,8 +409,10 @@ ${cardInstructions}`;
   // A deadline alone must never start a reader.
   const finish = Effect.fn(function* (reason: string) {
     if (reason === "until passed") {
+      yield* situation("working", "Checking for final messages");
       yield* drain("final", null, "1 second");
       const last = yield* step.try("final-observation", { returns: Schema.String, retry: RETRY }, finalObservation(current));
+      if (last.outcome !== "done" || last.value !== "active") gap = true;
       if (last.outcome !== "done" || last.value === "missing") {
         yield* statusNote("final-outage", `Could not verify connector coverage for ${conversation} at the deadline.`);
       } else if (last.value === "backlog") {
@@ -375,23 +424,29 @@ ${cardInstructions}`;
         yield* statusNote("final-outage", `Coverage impaired for ${conversation} (${current}). Connector reads have failed since ${last.value.slice(7)}. The watch has reached its deadline.`);
       }
     }
+    const ended = () => situation("done", reason === "Stopped by user" ? "Stopped on request"
+      : gap ? "Watch ended; messages may be missing"
+      : reason === "wake limit" ? "Watch limit reached" : "Watch period ended");
     if (shared) {
       if (batch.length) yield* routeBatch("final");
+      yield* ended();
       return yield* stop(reason);
     }
     if (batch.length) {
       const brief = summarize(batch) + secretGuard;
+      yield* situation("working", "Summarizing the final messages");
       const final = yield* agent("pending-events", {
         ...reader, project: p.project ?? scratchProject(), title: `Watch: ${what(p)}`, brief, returns: Summary,
       });
       if (final.value.report) yield* direct("final-deliver", `Pending events for ${what(p)} (${reason}):\n\n${topicText(final.value.summary)}`);
     }
+    yield* ended();
     return yield* stop(reason);
   });
   const reconnectWatch = { until: p.until, onDeadline: (step: string) => Effect.gen(function* () {
     const message = "Coverage gap on " + current + " during " + step +
       ". The connection did not recover before the deadline. Messages in the connector backlog may be missing.";
-    yield* statusNote("offline-deadline", message);
+    yield* gapNote("offline-deadline", message);
     return yield* finish("until passed");
   }) };
 
@@ -410,6 +465,7 @@ ${cardInstructions}`;
 
     // Batch until the window opens; wakes keep buffering on the channel meanwhile, and are taken in before summarising.
     if (batch.length && clock.openInMs > 0) {
+      yield* situation("waiting", "Holding new messages until working hours");
       yield* sleep(`window-${i}`, Duration.millis(left === null ? clock.openInMs : Math.min(clock.openInMs, left)));
       yield* drain(`late-${i}`, null, "1 second");
       continue;
@@ -423,6 +479,7 @@ ${cardInstructions}`;
     }
     if (batch.length) {
       const brief = summarize(batch) + cardInstructions;
+      yield* situation("working", "Summarizing new messages");
       const done = yield* agent(`summary-${i}`, {
         ...reader, project: p.project ?? scratchProject(), title: `Watch: ${what(p)}`, brief, returns: CardSummary,
       });
@@ -445,6 +502,7 @@ ${cardInstructions}`;
           body: [sourceLink(q.link) ?? "Check the watched conversation for the original request.", p.connector === "teams" ? TEAMS_NOTE : null].filter(Boolean).join("\n"),
           run: run.id, ownerThread: p.ownerThread ?? null,
         };
+        yield* situation("waiting", "Waiting for a request to be handled");
         let answer = yield* ask(`question-${questionNo}`, {
           title: decision(false),
           kind: "question",
@@ -453,7 +511,9 @@ ${cardInstructions}`;
           timeout: "1 day",
         });
         if (Option.isSome(answer) && answer.value.choice === "remind tomorrow") {
+          yield* situation("waiting", "Waiting to show a reminder");
           yield* sleep(`remind-${questionNo}`, p.remindAfter ?? "1 day");
+          yield* situation("waiting", "Waiting for a request to be handled");
           answer = yield* ask(`question-${questionNo}-again`, {
             title: decision(true),
             kind: "question",
@@ -474,7 +534,7 @@ ${cardInstructions}`;
     const failed = health.outcome !== "done";
     if (failed) {
       failures++;
-      if (failures === 1) yield* statusNote(`upkeep-failed-${i}`, `Coverage impaired for ${conversation} (${current}). The subscription could not be checked. This watch waits up to 15 minutes between attempts. Messages may be missed meanwhile.`);
+      if (failures === 1) yield* gapNote(`upkeep-failed-${i}`, `Coverage impaired for ${conversation} (${current}). The subscription could not be checked. This watch waits up to 15 minutes between attempts. Messages may be missed meanwhile.`);
     } else if (failures) {
       yield* statusNote(`upkeep-restored-${i}`, `Subscription checks work again for ${conversation} (${current}) after ${failures} failed ${failures === 1 ? "check" : "checks"}. Messages during the gap may have been missed.`);
       failures = 0;
@@ -487,7 +547,7 @@ ${cardInstructions}`;
       recoveries++;
       current = health.value.id;
       warned = "";
-      if (!isCancelled(action)) yield* statusNote(`recovered-${i}`, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`);
+      if (!isCancelled(action)) yield* gapNote(`recovered-${i}`, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`);
     }
     if (isCancelled(action)) {
       // A person (or a session) cancelled this watch: record it so no path of this run subscribes again, say so once,
@@ -495,6 +555,7 @@ ${cardInstructions}`;
       const by = actionBy(action);
       yield* step(`record-cancel-${i}`, { returns: Schema.Void }, recordCancel(NAME, run.id, { connector: p.connector, subject: sub.subject, subscription: current, by }));
       yield* statusNote(`cancelled-${i}`, `${conversation}: Exangelos subscription ${current} was cancelled by ${whoText(by)}. This watch has ended and will not subscribe again. To watch again, start a new watch.`);
+      yield* situation("done", "Conversation watch cancelled");
       return yield* stop(`cancelled: Exangelos subscription ${current} was cancelled by ${stopWho(by)}`);
     }
     if (clock.untilMs !== null) {
@@ -505,6 +566,7 @@ ${cardInstructions}`;
       // Exangelos paused the subscription for its backlog. Take the stored events as one wake (acknowledged once taken,
       // like any wake) so the next upkeep can resume it. Nothing pending is skipped.
       const { after, last } = backlogRange(action);
+      yield* situation("working", "Reading saved messages");
       const pulled = yield* step(`backlog-${i}`, { reconnect: reconnectWatch, returns: Wake, retry: RETRY }, pullBacklog(current, after, last));
       yield* absorb(pulled, `backlog-${i}`);
       continue;
@@ -518,9 +580,10 @@ ${cardInstructions}`;
       if (holding !== heading) yield* title(heading);
       holding = heading;
       if (isStalled(action) && !stalledNoted) {
-        yield* statusNote(`resume-blocked-${i}`, `${conversation}: Exangelos subscription ${current} is paused or expired and this watch could not resume it safely (${action.slice(8)}). It is holding and does not watch new messages until the subscription is resumed. If no person paused it, resume it in Exangelos. `);
+        yield* gapNote(`resume-blocked-${i}`, `${conversation}: Exangelos subscription ${current} is paused or expired and this watch could not resume it safely (${action.slice(8)}). It is holding and does not watch new messages until the subscription is resumed. If no person paused it, resume it in Exangelos. `);
         stalledNoted = true;
       }
+      yield* (isStalled(action) ? situation("blocked", "Conversation watch needs to be resumed") : situation("waiting", "Waiting for new messages"));
       const hold = isStalled(action) ? 900_000 : 3_600_000;
       const woke = yield* wait(`wake-${i}`, { channel, returns: Wake, timeout: Duration.millis(Math.min(left ?? hold, hold)) });
       if (Option.isNone(woke)) {
@@ -540,20 +603,22 @@ ${cardInstructions}`;
       recoveries++;
       current = health.value.id;
       warned = "";
-      yield* statusNote(`recovered-${i}`, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`);
+      yield* gapNote(`recovered-${i}`, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`);
       continue;
     }
     const outage = action.startsWith("outage:");
     if (outage && warned !== action) {
-      yield* statusNote(`outage-${i}`, `Coverage impaired for ${conversation} (${current}). Connector reads have failed since ${action.slice(7)}. Exangelos is still retrying.`);
+      yield* gapNote(`outage-${i}`, `Coverage impaired for ${conversation} (${current}). Connector reads have failed since ${action.slice(7)}. Exangelos is still retrying.`);
       warned = action;
     }
     if (action === "active" || action === "retrying") warned = "";
     if (!failed && !outage && action !== "retrying" && action !== "active") {
       const reason = `Watch stopped for ${conversation} (${current}): ${action}. Check coverage before relying on this watch.`;
-      yield* statusNote(`failure-${i}`, reason);
+      yield* gapNote(`failure-${i}`, reason);
       return yield* finish(reason);
     }
+    yield* situation("waiting", failed ? "Waiting to recheck the conversation watch"
+      : outage || action === "retrying" ? `Waiting for ${service(p.connector)} access to recover` : "Waiting for new messages");
     const interval = failed ? retryDelay(failures) : action === "retrying" ? 15 * 60_000 : 3_600_000;
     const timeout = Duration.millis(Math.min(left ?? interval, interval));
     const woke = yield* wait(`wake-${i}`, { channel, returns: Wake, timeout });
@@ -569,6 +634,6 @@ ${cardInstructions}`;
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV14 = workflow(NAME, {
-  version: 14, payload: Payload, onEnd, asks: { question: "Conversation request" },
+export const conversationWatchV15 = workflow(NAME, {
+  version: 15, payload: Payload, onEnd, asks: { question: "Conversation request" },
 }, body);

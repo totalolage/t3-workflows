@@ -1,3 +1,4 @@
+import { statusTrail } from "./support/status.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { install } from "./support/mock.mjs";
@@ -20,12 +21,20 @@ test("only meaningful changes and repairs surface", async () => {
   T3.step = (name, opts, effect) => step(name, opts,
     name === "reconcile" ? Effect.succeed(result) : effect);
   await import("../dotfiles-repair.ts");
-  assert.deepEqual([...versions.keys()], [3]);
-  const body = versions.get(3);
+  assert.deepEqual([...versions.keys()], [4]);
+  const body = versions.get(4);
   async function check(value, kind) {
+    globalThis.__LOG = [];
     result = value;
     if (kind) await assert.rejects(body().run(), e => e.kind === kind);
     else assert.equal(await body().run(), value);
+    const trail = statusTrail(__LOG);
+    assert.equal(trail[0].value.now, "Checking the local installation");
+    const final = trail.at(-1).value;
+    assert.equal(final.state, value.startsWith("blocked:") ? "blocked" : "done");
+    assert.doesNotMatch(JSON.stringify(trail), /abc|usage unavailable|quota snapshot/);
+    if (value.startsWith("repaired")) assert.equal(final.now, "Installation repaired");
+    if (value.startsWith("deferred:")) assert.equal(final.now, "Repair deferred");
   }
   await check("disabled", "skip");
   await check("healthy abc");

@@ -1,3 +1,4 @@
+import type { StatusReporter } from "./status1.ts";
 // Independent model turns run concurrently in a local T3 peer with automatic recovery off.
 // The master instance owns workflow journals and keeps its normal preferences.
 import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
@@ -257,7 +258,7 @@ export function beforeThreadCommand(args: string[]) {
     throw Error("Direct workflow thread dispatch is disabled. Use a report, decision or worker step.");
 }
 
-export function guardedAgent(host: typeof T3, gate = budget(t3home())) {
+export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: StatusReporter) {
   // Independent steps have independent permits. Only ledger writes serialize.
   const attempt = (name: string, options: any, i: number, recovery?: string) =>
     Effect.gen(function* () {
@@ -268,6 +269,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home())) {
         return delay;
       });
       const delay = yield* host.step("budget/readiness/" + i + "/" + name, { returns: Schema.Number }, readiness());
+      if (i > 1 && delay <= 0 && status) yield* status.restore();
       if (delay === -1) return { expired: true };
       if (delay > 0) return { delay };
       let acquired: string | undefined;
@@ -321,6 +323,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home())) {
       for (let i = 1; ; i++) {
         result = yield* attempt(step, options, i, retry);
         if (!result.delay) break;
+        if (status) yield* status.hold("Waiting for a worker to be ready");
         yield* host.sleep("budget/offline/" + i + "/" + step, Duration.millis(result.delay));
       }
       if (result.expired) {

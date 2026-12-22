@@ -1,3 +1,4 @@
+import { statusTrail } from "./support/status.mjs";
 // validate-at-sha: log parsing (pure) and the workflow body against a real temporary git repo, with the mock runtime.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -57,6 +58,12 @@ test("pass: real exit 0 through a pipe, counts, log kept, inside the limit-1 poo
   assert.equal(r.error, null);
   assert.equal(r.result.verdict, "pass");
   assert.equal(r.result.exitCode, 0);
+  const trail = statusTrail(r.log);
+  assert.ok(r.log.findIndex(l=>l.name==="status/1") < r.log.findIndex(l=>l.kind==="within"));
+  assert.equal(trail[0].value.now,"Waiting for a validation slot");
+  assert.equal(trail.at(-1).value.now,"Validation passed");
+  assert.equal(trail.at(-1).value.state,"done");
+  assert.equal(trail.find(e=>e.value.now==="Checking the revision")?.value.state,"working");
   assert.equal(r.result.head, sha);
   assert.equal(r.result.clean, true);
   assert.deepEqual(r.result.tests, { passed: 3, failed: 0, skipped: 0, total: 3 });
@@ -70,6 +77,10 @@ test("fail: a pipe to tee cannot hide the exit code; triage agent gets the log a
   const r = await go({ worktree: dir, sha, command: "(echo 'FAIL src/x.test.ts > adds'; exit 3) | tee /dev/null" }, { agentValue: () => ({ summary: "x fails", failingTests: ["src/x.test.ts > adds"], errors: [] }) });
   assert.equal(r.result.verdict, "fail");
   assert.equal(r.result.exitCode, 3);
+  const trail = statusTrail(r.log);
+  const idx = r.log.findIndex(l=>l.name==="triage");
+  assert.equal(statusTrail(r.log.slice(0,idx)).at(-1).value.now,"Investigating validation failures");
+  assert.equal(trail.at(-1).value.now,"Validation failed");
   const a = r.log.find((l) => l.kind === "agent" && l.name === "triage");
   assert.match(a.brief, /Do NOT rerun/);
   assert.deepEqual(a.model, { instanceId: "claudeAgent", model: "claude-haiku-5-5", options: [{ id: "effort", value: "xhigh" }] });
@@ -351,6 +362,8 @@ test("R11 a running check is awaited in short poll steps, so a T3 cancel reaches
   assert.ok(polls.length >= 3, `expected several polls, got ${polls.length}`);
   assert.ok(polls.slice(0, -1).every((l) => l.value.ran === null));
   assert.ok(polls.at(-1).value.ran !== null);
+  const stamps = statusTrail(r.log);
+  assert.deepEqual(stamps.map(s=>s.value.now),["Waiting for a validation slot","Checking the revision","Validation passed"]);
 });
 
 // ---- version 15: elapsed time is diagnostic only ----
@@ -362,6 +375,7 @@ test("V15 a check with no output and no CPU past the threshold is reported quiet
   assert.equal(r.result.verdict, "pass");
   assert.equal(r.result.exitCode, 0);
   assert.equal(r.result.progress.state, "quiet");
+  assert.ok(statusTrail(r.log).some(s=>s.value.now==="No recent validation activity"));
   assert.ok(r.result.progress.longestQuietMinutes >= 0.1, JSON.stringify(r.result.progress));
   assert.equal(r.result.progress.processes, 1);
   assert.ok(r.log.some((l) => l.kind === "title" && /no output or CPU since \d\d:\d\dZ/.test(l.name)), "the title names the quiet stretch");

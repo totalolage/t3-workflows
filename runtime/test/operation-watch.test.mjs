@@ -1,3 +1,4 @@
+import { statusTrail } from "./support/status.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
@@ -49,6 +50,7 @@ test("clock schedules checks only for eligible workers, using stable keys and ex
   reset();
   active.push({...op, workflow:"operation-watch"}, {...op,workflow:"operation-check"}, {...op,startedAt:ago(2)});
   assert.equal(await clock.body().run(), 1);
+  assert.deepEqual(statusTrail(__LOG).map(s=>s.value.now),["Progress check scheduled"]);
   assert.equal(started.length, 1);
   assert.equal(started[0].wf, check);
   assert.deepEqual(started[0].payload, target);
@@ -60,6 +62,7 @@ test("clock schedules checks only for eligible workers, using stable keys and ex
   __SC.store.set("operation-watch/sample/old", {});
   await end(clock, "skip");
   assert.equal(__SC.store.has("operation-watch/sample/old"), false);
+  assert.equal(statusTrail(__LOG).length,1);
 });
 
 test("repeated quiet observations alert once per episode without agents", async () => {
@@ -101,4 +104,17 @@ test("validation heartbeat counts do not substitute for CPU and output telemetry
     observations = [[validation], [{...validation, items:16, quietMinutes}]];
     await end(check, quietMinutes ? "stop" : "skip");
   }
+});
+
+test("unchanged observations are silent and a possible stall reveals no identifiers",async()=>{
+  reset();
+  await end(check,"skip");
+  assert.equal(statusTrail(__LOG).length,0);
+  await end(check,"stop");
+  const [stamp] = statusTrail(__LOG);
+  assert.equal(stamp.value.state,"blocked");
+  assert.equal(stamp.value.now,"No recent activity detected");
+  assert.doesNotMatch(JSON.stringify(stamp), /secret|fix-1|pr-drive/);
+  await end(check,"skip");
+  assert.deepEqual(statusTrail(__LOG),[stamp]);
 });

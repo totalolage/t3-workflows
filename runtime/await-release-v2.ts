@@ -2,7 +2,10 @@
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 import { note as workflowNote } from "./lib/report1.ts";
-// await-release, version 6.
+import { createStatus, type StatusFact } from "./lib/status1.ts";
+// await-release, version 7.
+// Records its situation in plain words (lib/status1.ts), only from results already journaled. A person's pause is not a
+// status: the subscription shows it.
 // Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch until a person resumes it (a deadline that
 // passes meanwhile stops with "until passed while paused"); a cancel records itself under
 // monitor-control/await-release/<run>, records a report once and stops with reason "cancelled: ..." (a parent can then
@@ -35,11 +38,12 @@ import { classify, planSubscription } from "./lib/v2g-release.ts";
 import { guardSubscribe, pullBacklog, recordCancel, upkeepRelease } from "./lib/ml2-xng.ts";
 import { actionBy, backlogRange, isBacklog, isCancelled, isHeld, isLifecycle, isStalled, RESUMED, stopWho, whoText } from "./lib/ml2-pure.ts";
 
-const { workflow, step, wait, title, tags, stop, skip, store } = safeRuntime(T3);
+const { workflow, tracking, wait, title, tags, stop, skip, store } = safeRuntime(T3);
 
 const RETRY = { times: 4, schedule: Schedule.exponential("10 seconds") };
 const NAME = "await-release";
 const MAX_WAKES = 2000;
+const ENDED_WITH_GAP = "Watch ended; releases may be missing";
 
 const Payload = Schema.Struct({
   kind: Schema.Literals(["jira", "repo"]),
@@ -81,6 +85,15 @@ const label = (p: Payload) =>
   p.kind === "jira"
     ? `${p.jira}${p.sha ? ` fix ${p.sha.slice(0, 10)}` : ""}`
     : `${p.repo} ${[p.pattern, ...(p.branches?.length ? [`branches ${p.branches.join(",")}`] : [])].filter(Boolean).join(" ")}${p.sha ? ` with ${p.sha.slice(0, 10)}` : ""}`.replace(/\s+/g, " ").trim();
+// Status text carries no commit: a ref can be named after one.
+const plain = (ref: string) => ref.replace(/\b[\da-f]{32,64}\b/gi, "a commit build");
+const aboutOf = (p: Payload) => p.kind === "jira" ? p.jira?.trim() || "Release"
+  : plain([p.repo, p.pattern, ...(p.branches ?? [])].filter(Boolean).join(" ")) || "Release";
+const goalOf = (p: Payload, planned: ReadonlyMap<string, boolean>) => {
+  if (p.kind === "jira" && !p.sha) return planned.size ? "Waiting for the planned version to ship" : "Waiting for Jira to plan a version";
+  const what = p.kind === "repo" && p.branches?.length ? (p.pattern ? "release or branch" : "branch") : "release";
+  return p.sha ? `Waiting for a ${what} with the fix` : `Waiting for a matching ${what}`;
+};
 const foundEntry = (runId: string) => store.entry(`${NAME}/found/${runId}`, Found);
 
 const specOf = (p: Payload) =>
@@ -105,32 +118,44 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   yield* tags(["await-release", p.kind, p.jira ?? p.repo ?? "", ...(p.then?.ownerThread ? [`owner:${p.then.ownerThread}`] : [])]);
   if (p.repo && /^[\w.-]+\/[\w.-]+$/.test(p.repo)) yield* T3.subject(`https://github.com/${p.repo}`);
   else if (p.then?.ownerThread) yield* T3.subject({ threadId: p.then.ownerThread });
+  const status = createStatus(aboutOf(p));
+  const { step } = tracking(status);
+  yield* status("working", "Starting the release watch");
   let watched: string | undefined;
   // Setup cannot proceed without a subscription. Later read timeouts
   // leave the channel available for dated events already delivered.
   const releaseRead = { until: p.until, returnNullOnDeadline: true };
-  const setupRead = { until: p.until, onDeadline: (step: string) =>
-    workflowNote({ workflow: NAME, runId: run.id, step: "offline-deadline", thread: p.then?.ownerThread },
+  const setupRead = { until: p.until, onDeadline: (step: string) => Effect.gen(function* () {
+    yield* workflowNote({ workflow: NAME, runId: run.id, step: "offline-deadline", thread: p.then?.ownerThread },
       "Coverage gap for " + label(p) + (watched ? " on " + watched : "") + " during " + step +
-      ". The connection did not recover before the deadline. Check the release source for missed events.", "warn") };
+      ". The connection did not recover before the deadline. Check the release source for missed events.", "warn");
+    yield* status("done", "Could not start the watch before its deadline");
+  }) };
   const channel = `wake-${run.id}`;
   const spec = yield* step("spec", { returns: Spec }, specOf(p));
   const options = { runId: run.id, workflow: NAME, channel, connector: spec.connector, args: [...spec.args], intent: `${p.intent} (workflow ${NAME})`, until: p.until, similarOk: p.replaces ? [...p.replaces] : undefined };
   const sub = yield* step("subscribe", { reconnect: setupRead, returns: Sub2, retry: RETRY },
     guardSubscribe({ workflow: NAME, runId: run.id, connector: spec.connector }, subscribeV2(options)));
-  if (sub.duplicateOf) return yield* skip(`run ${sub.duplicateOf} already waits for ${label(p)}`);
+  if (sub.duplicateOf) {
+    yield* status("done", "Already watched by another run");
+    return yield* skip(`run ${sub.duplicateOf} already waits for ${label(p)}`);
+  }
   const owner = spec.ownerThread;
   const deliver = (name: string, text: string) =>
     workflowNote({ thread: owner, workflow: NAME, runId: run.id, step: name }, text.slice(0, 3500), name.startsWith("cancelled-") ? "warn" : "info");
-  const monitorNote = (name: string, text: string) =>
-    workflowNote({ workflow: NAME, runId: run.id, step: name, thread: owner }, text, "warn");
-
-  yield* workflowNote({ workflow: NAME, runId: run.id, step: "announce", thread: owner },
-    `Now waiting for ${label(p)} to ship (Exangelos ${sub.id}). Release evidence will appear in the workflow journal.`,
-  );
+  let gap = false; // a coverage warning was recorded, so the end must not read as a complete watch
+  const monitorNote = (name: string, text: string) => {
+    gap = true;
+    return workflowNote({ workflow: NAME, runId: run.id, step: name, thread: owner }, text, "warn");
+  };
 
   const handled = new Map<string, number>();
   const planned = new Map<string, boolean>(); // jira without sha: version a fixVersions change named -> a real event named it
+  const situation = (state: "waiting" | "working" | "blocked" | "done", now: string, facts?: StatusFact[]) => status(state, now, {
+    facts: facts ?? (planned.size ? [{ label: "Planned version", value: plain([...planned.keys()].join(", ")), ok: null }] : []),
+    // An ended run stays joined to its subscription but no longer honours the controls.
+    watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: spec.connector },
+  });
   let found: Found | null = null;
   let heads = 0;
   let current = sub.id;
@@ -186,6 +211,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       const by = actionBy(action);
       yield* step(`record-cancel-${i}`, { returns: Schema.Void }, recordCancel(NAME, run.id, { connector: spec.connector, subject: sub.subject, subscription: current, by }));
       yield* title(`Cancelled: ${label(p)}`);
+      yield* situation("done", "Release watch cancelled");
       yield* deliver(`cancelled-${i}`, `Stopped waiting for ${label(p)}: Exangelos subscription ${current} was cancelled by ${whoText(by)}. No release was recorded and this watch will not subscribe again. To wait again, start a new watch.`);
       return yield* stop(`cancelled: Exangelos subscription ${current} was cancelled by ${stopWho(by)}`);
     }
@@ -193,6 +219,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       // Exangelos paused the subscription for its backlog. Take the stored events as one wake (acknowledged once taken,
       // like any wake) so the next upkeep can resume it. Nothing pending is skipped.
       const { after, last } = backlogRange(action);
+      yield* situation("working", "Reading saved release events");
       pulled = yield* step(`backlog-${i}`, { reconnect: releaseRead, returns: Wake, retry: RETRY }, pullBacklog(current, after, last));
       if (!pulled) {
         // Do not block the final channel drain on another backlog read.
@@ -245,6 +272,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     if (!expired && !failed && !lifecycleAction && !outage && action !== "retrying" && action !== "active") {
       const reason = `Release watch stopped for ${label(p)} (${current}): ${action}. Check coverage before relying on this watch.`;
       yield* monitorNote("failure", reason);
+      yield* situation("done", "Watch stopped; releases may be missing");
       return yield* stop(reason);
     }
     if (!failed && !outage && warned) {
@@ -278,15 +306,22 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       // A wake already in the channel can predate the cutoff even when
       // upkeep or an acknowledgement recovered after it. Drain before cleanup.
       const draining = expired || remaining <= 0;
+      if (draining) yield* situation("working", "Checking for final release events");
+      else if (failed) yield* situation("waiting", "Waiting to recheck the release watch");
+      else if (isStalled(action)) yield* situation("blocked", "Release watch needs to be resumed");
+      else if (outage || action === "retrying") yield* situation("waiting", `Waiting for ${spec.connector === "jira" ? "Jira" : "GitHub"} access to recover`);
+      else yield* situation("waiting", goalOf(p, planned));
       const woke = yield* wait(`wake-${i}`, { channel, returns: Wake,
         timeout: draining ? "1 second" : Duration.millis(Math.min(interval, remaining)) });
       if (Option.isNone(woke)) {
         if (draining) {
           if (isHeld(action)) {
             yield* monitorNote("deadline-held", `Stopped waiting for ${label(p)}: the deadline passed while Exangelos subscription ${current} was paused. Releases during the pause were not watched.`);
+            yield* situation("done", "Watch period ended while paused");
             return yield* stop("until passed while paused");
           }
           yield* checkBacklog(current, monitorNote);
+          yield* situation("done", gap || action !== "active" ? ENDED_WITH_GAP : "Watch period ended, no release found");
           return yield* stop("until passed without a release");
         }
         pollDue = polling;
@@ -299,11 +334,14 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     if (!acceptsWake(wakeIn, current, spec.connector, sub.subject)) continue;
     const late = p.until && (yield* step(`late-${i}`, { returns: Schema.Boolean },
       Effect.sync(() => Date.now() >= Date.parse(p.until!))));
-    const { part: t, gap } = segmentAtCutoff(handled, wakeIn, late ? p.until : undefined);
+    const { part: t, gap: cutoff } = segmentAtCutoff(handled, wakeIn, late ? p.until : undefined);
     // Process the confirmed prefix, but never advance past its first gap.
-    if (gap) yield* monitorNote("cutoff-gap-" + i, gap);
+    if (cutoff) yield* monitorNote("cutoff-gap-" + i, cutoff);
     if (!t) {
-      if (gap) return yield* stop("until passed without a release");
+      if (cutoff) {
+        yield* situation("done", ENDED_WITH_GAP);
+        return yield* stop("until passed without a release");
+      }
       continue;
     }
     if (t.ack) yield* persistBatch("release-" + i, current, t.through, t.fresh);
@@ -366,19 +404,25 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
         }
       }
     }
+    if (found) yield* situation("working", "Recording the release");
     if (t.ack) {
       yield* acknowledge(String(i), current, p.until,
         step(`ack-${i}`, { reconnect: true, returns: Schema.Void, retry: RETRY }, ack(wakeIn.subscription, t.through)), monitorNote);
     }
     if (t.advance) handled.set(wakeIn.subscription, t.through);
-    if (gap && !found) return yield* stop("until passed without a release");
+    if (cutoff && !found) {
+      yield* situation("done", ENDED_WITH_GAP);
+      return yield* stop("until passed without a release");
+    }
   }
   if (!found) {
     yield* monitorNote("limit-note", `Stopped waiting for ${label(p)}: this watch reached its wake limit (${MAX_WAKES} waits) without a release. Start a new watch if it is still needed.`);
+    yield* situation("done", "Watch limit reached, no release found");
     return yield* stop("wake limit");
   }
 
   const record: Found = found;
+  yield* situation("working", "Recording the release");
   yield* step("record", { returns: Schema.Void }, Effect.suspend(() => foundEntry(run.id).set(record)));
   const news = `${label(p)} shipped in ${record.version}${record.link ? ` (${record.link})` : ""}. Event: ${record.event}${record.at ? ` at ${record.at}` : ""}.\nWhy this was watched: ${p.intent}`;
   yield* workflowNote({ workflow: NAME, runId: run.id, step: "release", thread: owner }, news.slice(0, 3500), "done");
@@ -395,7 +439,11 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   if (p.replaces?.length && owner && record.real) {
     yield* step("retire-legacy", { returns: Schema.Array(Retired), retry: RETRY }, retireLegacyOrFail(p.replaces));
   }
+  // Without a commit only the publication is known, not that it carries the fix.
+  yield* situation("done", `${p.sha ? "Fix found in" : "Found"} ${plain(record.version)}`,
+    p.sha ? [{ label: "Fix", value: "Included", ok: true }]
+      : p.kind === "jira" ? [{ label: "Fix", value: "Not checked", ok: null }] : []);
   return record;
 });
 
-export const awaitReleaseV6 = workflow(NAME, { version: 6, payload: Payload, onEnd }, body);
+export const awaitReleaseV7 = workflow(NAME, { version: 7, payload: Payload, onEnd }, body);

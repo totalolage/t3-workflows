@@ -1,3 +1,4 @@
+import { createStatus } from "./lib/status1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 // Trusted local bridge from the T3 desktop panel to the Exangelos daemon's subscription controls
 // (pause, resume, cancel). Packaged T3 strips Origin from renderer requests,
@@ -266,7 +267,7 @@ export async function apply(request, now = () => Date.now()) {
 export const subscriptionControl = workflow(
   "subscription-control",
   {
-    version: 1,
+    version: 2,
     payload: WebhookRequest,
     returns: Result,
     triggers: [T3.webhook("apply", { key: keyOf })],
@@ -280,6 +281,15 @@ export const subscriptionControl = workflow(
     // One step, no retry. If the server dies mid-step the step runs again on resume, and the freshness
     // check refuses it once the request is over a minute old; a repeat inside the minute carries the same
     // expectedRevision, which the daemon answers with applied: false or revision_mismatch.
-    return yield* step("apply", { returns: Result }, Effect.promise(() => apply(parsed)));
+    const result = yield* step("apply", { returns: Result }, Effect.promise(() => apply(parsed)));
+    // Keep the command first. Its short freshness window and idempotency key belong to the daemon.
+    const status = createStatus("Subscription control");
+    const action = parsed.action === "pause" ? "Pause" : parsed.action === "cancel" ? "Cancel" : "Resume";
+    const text = result.ok ? action + " request confirmed"
+      : result.error === "stale_request" ? "Request expired"
+      : result.error === "revision_mismatch" ? "Subscription changed before the request"
+      : "Could not confirm the change";
+    yield* status(result.ok ? "done" : "blocked", text);
+    return result;
   }),
 );
