@@ -18,13 +18,6 @@ const Reading = Schema.Struct({
 const inventory = () => Effect.tryPromise({ try: () => activeOperations(), catch: () => new Error("Cannot read local workflow progress") });
 const on = () => Effect.map(enabled.get, v => Option.isSome(v) && v.value);
 
-workflow("operation-check", { version: 1, payload: Target }, Effect.fn(function* () {
-  return yield* stop("Legacy agent assessment parked. The operation continues.");
-}));
-workflow("operation-watch", { version: 1, concurrency: 1, payload: Tick }, Effect.fn(function* () {
-  return yield* stop("Legacy assessment scheduler parked.");
-}));
-
 export const check = workflow("operation-check", { version: 2, payload: Target }, Effect.fn(function* (p: typeof Target.Type) {
   const state = store.entry("operation-watch/sample/" + p.id, State);
   const reading = yield* step("observe", { returns: Schema.NullOr(Reading) }, Effect.gen(function* () {

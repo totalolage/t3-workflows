@@ -5,16 +5,17 @@ import { acknowledge, persistBatch } from "./lib/pending-v1.ts";
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 // Conversation-watch v14. Exangelos supplies events and T3 classifies their excerpts.
-// Version 12 (2026-12-15) is version 11 plus the monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch
-// with no resume, renew or replacement until a person resumes it; a cancel records itself under
-// monitor-control/conversation-watch/<run>, records a report once and stops with reason "cancelled: ..."; a backlog pause
-// is drained from the stored events, acknowledged, then resumed.
+// Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch with no resume, renew or replacement until a
+// person resumes it; a cancel records itself under monitor-control/conversation-watch/<run>, records a report once and
+// stops with reason "cancelled: ..."; a backlog pause is drained from the stored events, acknowledged, then resumed
+// through the daemon's checked resume only (lib/ml2-ctl.ts). A failed upkeep step is retried with capped backoff until
+// it works or the deadline passes.
 //
 // Watch one Slack or Teams conversation (DM, channel or thread) through Exangelos and report new messages. Each wake
-// uses one read-only classifier for all enabled topics on an owned v9+ run. Only the workflow knows the delivery map.
+// uses one read-only classifier for all enabled topics on an owned run. Only the workflow knows the delivery map.
 // The first owner and each later subscriber have one store entry at conversation-watch/topics/<run>/<owner>.
 // Stop watching disables that entry only. Topic questions run independently so a pending answer never blocks intake.
-// Ownerless watches retain the single-agent path. Earlier versions retain their existing journals.
+// Ownerless watches use one summary agent per batch and ask their questions in the run.
 //
 // Start key: `<connector>/<selection as the caller has it>/`, e.g. `slack/https://example.slack.com/archives/D…/`. A
 // key only stops an identical start twice. A link and a scope id for one conversation have different keys, so identity
@@ -22,17 +23,16 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 // `subject`), tags itself `conv:<subject>` and claims the conversation's lease (`conversation-watch/lease/<subject>` in
 // the workflow store, claimed with an atomic update, so two runs that start together cannot both hold it). A run that
 // finds a live holder skips, and its onEnd cancels its own subscription. The holder's onEnd frees the lease; a holder
-// that is no longer live loses it to the next claimant. Runs of version 1 do not use leases, so they are not seen.
+// that is no longer live loses it to the next claimant.
 //
 import { note as workflowNote } from "./lib/report1.ts";
 import { ack, cancelOwn, Wake, type WakeEvent } from "./lib/exangelos.ts";
 import { Sub2, retireLegacy, Retired, releaseLease, Admission } from "./lib/v2g-xng.ts";
-import { maintain, Health, finalObservation } from "./lib/cw6d-recovery.ts";
 import { claimLeaseStrict } from "./lib/lease-strict.ts";
 import { msUntilOpen } from "./lib/hours.ts";
-import { subscribePull, retargetToRun, cancelMarked } from "./lib/cw4-xng.ts";
+import { subscribePull, cancelMarked } from "./lib/cw4-xng.ts";
 import { conversationArgs, conversationTag, TEAMS_NOTE } from "./lib/v2h-pure.ts";
-import { guardSubscribe, pullBacklog, recordCancel, retargetUnlessCancelled, upkeepConversation } from "./lib/ml2-xng.ts";
+import { Health, finalObservation, guardSubscribe, pullBacklog, recordCancel, retargetUnlessCancelled, upkeepConversation } from "./lib/ml2-xng.ts";
 import { actionBy, backlogRange, isBacklog, isCancelled, isHeld, isLifecycle, isStalled, RESUMED, stopWho, whoText } from "./lib/ml2-pure.ts";
 
 const { workflow, step, agent, ask, wait, sleep, title, tags, stop, skip, store } = safeRuntime(T3);
@@ -162,18 +162,12 @@ const onEnd = (_p: Payload, end: { id: string }) =>
     yield* cancelMarked(NAME, end.id);
   });
 
-// lifecycle (v12+): a person's pause holds the watch until a person resumes it, a cancel ends it with no replacement,
-// and a backlog pause is drained from the stored events before the checked resume (lib/ml2-xng.ts, lib/ml2-ctl.ts).
-const body = (tagOwner: boolean, cards = false, topicsEnabled = false, readerVersion = 0, lifecycle = false, native = false, passive = false) => Effect.fn(function* (p: Payload, run: { id: string }) {
+const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   yield* title(`Watch: ${what(p)}`);
-  // Each summary receives a fresh thread with only the batch excerpts.
-  const xhigh = readerVersion >= 11;
-  const classifier = xhigh ? DRONE : { instanceId: DRONE.instanceId, model: DRONE.model };
-  const reader = readerVersion >= 10 ? { model: classifier } : {};
-  const shared = topicsEnabled && !!p.ownerThread;
-  const ownerTags = tagOwner && p.ownerThread ? [`owner:${p.ownerThread}`] : [];
+  const shared = !!p.ownerThread;
+  const ownerTags = p.ownerThread ? [`owner:${p.ownerThread}`] : [];
   if (ownerTags.length) yield* tags([NAME, p.connector, ...ownerTags]);
-  if (passive && p.ownerThread) yield* T3.subject(/^https:\/\//i.test(p.selection) ? p.selection : { threadId: p.ownerThread });
+  if (p.ownerThread) yield* T3.subject(/^https:\/\//i.test(p.selection) ? p.selection : { threadId: p.ownerThread });
   const admission = { until: p.until, onDeadline: (step: string) =>
     workflowNote({ workflow: NAME, runId: run.id, step: "setup-gap", thread: p.ownerThread },
       "Coverage gap during " + step + ". The connection did not recover before the watch deadline. Check the conversation for missed messages.", "warn") };
@@ -183,7 +177,7 @@ const body = (tagOwner: boolean, cards = false, topicsEnabled = false, readerVer
   const sub = yield* step(
     "subscribe",
     { reconnect: admission, returns: Sub2, retry: RETRY },
-    lifecycle ? guardSubscribe({ workflow: NAME, runId: run.id, connector: p.connector }, subscribePull(options)) : subscribePull(options),
+    guardSubscribe({ workflow: NAME, runId: run.id, connector: p.connector }, subscribePull(options)),
   );
   // Exangelos refused the subscription as a near-duplicate of another live run's: that run watches the conversation.
   if (sub.duplicateOf) return yield* skip(`run ${sub.duplicateOf} already watches ${what(p)}`);
@@ -194,19 +188,17 @@ const body = (tagOwner: boolean, cards = false, topicsEnabled = false, readerVer
   if (!admit.admitted) return yield* skip(`run ${admit.holder} already watches ${sub.subject}`);
   // The subscription was made pull-only so it wakes nobody until this run holds the lease: another lease user that
   // checks in between finds no delivering watcher it would have to step aside for. Only now does it wake this run.
-  if (lifecycle) {
-    const target = yield* step("retarget", { reconnect: admission, returns: Schema.String, retry: RETRY }, retargetUnlessCancelled({ sub: sub.id, runId: run.id, workflow: NAME, channel }));
-    if (isCancelled(target)) {
-      const by = actionBy(target);
-      yield* step("record-cancel", { returns: Schema.Void }, recordCancel(NAME, run.id, { connector: p.connector, subject: sub.subject, subscription: sub.id, by }));
-      yield* workflowNote({ workflow: NAME, runId: run.id, step: "cancelled-before-start", thread: p.ownerThread },
-        `Watch cancelled before intake\n\nExangelos subscription ${sub.id} was cancelled by ${whoText(by)}.`, "warn");
-      return yield* stop(`cancelled: Exangelos subscription ${sub.id} was cancelled by ${stopWho(by)} before the watch started`);
-    }
-  } else yield* step("retarget", { reconnect: admission, returns: Schema.Void, retry: RETRY }, retargetToRun({ sub: sub.id, runId: run.id, workflow: NAME, channel }));
+  const target = yield* step("retarget", { reconnect: admission, returns: Schema.String, retry: RETRY }, retargetUnlessCancelled({ sub: sub.id, runId: run.id, workflow: NAME, channel }));
+  if (isCancelled(target)) {
+    const by = actionBy(target);
+    yield* step("record-cancel", { returns: Schema.Void }, recordCancel(NAME, run.id, { connector: p.connector, subject: sub.subject, subscription: sub.id, by }));
+    yield* workflowNote({ workflow: NAME, runId: run.id, step: "cancelled-before-start", thread: p.ownerThread },
+      `Watch cancelled before intake\n\nExangelos subscription ${sub.id} was cancelled by ${whoText(by)}.`, "warn");
+    return yield* stop(`cancelled: Exangelos subscription ${sub.id} was cancelled by ${stopWho(by)} before the watch started`);
+  }
 
   yield* step("started", { returns: Schema.Number }, Effect.sync(() => Date.now()));
-  if (shared && p.ownerThread) {
+  if (p.ownerThread) {
     const owner = store.entry(topicPrefix(run.id) + p.ownerThread, Topic);
     yield* step("initial-topic", { returns: Schema.Void }, Effect.asVoid(owner.update(v =>
       Option.isSome(v) ? v.value : { intent: p.intent, enabled: true })));
@@ -224,7 +216,8 @@ const body = (tagOwner: boolean, cards = false, topicsEnabled = false, readerVer
     });
   const conversation = shared ? `the ${p.connector} conversation` : what(p);
   const summarize = (events: ReadonlyArray<WakeEvent>) => summaryBrief(p.intent, events);
-  const permissions = { runtimeMode: "auto" as const };
+  // Each summary receives a fresh thread with only the batch excerpts.
+  const reader = { model: DRONE, runtimeMode: "auto" as const };
   yield* statusNote("announce", `Now watching ${what(p)} (Exangelos ${sub.id}). Updates will appear in the workflow journal.`);
 
   let current = sub.id;
@@ -260,7 +253,7 @@ const body = (tagOwner: boolean, cards = false, topicsEnabled = false, readerVer
     if (!batch.length) return false;
     const topics = yield* step(`topics-${name}`, { returns: Schema.Array(Route) }, routes(run.id));
     if (!topics.length) return false;
-    if (passive) yield* tags([NAME, p.connector, tag, ...new Set([...ownerTags, ...topics.map(t => `owner:${t.owner}`)])]);
+    yield* tags([NAME, p.connector, tag, ...new Set([...ownerTags, ...topics.map(t => `owner:${t.owner}`)])]);
     const criteria = topics.map(({ intent }, i) => ({
       topic: `T${i + 1}`,
       criteria: topicText(intent).replace(/mcp:[\w:-]+|\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, "[thread]"),
@@ -274,16 +267,9 @@ New events:
 ${JSON.stringify(batch, null, 2)}
 \`\`\`
 ${cardInstructions}`;
-    // A completed legacy step returns its stored routing. On a new batch the
-    // compatibility step records null, so replay uses the same native turn.
-    const recorded = native ? null : yield* step(`classify-${name}`,
-      { returns: Schema.NullOr(TopicResult) }, Effect.succeed(null));
-    const result = recorded ?? (yield* agent(`route-events-${name}`, {
-      project: p.project ?? scratchProject(), title: `Route events: ${what(p)}`,
-      runtimeMode: "auto",
-      model: classifier,
-      brief, returns: TopicResult,
-    })).value;
+    const { value: result } = yield* agent(`route-events-${name}`, {
+      ...reader, project: p.project ?? scratchProject(), title: `Route events: ${what(p)}`, brief, returns: TopicResult,
+    });
     recent = [...recent, ...batch.map(event => topicText(event.summary ?? "").slice(0, 800))].slice(-12);
     let delivered = false;
     const failures: string[] = [];
@@ -394,9 +380,9 @@ ${cardInstructions}`;
       return yield* stop(reason);
     }
     if (batch.length) {
-      const brief = summarize(batch) + (cards ? secretGuard : "");
+      const brief = summarize(batch) + secretGuard;
       const final = yield* agent("pending-events", {
-        ...reader, ...permissions, project: p.project ?? scratchProject(), title: `Watch: ${what(p)}`, brief, returns: Summary,
+        ...reader, project: p.project ?? scratchProject(), title: `Watch: ${what(p)}`, brief, returns: Summary,
       });
       if (final.value.report) yield* direct("final-deliver", `Pending events for ${what(p)} (${reason}):\n\n${topicText(final.value.summary)}`);
     }
@@ -408,7 +394,6 @@ ${cardInstructions}`;
     yield* statusNote("offline-deadline", message);
     return yield* finish("until passed");
   }) };
-
 
   let idleChecks = 0;
   let holding = "";
@@ -437,10 +422,9 @@ ${cardInstructions}`;
       continue;
     }
     if (batch.length) {
-      const brief = summarize(batch) + (cards ? cardInstructions : "");
-      const returns = cards ? CardSummary : Summary;
+      const brief = summarize(batch) + cardInstructions;
       const done = yield* agent(`summary-${i}`, {
-        ...reader, ...permissions, project: p.project ?? scratchProject(), title: `Watch: ${what(p)}`, brief, returns,
+        ...reader, project: p.project ?? scratchProject(), title: `Watch: ${what(p)}`, brief, returns: CardSummary,
       });
       const real = batchReal;
       batch = [];
@@ -455,26 +439,26 @@ ${cardInstructions}`;
       }
       for (const q of done.value.questions) {
         questionNo++;
-        const context = cards && "context" in q && typeof q.context === "string" ? q.context.trim() : "";
-        const request = redact(context || `${q.author.trim() || "Someone"} sent a request. The specific action is unclear. Check the original conversation before marking it handled.`);
+        const request = redact(q.context.trim() || `${q.author.trim() || "Someone"} sent a request. The specific action is unclear. Check the original conversation before marking it handled.`);
         const decision = (again: boolean) => cardTitle(request, what(p), again, p.remindAfter ?? "1 day");
-        const detail = cards ? {
+        const data = {
           body: [sourceLink(q.link) ?? "Check the watched conversation for the original request.", p.connector === "teams" ? TEAMS_NOTE : null].filter(Boolean).join("\n"),
-        } : { link: topicLink(q.link) };
+          run: run.id, ownerThread: p.ownerThread ?? null,
+        };
         let answer = yield* ask(`question-${questionNo}`, {
-          title: cards ? decision(false) : `${topicText(q.author)} asks in ${what(p)}: ${topicText(q.question)}`.slice(0, 300),
+          title: decision(false),
           kind: "question",
           choices: ["handled", "remind tomorrow", "stop watching"],
-          data: { ...detail, run: run.id, ownerThread: p.ownerThread ?? null },
+          data,
           timeout: "1 day",
         });
         if (Option.isSome(answer) && answer.value.choice === "remind tomorrow") {
           yield* sleep(`remind-${questionNo}`, p.remindAfter ?? "1 day");
           answer = yield* ask(`question-${questionNo}-again`, {
-            title: cards ? decision(true) : `Reminder: ${topicText(q.author)} asks in ${what(p)}: ${topicText(q.question)}`.slice(0, 300),
+            title: decision(true),
             kind: "question",
             choices: ["handled", "stop watching"],
-            data: { ...detail, run: run.id, ...(cards && { ownerThread: p.ownerThread ?? null }) },
+            data,
             timeout: "2 days",
           });
         }
@@ -484,10 +468,10 @@ ${cardInstructions}`;
     }
 
     const maintainOptions = { ...options, channel, subject: sub.subject, id: current, exhausted: recoveries >= 3 };
-    const health = yield* step.try(`upkeep-${i}`, { reconnect: passive ? false : reconnectWatch, returns: Health, retry: RETRY },
-      Effect.suspend(() => lifecycle ? upkeepConversation(maintainOptions) : maintain(maintainOptions)));
+    const health = yield* step.try(`upkeep-${i}`, { reconnect: false, returns: Health, retry: RETRY },
+      Effect.suspend(() => upkeepConversation(maintainOptions)));
     const raw = health.outcome === "done" ? health.value.action : "upkeep failed after retries";
-    const failed = passive && health.outcome !== "done";
+    const failed = health.outcome !== "done";
     if (failed) {
       failures++;
       if (failures === 1) yield* statusNote(`upkeep-failed-${i}`, `Coverage impaired for ${conversation} (${current}). The subscription could not be checked. This watch waits up to 15 minutes between attempts. Messages may be missed meanwhile.`);
@@ -496,16 +480,16 @@ ${cardInstructions}`;
       failures = 0;
     }
     // The run resumed its drained backlog through the checked resume: nothing was missed, so it is simply active.
-    const action = lifecycle && raw === RESUMED ? "active" : raw;
+    const action = raw === RESUMED ? "active" : raw;
     if (action === "until passed") return yield* finish(action);
-    if (lifecycle && health.outcome === "done" && health.value.id !== current && isLifecycle(action)) {
+    if (health.outcome === "done" && health.value.id !== current && isLifecycle(action)) {
       // A verified replacement that is paused, cancelled or backlogged: it is the run's subscription from now on.
       recoveries++;
       current = health.value.id;
       warned = "";
       if (!isCancelled(action)) yield* statusNote(`recovered-${i}`, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`);
     }
-    if (lifecycle && isCancelled(action)) {
+    if (isCancelled(action)) {
       // A person (or a session) cancelled this watch: record it so no path of this run subscribes again, say so once,
       // and end. No final read, no replacement.
       const by = actionBy(action);
@@ -517,7 +501,7 @@ ${cardInstructions}`;
       left = yield* step(`remaining-${i}`, { returns: Schema.Number }, Effect.sync(() => clock.untilMs! - Date.now()));
       if (left <= 0) return yield* finish("until passed");
     }
-    if (lifecycle && isBacklog(action)) {
+    if (isBacklog(action)) {
       // Exangelos paused the subscription for its backlog. Take the stored events as one wake (acknowledged once taken,
       // like any wake) so the next upkeep can resume it. Nothing pending is skipped.
       const { after, last } = backlogRange(action);
@@ -525,7 +509,7 @@ ${cardInstructions}`;
       yield* absorb(pulled, `backlog-${i}`);
       continue;
     }
-    if (lifecycle && (isHeld(action) || isStalled(action))) {
+    if (isHeld(action) || isStalled(action)) {
       // Paused by a person or a session: no resume, renew or replacement until someone resumes it. Not a coverage failure,
       // so the owner is not told. Stalled: the run would resume a drained backlog or an expiry, but the checked resume
       // is unavailable; it holds the same way, journals the problem once and checks again every 15 minutes.
@@ -547,7 +531,7 @@ ${cardInstructions}`;
       yield* drain(`${i}`, 20, "20 seconds");
       continue;
     }
-    if (lifecycle && holding && !failed) {
+    if (holding && !failed) {
       yield* title(`Watch: ${what(p)}`);
       holding = "";
       stalledNoted = false;
@@ -585,18 +569,6 @@ ${cardInstructions}`;
   return yield* finish("wake limit");
 });
 
-const config = { payload: Payload, onEnd, asks: { question: "Conversation request" } };
-// V6 journals tags/0 after subscribe. V7 tags owned runs even if subscribe pauses or skips a duplicate.
-export const conversationWatchV6 = workflow(NAME, { version: 6, ...config }, body(false));
-export const conversationWatchV7 = workflow(NAME, { version: 7, ...config }, body(true));
-export const conversationWatchV2 = workflow(NAME, { version: 8, ...config }, body(true, true));
-export const conversationWatchV9 = workflow(NAME, { version: 9, ...config }, body(true, true, true));
-export const conversationWatchV10 = workflow(NAME, { version: 10, ...config }, body(true, true, true, 10));
-export const conversationWatchV11 = workflow(NAME, { version: 11, ...config }, body(true, true, true, 11));
-// V12: v11 plus the monitor lifecycle (lib/ml2-xng.ts). Certified for frontend pause, resume and cancel controls.
-export const conversationWatchV12 = workflow(NAME, { version: 12, ...config }, body(true, true, true, 11, true));
-export const conversationWatchV13 = workflow(NAME, { version: 13, ...config }, body(true, true, true, 11, true, true));
-
-// V14 journals all reports and filters excerpts before dispatch. A failed upkeep step is retried with capped backoff until it
-// works or the deadline passes. Earlier versions stop.
-export const conversationWatchV14 = workflow(NAME, { version: 14, ...config }, body(true, true, true, 11, true, true, true));
+export const conversationWatchV14 = workflow(NAME, {
+  version: 14, payload: Payload, onEnd, asks: { question: "Conversation request" },
+}, body);

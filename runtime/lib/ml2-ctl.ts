@@ -131,7 +131,8 @@ const CONFLICTS = ["revision_mismatch", "target_mismatch", "not_allowed", "backl
 //   held:/cancelled:/backlog:<range>  the row read says so (for example a pause that landed before the resume)
 //   "stalled:<code>"                  the checked resume is unavailable or kept conflicting: hold, try again later
 //   any other string                  the row is not this run's to resume (as the legacy upkeep reported it)
-export const resumeChecked = (id: string, target: Target) =>
+export const resumeChecked = (id: string, target: Target,
+  guard: { until: number; expired: string; holdsLease?: () => any }) =>
   Effect.gen(function* () {
     if (!SUBSCRIPTION_ID.test(id)) return "stalled:invalid_id";
     const access = yield* Effect.promise(() => readAccess());
@@ -156,6 +157,10 @@ export const resumeChecked = (id: string, target: Target) =>
       }
       const verdict = resumeVerdict(row, target, changes);
       if (verdict !== "resume") return verdict;
+      // The row and history reads can span a disconnect. Check caller-owned
+      // state after those reads and again before every conditional write.
+      if (guard.holdsLease && !(yield* guard.holdsLease())) return "lease lost";
+      if (!(Date.now() < guard.until)) return guard.expired;
       const answer = yield* Effect.promise(() => request(access.port, "POST", `/v1/subscriptions/${id}/resume`, access.control,
         JSON.stringify({ expectedRevision: row.revision, expectedTarget: { harness: target.harness, sessionId: target.sessionId } })));
       if ("error" in answer) return `stalled:${answer.error}`;

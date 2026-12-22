@@ -2,7 +2,6 @@
 import { join,resolve } from "node:path";
 import { existsSync,realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { acceptRetirement } from "./retirement.mjs";
 import { serve } from "./run.mjs";
 import { state, cli, prepare, checkSource, identity, create, read, openRuns, settings, version } from "./prepare.mjs";
 import { workerIdle, t3home, address, verifyWorker, rows } from "../../lib/worker-v1.ts";
@@ -73,11 +72,6 @@ export async function control([action,...args],root=t3home()) {
     const pairing=args[0]==="--pair";
     return serve(root,{ pairing, folders:pairing?args.slice(1):args });
   }
-  if(action==="accept-retirement" && !args.length){
-    acceptRetirement(root);
-    console.log("Historical cleanup confirmed. New workflows can run. Model admission stays closed.");
-    return;
-  }
   if(action==="release" && args.length===1){
     gate.release(args[0],active=>checkedRelease(root,active));
     console.log("Released the inspected terminal lease. Admission is still closed.");
@@ -102,7 +96,7 @@ export async function control([action,...args],root=t3home()) {
     console.log("Manual admission enabled. Each turn must pass its provider checks.");
     return;
   }
-  throw Error("Use prepare [relayPort workerPort], serve [--pair] [project paths], check, inspect, accept-retirement, disarm, release <inspected-lease> or arm.");
+  throw Error("Use prepare [relayPort workerPort], serve [--pair] [project paths], check, inspect, disarm, release <inspected-lease> or arm.");
 }
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   process.umask(0o077);

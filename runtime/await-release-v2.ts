@@ -1,13 +1,14 @@
 // Release evidence, uncertainty and manual follow-ups are journaled notes.
-import { disconnected, retryDelay } from "./lib/reconnect-v1.ts";
+import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 import { note as workflowNote } from "./lib/report1.ts";
-// await-release, version 4. Existing v3 runs replay await-release-v3-compat.ts.
-// Version 5 (2026-12-15) is version 4 plus the monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch
-// until a person resumes it (a deadline that passes meanwhile stops with "until passed while paused"); a cancel records
-// itself under monitor-control/await-release/<run>, records a report once and stops with reason "cancelled: ..." (a
-// parent can then handle the stopped run); a backlog pause hands the stored events to the run, then resumes it through
-// the daemon's checked resume only (lib/ml2-ctl.ts); without that route the run holds.
+// await-release, version 6.
+// Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch until a person resumes it (a deadline that
+// passes meanwhile stops with "until passed while paused"); a cancel records itself under
+// monitor-control/await-release/<run>, records a report once and stops with reason "cancelled: ..." (a parent can then
+// handle the stopped run); a backlog pause hands the stored events to the run, then resumes it through the daemon's
+// checked resume only (lib/ml2-ctl.ts); without that route the run holds. A failed upkeep step is retried with capped
+// backoff until it works or the deadline passes.
 //
 // Wait for a release that carries a fix, record which version carries it, then hand off and end.
 // kind "jira" + sha (+ repo): Exangelos jira `release.found`. Only that event completes the run.
@@ -28,7 +29,6 @@ import { note as workflowNote } from "./lib/report1.ts";
 //
 import { ack, cancelOwn, Wake, type WakeEvent } from "./lib/exangelos.ts";
 import { subscribeV2, Sub2, retireLegacyOrFail, Retired, containsFix, refExists, publishedFor, Published } from "./lib/v2g-xng.ts";
-import { Health, maintainRelease } from "./lib/ar4b-recovery.ts";
 import { acceptsWake, segmentAtCutoff } from "./lib/v2h-pure.ts";
 import { acknowledge, checkBacklog, persistBatch, releaseEvidence } from "./lib/pending-v1.ts";
 import { classify, planSubscription } from "./lib/v2g-release.ts";
@@ -55,7 +55,7 @@ const Payload = Schema.Struct({
     Schema.Struct({
       ownerThread: Schema.optional(Schema.String),
       brief: Schema.String,
-      project: Schema.optional(Schema.String), // legacy metadata for the manual handoff
+      project: Schema.optional(Schema.String), // metadata for the manual handoff
       baseRef: Schema.optional(Schema.String), // worktree base, default origin/main
     }),
   ),
@@ -65,6 +65,7 @@ type Payload = typeof Payload.Type;
 
 const Found = Schema.Struct({ version: Schema.String, link: Schema.NullOr(Schema.String), event: Schema.String, at: Schema.String, real: Schema.Boolean });
 type Found = typeof Found.Type;
+const Health = Schema.Struct({ id: Schema.String, action: Schema.String, remaining: Schema.Number });
 const Verdict = Schema.Struct({ carries: Schema.Boolean, detail: Schema.String });
 const Spec = Schema.Struct({
   connector: Schema.String,
@@ -99,15 +100,11 @@ const specOf = (p: Payload) =>
 
 const onEnd = (_p: Payload, end: { id: string }) => cancelOwn(end.id);
 
-// lifecycle (v5+): a person's pause holds the watch until a person resumes it, a cancel ends it with no replacement,
-// and a backlog pause is drained from the stored events before the checked resume (lib/ml2-xng.ts, lib/ml2-ctl.ts).
-const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* (p: Payload, run: { id: string }) {
+const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   yield* title(`Release: ${label(p)}`);
   yield* tags(["await-release", p.kind, p.jira ?? p.repo ?? "", ...(p.then?.ownerThread ? [`owner:${p.then.ownerThread}`] : [])]);
-  if (journalRelease) {
-    if (p.repo && /^[\w.-]+\/[\w.-]+$/.test(p.repo)) yield* T3.subject(`https://github.com/${p.repo}`);
-    else if (p.then?.ownerThread) yield* T3.subject({ threadId: p.then.ownerThread });
-  }
+  if (p.repo && /^[\w.-]+\/[\w.-]+$/.test(p.repo)) yield* T3.subject(`https://github.com/${p.repo}`);
+  else if (p.then?.ownerThread) yield* T3.subject({ threadId: p.then.ownerThread });
   let watched: string | undefined;
   // Setup cannot proceed without a subscription. Later read timeouts
   // leave the channel available for dated events already delivered.
@@ -120,7 +117,7 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
   const spec = yield* step("spec", { returns: Spec }, specOf(p));
   const options = { runId: run.id, workflow: NAME, channel, connector: spec.connector, args: [...spec.args], intent: `${p.intent} (workflow ${NAME})`, until: p.until, similarOk: p.replaces ? [...p.replaces] : undefined };
   const sub = yield* step("subscribe", { reconnect: setupRead, returns: Sub2, retry: RETRY },
-    lifecycle ? guardSubscribe({ workflow: NAME, runId: run.id, connector: spec.connector }, subscribeV2(options)) : subscribeV2(options));
+    guardSubscribe({ workflow: NAME, runId: run.id, connector: spec.connector }, subscribeV2(options)));
   if (sub.duplicateOf) return yield* skip(`run ${sub.duplicateOf} already waits for ${label(p)}`);
   const owner = spec.ownerThread;
   const deliver = (name: string, text: string) =>
@@ -151,9 +148,9 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
     // A retry keeps the first failed iteration, so a resume whose confirmation was lost is still reported as a recovery.
     const upkeepOptions = { ...options, iteration: firstFailed || i, id: current, subject: sub.subject, exhausted: recoveries >= 3 };
     const health = yield* step.try(`upkeep-${i}`, { reconnect: false, returns: Health, retry: RETRY },
-      Effect.suspend(() => lifecycle ? upkeepRelease(upkeepOptions) : maintainRelease(upkeepOptions)));
+      Effect.suspend(() => upkeepRelease(upkeepOptions)));
     const raw = health.outcome === "done" ? health.value.action : "upkeep failed after retries";
-    const failed = health.outcome !== "done" && (journalRelease || disconnected(health.reason));
+    const failed = health.outcome !== "done";
     if (failed) {
       failures++;
       if (failures === 1) {
@@ -171,9 +168,9 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
       firstFailed = 0;
     }
     // The run resumed its drained backlog through the checked resume: nothing was missed, so it is simply active.
-    const action = lifecycle && raw === RESUMED ? "active" : raw;
+    const action = raw === RESUMED ? "active" : raw;
     let pulled: Wake | null = null;
-    if (lifecycle && health.outcome === "done" && health.value.id !== current && isLifecycle(action)) {
+    if (health.outcome === "done" && health.value.id !== current && isLifecycle(action)) {
       // A verified replacement that is paused, cancelled or backlogged: it is the run's subscription from now on.
       current = health.value.id;
       watched = current;
@@ -183,7 +180,7 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
       pollDue = false;
       if (!isCancelled(action)) yield* monitorNote(`recovered-${i}`, `Recovered the release watch for ${label(p)} on ${current}. Check for missed releases or Jira plan changes during the gap.`);
     }
-    if (lifecycle && isCancelled(action)) {
+    if (isCancelled(action)) {
       // A person (or a session) cancelled this watch: record it so no path of this run subscribes again, say so once,
       // and end without a release. A parent can see the recorded stop.
       const by = actionBy(action);
@@ -192,7 +189,7 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
       yield* deliver(`cancelled-${i}`, `Stopped waiting for ${label(p)}: Exangelos subscription ${current} was cancelled by ${whoText(by)}. No release was recorded and this watch will not subscribe again. To wait again, start a new watch.`);
       return yield* stop(`cancelled: Exangelos subscription ${current} was cancelled by ${stopWho(by)}`);
     }
-    if (lifecycle && isBacklog(action) && !backlogExpired) {
+    if (isBacklog(action) && !backlogExpired) {
       // Exangelos paused the subscription for its backlog. Take the stored events as one wake (acknowledged once taken,
       // like any wake) so the next upkeep can resume it. Nothing pending is skipped.
       const { after, last } = backlogRange(action);
@@ -204,7 +201,7 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
           ". The stored backlog was unavailable by the deadline. Check the source for missing releases.");
       }
     }
-    if (lifecycle && (isHeld(action) || isStalled(action))) {
+    if (isHeld(action) || isStalled(action)) {
       // Paused by a person or a session: no resume, renew or replacement until someone resumes it. Not a coverage failure.
       // Stalled: the run would resume a drained backlog or an expiry, but the checked resume is unavailable; it holds the
       // same way, records a report once and tries again every 15 minutes.
@@ -215,7 +212,7 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
         yield* monitorNote(`resume-blocked-${i}`, `Waiting for ${label(p)}: Exangelos subscription ${current} is paused or expired and this watch could not resume it safely (${action.slice(8)}). It is holding and does not watch releases until the subscription is resumed. If no person paused it, resume it in Exangelos.`);
         stalledNoted = true;
       }
-    } else if (lifecycle && holding && !pulled && !failed) {
+    } else if (holding && !pulled && !failed) {
       yield* title(`Release: ${label(p)}`);
       holding = "";
       stalledNoted = false;
@@ -244,8 +241,8 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
       yield* monitorNote(`recovered-${i}`, `Recovered the release watch for ${label(p)} on ${current}. Check for missed releases or Jira plan changes during the gap.`);
       continue;
     }
-    const lifecycleAction = lifecycle && (isHeld(action) || isBacklog(action) || isStalled(action));
-    if (!expired && !failed && !lifecycleAction && (health.outcome !== "done" || (!outage && action !== "retrying" && action !== "active"))) {
+    const lifecycleAction = isHeld(action) || isBacklog(action) || isStalled(action);
+    if (!expired && !failed && !lifecycleAction && !outage && action !== "retrying" && action !== "active") {
       const reason = `Release watch stopped for ${label(p)} (${current}): ${action}. Check coverage before relying on this watch.`;
       yield* monitorNote("failure", reason);
       return yield* stop(reason);
@@ -285,7 +282,7 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
         timeout: draining ? "1 second" : Duration.millis(Math.min(interval, remaining)) });
       if (Option.isNone(woke)) {
         if (draining) {
-          if (lifecycle && isHeld(action)) {
+          if (isHeld(action)) {
             yield* monitorNote("deadline-held", `Stopped waiting for ${label(p)}: the deadline passed while Exangelos subscription ${current} was paused. Releases during the pause were not watched.`);
             return yield* stop("until passed while paused");
           }
@@ -401,10 +398,4 @@ const body = (lifecycle = false, journalRelease = false) => Effect.fn(function* 
   return record;
 });
 
-export const awaitReleaseV2 = workflow(NAME, { version: 4, payload: Payload, onEnd }, body());
-// V5: v4 plus the monitor lifecycle (lib/ml2-xng.ts). Certified for frontend pause, resume and cancel controls.
-export const awaitReleaseV5 = workflow(NAME, { version: 5, payload: Payload, onEnd }, body(true));
-
-// V6 keeps deterministic release evidence and journals passive reports. A failed upkeep step is retried with capped backoff
-// until it works or the deadline passes. Earlier versions stop.
-export const awaitReleaseV6 = workflow(NAME, { version: 6, payload: Payload, onEnd }, body(true, true));
+export const awaitReleaseV6 = workflow(NAME, { version: 6, payload: Payload, onEnd }, body);

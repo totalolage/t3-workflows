@@ -4,7 +4,7 @@ import { readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-test("every registered version disables pause retries and intercepts the complete retirement list", async () => {
+test("each workflow has one version, disables pause retries and blocks retired runs", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const stub = new Proxy(function () { return stub }, {get: (_, k) => k === "then" ? undefined : stub});
   for (const key of ["Effect","Schema","Option","Schedule","Duration"]) globalThis[key] = stub;
@@ -25,7 +25,10 @@ test("every registered version disables pause retries and intercepts the complet
   globalThis.T3 = new Proxy({workflow, stop: () => stopped, skip: () => held, every:stub}, {get:(o,k)=>o[k] ?? stub});
   for (const f of readdirSync(root).filter(f => f.endsWith(".ts"))) await import("../" + f);
   const entries = JSON.parse(execFileSync(process.execPath, ["audit/inventory.mjs","--json"], {cwd:root}));
+  const names = Object.values(entries).flatMap(e => Object.keys(e.definitions));
+  assert.equal(new Set(names).size, names.length);
   const keys = Object.values(entries).flatMap(e => Object.entries(e.definitions).flatMap(([name,vs]) => vs.map(v => name+"@"+v)));
   assert.ok(keys.length > 0);
+  assert.equal(names.length, keys.length);
   assert.deepEqual(seen, new Set(keys));
 });

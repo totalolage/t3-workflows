@@ -119,7 +119,6 @@ test("lists exactly the active agent, command and validation operations", async 
   assert.equal(digest(), before, "the database is unchanged");
   const keys = ops.map(o => `${o.workflow}/${o.run}/${o.step}`).sort();
   assert.deepEqual(keys, [
-    "conversation-watch/r-cw/classify-3",
     "dotfiles-repair/r-dot/reconcile",
     "pr-drive/r-agent/fix-1",
     "pr-drive/r-cmd/ci-push-2",

@@ -43,20 +43,16 @@ export function enroll(root) {
   disabled(root);
   privateDir(state(root));
   const file=join(state(root),"cutover.json");
-  const live=openRuns(root);
+  if (openRuns(root).length) throw Error("Finish open runs on the previous release before setup.");
   if (!existsSync(file)) {
-    const old=join(state(root),"legacy.json");
-    const backup=existsSync(old) ? read(old).runs : {};
-    const ids=Object.keys(backup).sort();
-    if (ids.length!==live.length || live.some(({id,workflow},i)=> !/^[a-f0-9]{32}$/.test(id) || id!==ids[i] || workflow!==backup[id]))
-      throw Error("Open workflows do not match the saved inventory. Refusing automatic enrollment.");
+    if (existsSync(join(state(root),"legacy.json")) || existsSync(join(state(root),"retirement-verified.json")))
+      throw Error("Historical registry missing. Restore the original cutover record.");
     const environment=identity(root);
+    const ids=[];
     const digest=createHash("sha256").update(JSON.stringify([environment,ids])).digest("hex");
     create(file,{environment,ids,digest});
   }
-  const retired=registry(root);
-  if (live.some(({id})=>!retired.has(id))) throw Error("Unreviewed open run at cutover");
-  return retired;
+  return registry(root);
 }
 
 export const workerSettings = () => ({

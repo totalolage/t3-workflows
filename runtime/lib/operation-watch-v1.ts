@@ -6,7 +6,6 @@ import type { Operation } from "./operation-progress-v2.ts";
 export const minute = 60_000;
 export function interval(op: Operation) {
   if (op.workflow === "meeting-prep-occurrence" && op.step.startsWith("report-")) return 5 * minute;
-  if (op.workflow === "meeting-prep" && op.step.startsWith("calendar")) return 10 * minute;
   return 30 * minute;
 }
 export function identity(op: Operation) {

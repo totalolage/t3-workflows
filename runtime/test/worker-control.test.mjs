@@ -4,7 +4,7 @@ import { existsSync,readFileSync,rmSync,chmodSync,writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { workerFixture } from "./support/worker.mjs";
 import { prepare, enroll, create, privateDir } from "../support/worker/prepare.mjs";
-import { verifyRetirement } from "../support/worker/retirement.mjs";
+import { createHash } from "node:crypto";
 import { registry } from "../lib/retirement-registry.ts";
 
 const id="a".repeat(32);
@@ -24,10 +24,13 @@ test("setup does not touch primary settings or enroll unexpected IDs", t=>{
   assert.throws(()=>prepare(f.root,41234,41235),/Turn off/);
   const primary={workflowsEnabled:false,autoResumeLimitedThreads:true};
   f.write("userdata/settings.json",primary);
-  f.primary.exec("UPDATE workflow_runs SET workflow='other'");
-  assert.throws(()=>prepare(f.root,41234,41235),/inventory/);
+
+  assert.throws(()=>prepare(f.root,41234,41235),/open runs/);
   assert.equal(existsSync(join(f.root,"workflow-safety/cutover.json")),false);
-  f.primary.exec("UPDATE workflow_runs SET workflow='deliver-ticket'");
+  f.primary.exec("UPDATE workflow_runs SET ended_at='2026-01-01'");
+  assert.throws(()=>prepare(f.root,41234,41235),/registry missing/);
+  const digest=createHash("sha256").update(JSON.stringify(["primary",[id]])).digest("hex");
+  create(join(f.root,"workflow-safety/cutover.json"),{environment:"primary",ids:[id],digest});
   prepare(f.root,41234,41235);
   prepare(f.root,41234,41235);
   const held=registry(f.root);
@@ -39,8 +42,8 @@ test("setup does not touch primary settings or enroll unexpected IDs", t=>{
   assert.throws(()=>prepare(f.root,41234,41236));
   f.write(f.config,{autoResumeLimitedThreads:true});
   assert.throws(()=>prepare(f.root,41234,41235));
-  f.primary.exec("UPDATE workflow_runs SET run_id='new'");
-  assert.throws(()=>enroll(f.root),/Unreviewed/);
+  f.primary.exec("UPDATE workflow_runs SET run_id='new',ended_at=NULL");
+  assert.throws(()=>enroll(f.root),/open runs/);
 });
 test("fresh empty installations and exclusive files are idempotent and private", t=>{
   const f=legacy(t);
@@ -52,36 +55,12 @@ test("fresh empty installations and exclusive files are idempotent and private",
   chmodSync(dir,0o755);
   assert.throws(()=>privateDir(dir),/owner-only/);
 });
-test("acceptance requires every enrolled cleanup and no remaining routes, waits or leases", t=>{
-  const f=legacy(t),queue=enroll(f.root);
-  const routes=[{id:"earlier",state:{_tag:"Expired"}},{id:"external",state:{_tag:"Cancelled"}}];
-  const check=(defs={"deliver-ticket@3":true})=>verifyRetirement(f.root,queue,defs,()=>routes);
-  assert.throws(()=>check(),/outstanding/);
-  f.primary.exec("UPDATE workflow_runs SET status='cancelled',ended_at='2026-01-01'");
-  assert.throws(()=>check(),/outstanding/);
-  f.primary.prepare("INSERT INTO workflow_steps(run_id,name,status) VALUES (?,'onEnd','failed')").run(id);
-  assert.throws(()=>check(),/outstanding/);
-  f.primary.exec("UPDATE workflow_steps SET status='completed'");
-  assert.doesNotThrow(check);
-  assert.throws(()=>check({}),/outstanding/);
-  for (const table of ["workflow_waits","workflow_pool_places"]) {
-    f.primary.prepare("INSERT INTO "+table+" VALUES (?)").run(id);
-    assert.throws(()=>check(),/outstanding/);
-    f.primary.exec("DELETE FROM "+table);
-  }
-  for(const [key,val] of [["p/lease/q",{runId:id}],["p/owner-watch/q",id]]) {
-    f.primary.prepare("INSERT INTO workflow_store VALUES (?,?)").run(key,JSON.stringify(val));
-    assert.throws(()=>check(),/outstanding/);
-    f.primary.exec("DELETE FROM workflow_store");
-  }
-  routes[1].state._tag="Paused";
-  assert.throws(()=>check(),/inactive/);
-  routes.pop();
-  assert.throws(()=>check(),/Cannot verify/);
-  routes.push({id:"external",state:{_tag:"Cancelled"}},{id:"missed",wakeTarget:{harness:"t3-workflow",sessionId:id+"/a/b"},state:{_tag:"Active"}});
-  assert.throws(()=>check(),/inactive/);
-  routes.pop();
-  assert.doesNotThrow(check);
+test("a previous retirement receipt must match this set and environment", t=>{
+  const f=legacy(t);
+  const digest=createHash("sha256").update(JSON.stringify(["primary",[id]])).digest("hex");
+  create(join(f.root,"workflow-safety/cutover.json"),{environment:"primary",ids:[id],digest});
+  const queue=registry(f.root);
+  assert.equal(queue.held,true);
   create(join(f.root,"workflow-safety/retirement-verified.json"),{environment:queue.environment,digest:queue.digest});
   assert.equal(registry(f.root).held,false);
   assert.ok(registry(f.root).has(id));

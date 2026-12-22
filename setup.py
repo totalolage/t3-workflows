@@ -185,19 +185,32 @@ def inactive(root):
     conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
     try:
         conn.execute("PRAGMA query_only=ON")
-        open_ids = sorted(row[0] for row in conn.execute("SELECT run_id FROM workflow_runs WHERE ended_at IS NULL"))
+        conn.execute("BEGIN")
+        # A previous version may still own a durable wait, queued activity or
+        # clock even if the run table looks quiet. Never change its handler.
+        for table, clause, label in (
+            ("workflow_runs", "ended_at IS NULL", "open runs"),
+            ("workflow_waits", "1", "waits"),
+            ("workflow_pool_places", "1", "pool places"),
+        ):
+            require(conn.execute(f"SELECT 1 FROM {table} WHERE {clause} LIMIT 1").fetchone() is None,
+                    f"Finish {label} on the previous release before installing")
+        # Stock T3 creates the scheduler tables on first use. A database
+        # with workflow history must also have its original message queue.
+        queue = conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cluster_messages'"
+        ).fetchone()
+        if queue is None:
+            require(conn.execute("SELECT 1 FROM workflow_runs LIMIT 1").fetchone() is None,
+                    "Missing scheduler history. Verify the previous release before installing")
+        else:
+            pending = conn.execute(
+                "SELECT 1 FROM cluster_messages WHERE entity_type GLOB 'Workflow/*' "
+                "AND processed IS NOT 1 LIMIT 1"
+            ).fetchone()
+            require(pending is None, "Finish pending workflow messages on the previous release before installing")
     finally:
         conn.close()
-    if open_ids:
-        marker = safety / "cutover.json"
-        st = marker.lstat()
-        require(st.st_uid == os.getuid() and not st.st_mode & 0o077, "Make the local registry private")
-        sealed = config(marker)
-        identity = (root / "userdata/environment-id").read_text().strip()
-        digest = hashlib.sha256(json.dumps([identity, open_ids], separators=(",", ":")).encode()).hexdigest()
-        require(sealed == dict(environment=identity, ids=open_ids, digest=digest)
-                and not os.path.lexists(safety / "retirement-verified.json"),
-                "This installer will not replace sources under open runs outside initial retirement")
     return safety
 
 

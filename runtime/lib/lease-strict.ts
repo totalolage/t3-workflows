@@ -1,8 +1,5 @@
-// The shared workflow-store lease, claimed strictly. Same entry, key and rules as lib/v2g-xng.ts claimLease, which
-// stays as it is for the runs that already loaded it. The difference: a run is admitted only when the stored holder is
-// that run. In v2g-xng an empty read after `update` (the previous holder released in between) counted as admission
-// without any lease being stored, so a later run could claim the same subject. Here an empty read claims again.
-// The workflow loader does not reload imported helpers: a change here needs a new file name or a server restart.
+// Admit a run only after reading its own ID from the lease. A concurrent
+// release can leave an empty entry after update. Claim it again in that case.
 // Run inside a step only.
 import { runStatus } from "./v2g-xng.ts";
 import { claimNext, leaseKey, runEnded, takeoverNext } from "./v2h-pure.ts";

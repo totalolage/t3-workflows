@@ -32,9 +32,9 @@ python3.15 -B -m unittest -v test_setup
 
 `setup.py --out /absolute/new-directory` produces a verified copy. Supply `--overlay /path/to/private-checkout` for additions. Use `format` 1 and `assembled` with a SHA-256 for each runtime-relative file. Pin the full standalone Git commit in `standalone` or the full dotfiles commit in `dotfiles`. An overlay that supports both layouts should supply both. The installer compares the full package against the pin for the current layout. Unrelated dotfiles changes are allowed. It refuses to shadow shared source. Only `audit/runtime.json` and `audit/WORKFLOWS.md` can be replaced by their integrated versions. The overlay must be trusted and independently reviewed before running setup because registration loads the modules.
 
-## First installation
+## Installation and upgrades
 
-Keep Workflows off. Use an existing local T3 configuration with its desktop server running. `T3CODE_HOME` defaults to `~/.t3`. For a populated server, preserve the current journals, subscription cursors and pending events first. Enrollment refuses open history without a matching, separately reviewed local `workflow-safety/legacy.json`. Never enroll active work as historical simply to pass setup. See [retirement checks](runtime/support/worker/retirement.mjs).
+Keep Workflows off. Use an existing local T3 configuration with its desktop server running. `T3CODE_HOME` defaults to `~/.t3`. Finish existing work using the installed release first. Preserve journals, subscription cursors and pending events. The installer refuses open runs, waits, pool reservations and unprocessed workflow messages. It leaves historical journals intact.
 
 ```sh
 export T3CODE_HOME="$HOME/.t3"
@@ -56,9 +56,9 @@ node support/worker/control.mjs serve --pair "$T3CODE_HOME/scratch"
 
 In another terminal, run `node support/worker/control.mjs check` from the same directory. Check worker identity, link expiry, outstanding leases, provider telemetry and retirement state. Further starts use `serve` without `--pair`. Stop this process before changing installed files. Renew an expired link with the stock environment controls while disarmed. Do not expose the worker or relay ports outside loopback. The worker shares the OS account, project files and installed provider clients. It is a trusted local process with no sandbox for untrusted code.
 
-There are separate controls for the T3 engine, legacy retirement and models.
+The engine and model controls are separate. A migrated installation also retains a local record of retired runs.
 
-1. Leave model admission closed. Where an enrolled set exists, enabling the engine runs only its retirement paths. New bodies skip. Cancel dormant enrolled runs individually after examining their pending work and children. Inspect cleanup, then use `accept-retirement` to verify terminal states, cleanup steps, waits, leases, pool slots and connector state before releasing the hold.
+1. Leave model admission closed. Check the retirement hold before starting work. A fresh installation has an empty registry. With a hold, current runs skip and retired IDs cannot run again. For a one-time migration, verify terminal states, cleanup, leases and connector state with the original reviewed retirement release. Only that release’s `accept-retirement` command, run from its verified runtime or retained backup with the same primary home, can release the hold. Never edit the registry or manufacture a receipt.
 2. Run `check` again. `arm` is an explicit separate decision. A fresh setup never arms itself. Ordinary thread recovery settings stay unchanged.
 3. `disarm` closes new dispatches and revokes pending quota approvals. It does not cancel an in-flight turn. `inspect` shows the local charge count and outstanding lease. After a failed or uncertain send, inspect the associated run and external effects. For a terminal parent with an idle worker, `release <lease>` can clear that specific reservation while disarmed. A later `arm` repeats preflight.
 
@@ -88,6 +88,8 @@ The workflow worker remains a foreground process. After a reboot, start the pair
 Validation uses the operating system's boot identity when reattaching. A previous boot's PID cannot identify today's process. A saved result is reused, an unclaimed job can start, and a claimed job with no reliable exit requires inspection. A recognized final transport error without a recorded test failure is inconclusive. Triage requires a nonzero exit or a parsed failing count. A missing exit alone never launches an agent. Never discard an interrupted job's evidence to force a rerun.
 
 ## Build a workflow
+
+Ship one version per workflow name. Drop superseded implementations after draining the old release. The [map](runtime/audit/WORKFLOWS.md) lists direct imports for each source file. Run `node audit/inventory.mjs --json` in `runtime` to see both `direct` imports and the full `dependencies` chain. The inventory rejects a second registration for a name.
 
 Use [`safeRuntime(T3)`](runtime/lib/runtime-v1.ts) for every registration and agent call. Give one action a stable cause and step name. Use [`note`](runtime/lib/report1.ts) for visible progress and `ask` for a decision. A long note stores the complete text in a private file under `workflow-reports` and journals a short reference. Use [`droneAgent`](runtime/lib/drone1.ts) for one mechanical operation with explicit inputs. The helper has no fallback. For example, inside a workflow body with a concrete failed check and a registered project, use
 

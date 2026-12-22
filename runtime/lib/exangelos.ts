@@ -58,8 +58,6 @@ export const Wake = Schema.Struct({
 });
 export type Wake = typeof Wake.Type;
 
-export const Sub = Schema.Struct({ id: Schema.String, created: Schema.Boolean });
-
 export const targetOf = (runId: string, workflow: string, channel: string) => `t3-workflow:${runId}/${workflow}/${channel}`;
 
 export const listSubs = Effect.suspend(() => Effect.map(xng(["list", "--all", "--json"]), (out) => JSON.parse(out) as any[]));
@@ -94,39 +92,12 @@ export const subscribe = (opts: {
     return { id: String(id), created: true };
   });
 
-// Resume a paused subscription and renew one within 3 days of expiry.
-export const upkeep = (subId: string, until?: string) =>
-  Effect.gen(function* () {
-    const s = (yield* listSubs).find((x) => x.id === subId);
-    if (!s) return "missing";
-    if (until && Date.now() >= Date.parse(until)) return "expired";
-    const state = s.state?._tag;
-    if (state === "Paused") {
-      yield* xng(["resume", subId]);
-      return "resumed";
-    }
-    const cap = until ? Date.parse(until) : Infinity;
-    if (state === "Active" && s.expiresAt && Date.parse(s.expiresAt) - Date.now() < 3 * 86_400_000 && Date.parse(s.expiresAt) < cap) {
-      yield* xng(["renew", subId]);
-      return "renewed";
-    }
-    return String(state);
-  });
-
 export const ack = (subId: string, through: number) => Effect.asVoid(xng(["ack", subId, "--through", String(through)]));
 
 export const cancelOwn = (runId: string) =>
   Effect.gen(function* () {
     for (const s of yield* ownSubs(runId)) if (LIVE_STATES.includes(s.state?._tag)) yield* xng(["cancel", s.id]);
   });
-
-// Splits wakes into events not handled yet. `handled` maps subscription -> last acked number.
-export const freshEvents = (handled: Map<string, number>, wake: Wake) => {
-  const seen = handled.get(wake.subscription) ?? 0;
-  const fresh = wake.events.filter((e) => e.number > seen);
-  const through = Math.max(seen, wake.through ?? 0, ...wake.events.map((e) => e.number));
-  return { fresh, through, seen };
-};
 
 export const threadIdOf = (handle: unknown) => {
   if (typeof handle === "string") return handle;

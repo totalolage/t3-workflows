@@ -47,6 +47,9 @@ class Install(unittest.TestCase):
         self.db = sqlite3.connect(self.data / "statev2.sqlite")
         self.addCleanup(self.db.close)
         self.db.execute("CREATE TABLE workflow_runs(run_id, ended_at)")
+        self.db.execute("CREATE TABLE workflow_waits(run_id)")
+        self.db.execute("CREATE TABLE workflow_pool_places(run_id)")
+        self.db.execute("CREATE TABLE cluster_messages(entity_type, processed)")
         self.dot = self.temp / "dot"
         self.package = self.dot / "t3-workflows"
         self.live = self.root / "workflows"
@@ -132,6 +135,41 @@ class Install(unittest.TestCase):
             self.install()
         digest = hashlib.sha256(json.dumps(["local",["a"*32]],separators=(",",":")).encode()).hexdigest()
         save(self.safety / "cutover.json", {"ids":["a"*32],"digest":digest,"environment":"local"})
+        with self.assertRaisesRegex(ValueError, "open runs"):
+            self.install()
+        self.assertFalse(self.live.exists())
+
+    def test_empty_profile_without_lazy_scheduler_tables(self):
+        self.db.execute("DROP TABLE cluster_messages")
+        self.db.commit()
+        self.install()
+        self.install()
+        self.assertEqual((self.live / "sample.ts").read_text(), "original")
+        self.assertFalse(pkg.config(self.data / "settings.json").get("workflowsEnabled", False))
+
+    def test_missing_scheduler_after_workflow_history_blocks_install(self):
+        self.db.execute("DROP TABLE cluster_messages")
+        self.db.execute("INSERT INTO workflow_runs VALUES (?, 1)", ("a"*32,))
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, "scheduler history"):
+            self.install()
+        self.assertFalse(self.live.exists())
+        self.assertFalse((self.safety / "installed.json").exists())
+
+    def test_only_drained_workflows_can_be_replaced(self):
+        for table, label in (("workflow_waits", "waits"), ("workflow_pool_places", "pool places")):
+            self.db.execute(f"INSERT INTO {table} VALUES('prior')")
+            self.db.commit()
+            with self.assertRaisesRegex(ValueError, label):
+                self.install()
+            self.db.execute(f"DELETE FROM {table}")
+        self.db.execute("INSERT INTO cluster_messages VALUES ('Workflow/-/DurableClock',0),('Workflow/old@1',0),('Other',0)")
+        self.db.commit()
+        for kind in ("Workflow/-/DurableClock", "Workflow/old@1"):
+            with self.assertRaisesRegex(ValueError, "pending workflow messages"):
+                self.install()
+            self.db.execute("UPDATE cluster_messages SET processed=1 WHERE entity_type=?", (kind,))
+            self.db.commit()
         self.install()
 
     def test_install_excludes_budget_changes_and_live_worker(self):

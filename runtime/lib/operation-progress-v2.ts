@@ -27,7 +27,6 @@ const SELF = ["operation-watch", "operation-check"];
 // Long shell steps, as name prefixes per workflow.
 const COMMANDS: Record<string, string[]> = {
   "pr-drive": ["post-push-", "restack-push-", "ci-push-", "merge-do-"],
-  "conversation-watch": ["classify-"],
   "dotfiles-repair": ["reconcile"],
 };
 // The supervisor samples every 5 min past its threshold; an older sample says nothing about now.

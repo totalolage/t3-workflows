@@ -1,15 +1,11 @@
 import { recoverableConnector } from "./reconnect-v1.ts";
-// Monitor lifecycle, version 2: Exangelos reads, upkeep and guards for conversation-watch v12, await-release v5 and
-// jira-dependency v2. Replaces ml1-xng.ts, which nothing loads.
 // - A person's or session's pause holds the watch until someone resumes it. The run never resumes it: the only resume
 //   the run makes is lib/ml2-ctl.ts resumeChecked (a drained backlog pause, or an expiry with no pause as the last
 //   control), which the daemon refuses when the row changed after the read.
 // - A cancel ends the logical watch for the run. Upkeep follows a verified replacement id, so a pause or cancel on the
 //   replacement is reported with that id; the subscribe step returns the run's own row in any state.
-// Earlier versions keep lib/exangelos.ts, cw6d-recovery.ts and ar4b-recovery.ts exactly as they were; this file does
-// not call their maintain functions (both resume with `exangelos resume`).
-// The T3 server caches imported helpers: a changed helper needs a new file name or a server restart.
 // Run every helper here inside a step or onEnd only.
+import { backlogAtEnd } from "./pending-v1.ts";
 import { listSubs, xng } from "./exangelos.ts";
 import { subscribePull, retargetToRun } from "./cw4-xng.ts";
 import { subscribeV2 } from "./v2g-xng.ts";
@@ -81,8 +77,18 @@ const observation = (s: any) => {
   return Date.now() - Date.parse(s.observation.since) < 15 * 60_000 ? "retrying" : "outage:" + s.observation.since;
 };
 
+export const Health = Schema.Struct({ id: Schema.String, action: Schema.String });
+export const finalObservation = (id: string) =>
+  Effect.map(listSubs, rows => {
+    const sub = rows.find(s => s.id === id);
+    if (!sub) return "missing";
+    if (backlogAtEnd(sub)) return "backlog";
+    if (sub.state?._tag === "Ended" && sub.state.reason?._tag === "Connector") return "connector-ended";
+    return observation(sub);
+  });
+
 type CwOptions = Parameters<typeof subscribePull>[0] & { channel: string; subject: string; id: string; exhausted: boolean };
-// conversation-watch upkeep: cw6d maintain's checks and recovery, with the lifecycle rules above. Returns { id, action }.
+// conversation-watch upkeep: verify the route, lease and permission to resume. Returns { id, action }.
 // `id` differs from o.id only for a verified replacement, whatever its state; the caller adopts it.
 export const upkeepConversation = (o: CwOptions) =>
   Effect.gen(function* () {
@@ -95,6 +101,7 @@ export const upkeepConversation = (o: CwOptions) =>
       (held: any) => Option.isSome(held) && held.value.runId === o.runId,
     );
     const cap = o.until ? Date.parse(o.until) : Infinity;
+    const guard = { until: cap, expired: "until passed", holdsLease };
     // held, cancelled or backlog on an owned row, as an action, else null.
     const lifeAction = (id: string) => Effect.map(readLifecycle(id), ({ row, life }) => ({ row, life, action: owned(row) ? actionOf(life) : null }));
 
@@ -116,11 +123,11 @@ export const upkeepConversation = (o: CwOptions) =>
     }
     if (state._tag === "Paused" && ["BacklogCount", "BacklogAge"].includes(state.reason?._tag)) {
       // Nothing pending (a pending backlog was reported above): resume through the checked route only.
-      return result(yield* resumeChecked(o.id, target));
+      return result(yield* resumeChecked(o.id, target, guard));
     }
     if (o.exhausted) return result("recovery limit reached");
     if (state._tag === "Expired") {
-      const r = yield* resumeChecked(o.id, target);
+      const r = yield* resumeChecked(o.id, target, guard);
       if (r !== RESUMED) return result(r === "unverified subscription history" ? "expired with manual pause or unverifiable history" : r);
       const check = (yield* listSubs).find((row) => row.id === o.id);
       return result(owned(check) && check.state._tag === "Active" ? "recovered" : "recovery unconfirmed");
@@ -136,6 +143,8 @@ export const upkeepConversation = (o: CwOptions) =>
       } else {
         const recorded = (yield* recordedCancels(o.workflow, o.runId)).find((r) => r.connector === o.connector);
         if (recorded) return result(`cancelled:${recorded.by}`, recorded.subscription);
+        if (!(yield* holdsLease())) return result("lease lost");
+        if (!(Date.now() < cap)) return result("until passed");
         const next = yield* subscribePull({ ...o, intent: o.intent + " " + marker });
         if (next.duplicateOf || next.subject !== o.subject || next.id === o.id) return result("replacement conflict");
         id = next.id;
@@ -148,7 +157,9 @@ export const upkeepConversation = (o: CwOptions) =>
       if (seen.life.kind === "cancelled") return result(actionOf(seen.life)!, id);
       if (seen.row.state?._tag === "Expired" && seen.life.kind !== "held") {
         if (!owned(seen.row)) return result("replacement no longer active", id);
-        const r = yield* resumeChecked(id, target);
+        if (!(yield* holdsLease())) return result("lease lost");
+        if (!(Date.now() < cap)) return result("until passed");
+        const r = yield* resumeChecked(id, target, guard);
         if (r !== RESUMED) return result(r, id);
         seen = yield* readLifecycle(id);
       }
@@ -167,16 +178,15 @@ export const upkeepConversation = (o: CwOptions) =>
   });
 
 type ReleaseOptions = Parameters<typeof subscribeV2>[0] & { id: string; subject: string; exhausted: boolean; iteration: number };
-// await-release upkeep: ar4b maintainRelease's checks and recovery, with the lifecycle rules above. Returns
-// { id, action, remaining } (remaining keeps maintainRelease's meaning); `id` as in upkeepConversation.
 export const upkeepRelease = (o: ReleaseOptions) =>
   Effect.gen(function* () {
     const cap = o.until ? Date.parse(o.until) : Infinity;
+    const guard = { until: cap, expired: "expired at deadline" };
     const result = (action: string, id = o.id) => ({ action, id, remaining: Math.max(0, Math.min(3600000, cap - Date.now())) });
     const target = targetOf(o.runId, o.workflow, o.channel);
     const own = (s: any) => s?.connector === o.connector && s.subject === o.subject &&
       s.wakeTarget?.harness === "t3-workflow" && s.wakeTarget.sessionId === target.sessionId;
-    // Keep the intent through a failed readback or a crash before T3 journals the step (as maintainRelease).
+    // Keep the intent through a failed readback or a crash before T3 journals the step.
     const resume = T3.store.entry(`await-release/resume/${o.runId}`, Schema.String);
     const token = (id: string) => `${o.iteration}/${id}`;
     const first = yield* readLifecycle(o.id);
@@ -209,7 +219,7 @@ export const upkeepRelease = (o: ReleaseOptions) =>
     }
     if (s.state._tag === "Paused" && ["BacklogCount", "BacklogAge"].includes(s.state.reason?._tag)) {
       // Nothing pending (a pending backlog was reported above): resume through the checked route only.
-      return result(yield* resumeChecked(o.id, target));
+      return result(yield* resumeChecked(o.id, target, guard));
     }
     if (o.exhausted) return result("recovery limit reached");
     if (s.state._tag === "Ended" && s.state.reason?._tag === "Connector" &&
@@ -222,6 +232,7 @@ export const upkeepRelease = (o: ReleaseOptions) =>
       else {
         const recorded = (yield* recordedCancels(o.workflow, o.runId)).find((r) => r.connector === o.connector);
         if (recorded) return result(`cancelled:${recorded.by}`, recorded.subscription);
+        if (!(Date.now() < cap)) return result("expired at deadline");
         const next = yield* subscribeV2({ ...o, intent: o.intent + " " + marker });
         if (next.duplicateOf || next.subject !== o.subject) return result("replacement conflict");
         id = next.id;
@@ -237,7 +248,7 @@ export const upkeepRelease = (o: ReleaseOptions) =>
     if (s.state._tag === "Expired" || (s.state._tag === "Paused" && ["BacklogCount", "BacklogAge"].includes(s.state.reason?._tag))) {
       if (!(Date.now() < cap)) return result("expired at deadline", id);
       yield* resume.set(token(id));
-      const r = yield* resumeChecked(id, target);
+      const r = yield* resumeChecked(id, target, guard);
       if (r !== RESUMED) return result(r, id);
       s = (yield* listSubs).find((row) => row.id === id);
     } else if (s.state._tag === "Paused") return result("manual or unknown pause", id);

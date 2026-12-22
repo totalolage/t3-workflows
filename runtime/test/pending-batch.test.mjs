@@ -8,6 +8,7 @@ import { budget, guardedAgent } from "../lib/model-budget-v1.ts";
 import { install, makeWorld, routeExec, runWorkflow, wake, names } from "./support/mock.mjs";
 
 install();
+const CW = new URL("../conversation-watch-v2.ts",import.meta.url).href;
 Schema.Record ??= () => ({});
 T3.within = (_name,_opts,body) => body;
 T3.step.try = (name,opts,body) => Effect.promise(async () => {
@@ -19,29 +20,25 @@ test("closed admission after delivery retains the complete reply before ack and 
   const root = mkdtempSync(join(tmpdir(),"blocked-watch-"));
   t.after(() => rmSync(root,{recursive:true,force:true}));
   T3.agent = guardedAgent({...T3},budget(root));
-  for (const [file, version] of [["conversation-watch",""],["conversation-watch-v3-compat","V2"],
-    ["conversation-watch-v5-compat","V2"],["conversation-watch-v2","V13"],["conversation-watch-v2","V14"]]) {
-    const world=makeWorld({threads:{owner:[]}});
-    const reply=wake(1,"thread.reply",{payload:{text:"test reply",id:"msg-22"}});
-    const another=wake(2,"thread.reply",{payload:{text:"second reply",id:"msg-23"}});
-    const atAck=[];
-    world.onExec=(_,args)=>{
-      if(args[0]==="ack") atAck.push(__LOG.filter(l=>l.name.startsWith("pending/")).at(-1)?.value);
-    };
-    routeExec(world);
-    const result=await runWorkflow(new URL("../"+file+".ts",import.meta.url).href,"conversationWatch"+version,{
-      connector:"slack",selection:"https://example.slack.com/archives/D1/p1",
-      intent:"Report the selected conversation",ownerThread:"owner",until:new Date(now+1800000).toISOString(),
-      hours:{days:[1,2,3,4,5],start:"10:05",end:"18:00",timeZone:"UTC"},
-    },{now,wakes:[{at:now+60000,wake:reply},{at:now+90000,wake:another}]});
-    assert.equal(result.error,null,file+" "+result.error);
-    assert.match(result.stopped?.reason??"",/budget closed/,file);
-    const expected=[reply,another].slice(0, version==="V14" ? 2 : 1);
-    assert.deepEqual(atAck.slice(0,expected.length),expected.map(w=>({subscription:"sub_1",through:w.through,events:w.events})),file);
-    for(const segment of atAck) assert.ok(result.log.some(l=>l.name.startsWith("pending/") && l.value===segment));
-    assert.deepEqual(names(result,"agent"),[]);
-    assert.equal(world.sendCount,0);
-  }
+  const world=makeWorld({threads:{owner:[]}});
+  const reply=wake(1,"thread.reply",{payload:{text:"test reply",id:"msg-22"}});
+  const another=wake(2,"thread.reply",{payload:{text:"second reply",id:"msg-23"}});
+  const atAck=[];
+  world.onExec=(_,args)=>{
+    if(args[0]==="ack") atAck.push(__LOG.filter(l=>l.name.startsWith("pending/")).at(-1)?.value);
+  };
+  routeExec(world);
+  const result=await runWorkflow(CW,"conversationWatchV14",{
+    connector:"slack",selection:"https://example.slack.com/archives/D1/p1",
+    intent:"Report the selected conversation",ownerThread:"owner",until:new Date(now+1800000).toISOString(),
+    hours:{days:[1,2,3,4,5],start:"10:05",end:"18:00",timeZone:"UTC"},
+  },{now,wakes:[{at:now+60000,wake:reply},{at:now+90000,wake:another}]});
+  assert.equal(result.error,null,String(result.error));
+  assert.match(result.stopped?.reason??"",/budget closed/);
+  assert.deepEqual(atAck,[reply,another].map(w=>({subscription:"sub_1",through:w.through,events:w.events})));
+  for(const segment of atAck) assert.ok(result.log.some(l=>l.name.startsWith("pending/") && l.value===segment));
+  assert.deepEqual(names(result,"agent"),[]);
+  assert.equal(world.sendCount,0);
 });
 
 test("an oversized batch is recoverable in full before advancing a connector cursor", async t => {
@@ -64,7 +61,7 @@ test("an oversized batch is recoverable in full before advancing a connector cur
     restored = JSON.parse(data);
   };
   routeExec(world);
-  const result=await runWorkflow(new URL("../conversation-watch-v2.ts",import.meta.url).href,"conversationWatchV14",{
+  const result=await runWorkflow(CW,"conversationWatchV14",{
     connector:"slack",selection:"https://example.slack.com/archives/D1/p1",
     intent:"Report the selected conversation",ownerThread:"owner",until:new Date(now+1800000).toISOString(),
   },{now,wakes:[{at:now+60000,wake:reply}]});

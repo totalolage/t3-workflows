@@ -15,8 +15,8 @@ export function registry(root = t3home()) {
       ids.some((id, i) => typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) || (i && id <= ids[i-1])) ||
       digest !== createHash("sha256").update(JSON.stringify([environment, ids])).digest("hex"))
     throw Error("Workflow registry is invalid or belongs to another installation.");
-  // An installation with in-flight history opens for retirement only. Its
-  // explicit acceptance is specific to this environment and exact ID set.
+  // Migrated installations stay on hold until the original retirement verifier
+  // confirms this environment and exact ID set.
   let held = ids.length > 0;
   if (held) {
     const path = join(root, "workflow-safety", "retirement-verified.json");

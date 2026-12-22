@@ -9,10 +9,6 @@ const { workflow, step, store, Tick, skip, title } = safeRuntime(T3);
 const enabled = store.entry("dotfiles-repair/enabled", Schema.Boolean);
 const last = store.entry("dotfiles-repair/last", Schema.String);
 
-workflow("dotfiles-repair", {version: 2, concurrency: 1, payload: Tick}, Effect.fn(function* () {
-  return yield* T3.stop("Scheduled runtime and quota probe parked.");
-}));
-
 workflow("dotfiles-repair", {
   version: 3, concurrency: 1, payload: Tick,
 }, Effect.fn(function* () {

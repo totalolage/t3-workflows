@@ -22,13 +22,6 @@ install();
 T3.every = v => v;
 const started = [];
 T3.start = (wf, payload, options) => Effect.sync(() => started.push({ wf, payload, options }));
-const versions = [];
-const register = T3.workflow;
-T3.workflow = (...args) => {
-  const definition = register(...args);
-  versions.push(definition);
-  return definition;
-};
 const { clock, check } = await import("../operation-watch.ts");
 hooks.deregister();
 const target = { id: identity(op) };
@@ -49,7 +42,7 @@ test("per-attempt thresholds and repeat checks never race an active checker", ()
   assert.equal(due(op, now, [{ status: "skipped", startedAt: ago(30) }]), true);
   for (const status of ["running","waiting","paused"]) assert.equal(due(op, now, [{ status, startedAt: ago(50) }]), false);
   assert.equal(interval({workflow:"meeting-prep-occurrence",step:"report-1"}), 5 * minute);
-  assert.equal(interval({workflow:"meeting-prep",step:"calendar-again"}), 10 * minute);
+  assert.equal(interval({workflow:"meeting-prep",step:"other"}), 30 * minute);
 });
 
 test("clock schedules checks only for eligible workers, using stable keys and excluding itself", async () => {
@@ -67,17 +60,6 @@ test("clock schedules checks only for eligible workers, using stable keys and ex
   __SC.store.set("operation-watch/sample/old", {});
   await end(clock, "skip");
   assert.equal(__SC.store.has("operation-watch/sample/old"), false);
-});
-
-test("legacy checker and scheduler park without agents or child runs", async () => {
-  reset();
-  for (const def of versions.filter(v => v.opts.version === 1)) {
-    assert.equal(def.opts.triggers, undefined);
-    await end(def, "stop");
-  }
-  assert.equal(versions.filter(v => v.opts.version === 1).length, 2);
-  assert.equal(started.length, 0);
-  assert.deepEqual(__LOG, []);
 });
 
 test("repeated quiet observations alert once per episode without agents", async () => {

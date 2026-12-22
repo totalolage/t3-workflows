@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { beforeThreadCommand } from "./model-budget-v1.ts";
 import { exec, listSubs, ownSubs, targetOf, LIVE_STATES, T3_CLI, GH, EXANGELOS } from "./exangelos.ts";
-import { claimNext, runEnded, leaseKey, leasePrefix, releaseNext, takeoverNext, type Lease } from "./v2h-pure.ts";
+import { leasePrefix, releaseNext, type Lease } from "./v2h-pure.ts";
 import { carriesFix, matchingTag } from "./v2g-release.ts";
 
 // Like exec, but a failing command is data. Nothing is merged or shortened here, so a caller can classify the result:
@@ -134,20 +134,6 @@ export const runStatus = (id: string) =>
     const status = shown.run.status;
     if (typeof status !== "string") return yield* Effect.fail(new Error(`run ${id} has no status: ${r.out.slice(0, 200)}`));
     return status as string;
-  });
-
-export const claimLease = (o: { workflow: string; subject: string; runId: string }) =>
-  Effect.gen(function* () {
-    const entry = T3.store.entry(leaseKey(o.workflow, o.subject), LeaseSchema);
-    for (let n = 0; n < 5; n++) {
-      yield* entry.update((c: any) => claimNext(Option.isSome(c) ? c.value : null, o.runId));
-      const now = yield* entry.get;
-      const holder = Option.isSome(now) ? now.value.runId : o.runId;
-      if (holder === o.runId) return { admitted: true, holder };
-      if (!runEnded(yield* runStatus(holder))) return { admitted: false, holder };
-      yield* entry.update((c: any) => takeoverNext(Option.isSome(c) ? c.value : null, holder, o.runId));
-    }
-    return yield* Effect.fail(new Error(`could not settle the watch lease for ${o.subject}`));
   });
 
 // onEnd: frees every lease this run holds (a skipped or cancelled run that never claimed one holds none).
