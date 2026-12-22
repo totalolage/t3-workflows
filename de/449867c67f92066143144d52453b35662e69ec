@@ -1,0 +1,67 @@
+README.md
+  s_f491d6ece74f1a::t_c48487dd6b05bd 111-139
+runtime/audit/WORKFLOWS.md
+  s_f491d6ece74f1a::t_a0b74a931e05e2 3-8
+runtime/audit/runtime.json
+  s_f491d6ece74f1a::t_9d0df104a9c58a 2,4-5,16,24,29-30,39-40,47
+runtime/await-release-v2.ts
+  s_f491d6ece74f1a::t_7789e47c67475c 5-8,41,46,88-96,121-123,128-129,131-133,139-142,146-150,154-158,214,222,275,309-313,320,324,337,339,341-344,407,413-416,420,425,442-445,449
+runtime/conversation-watch-v2.ts
+  s_f491d6ece74f1a::t_9f3318ed989947 7-9,31,41,99-100,123,131-136,138,144-147,150,153-157,159-162,189-191,196-200,210-213,218-221,230,234-239,257-260,314,379-380,382,385-387,393,412,415,427-429,432,437,443,449,468,482,505,514,516,537,550,558,569,583,586,606,611,617,620-621,637-638
+runtime/dotfiles-repair.ts
+  s_f491d6ece74f1a::t_1dcf579b8bb934 1,14,16-17,36-42,53
+runtime/lib/model-budget-v1.ts
+  s_f491d6ece74f1a::t_707baf48bed44b 1,261,272,326
+runtime/lib/reconnect-v1.ts
+  s_f491d6ece74f1a::t_e227fe07be3af8 1,80,104-107,112-115,122
+runtime/lib/runtime-v1.ts
+  s_f491d6ece74f1a::t_92dcc8adf79912 1,20-24
+runtime/lib/status1.ts
+  s_f491d6ece74f1a::t_2c753f8a4ff080 1-91
+runtime/operation-watch.ts
+  s_f491d6ece74f1a::t_d89bbf5d117cf3 1,22,53-57,65,88-91
+runtime/subscription-control.ts
+  s_f491d6ece74f1a::t_87e005ed955cfe 1,270,284-293
+runtime/test/await-release.test.mjs
+  s_f491d6ece74f1a::t_e3bb188ac64791 21,48,58,63
+runtime/test/dotfiles-repair.test.mjs
+  s_f491d6ece74f1a::t_cffaf3b23f859a 1,24-25,27,31-37
+runtime/test/flows.test.mjs
+  s_f491d6ece74f1a::t_c24de278b4d7dc 1,6,36-47,54,69,71,80,93,108,121,131,141,159,166,182,196,207,218,227,243,253,267,274,293,303,309,330,341,352,370,382,392,408,415,424,438,447,454,462,465,477,503,510,518,529,543,549,555,565,571,576,584,596,615,628,640,653,661,674,682,689,703,711,736,754,762,784,797,802,813,827,837,849,872,949,985,1009,1012,1130,1160,1194,1233,1298,1385,1399,1424,1434,1443,1462,1484,1504,1524,1532-1533,1552,1565,1581,1604,1639,1663,1689,1710,1726,1736,1767,1789,1799,1820,1846,1857-2035
+runtime/test/model-budget.test.mjs
+  s_f491d6ece74f1a::t_e63b7b6514e326 173,591-619
+runtime/test/operation-watch.test.mjs
+  s_f491d6ece74f1a::t_5322d907709fc1 1,53,65,108-120
+runtime/test/pending-batch.test.mjs
+  s_f491d6ece74f1a::t_f8d91be078dde6 31,64
+runtime/test/runtime-policy.test.mjs
+  s_f491d6ece74f1a::t_284d1b66e04118 21
+runtime/test/status-utilities.test.mjs
+  s_f491d6ece74f1a::t_dc8e4b1e22ea1f 1-60
+runtime/test/status1.test.mjs
+  s_f491d6ece74f1a::t_d485bd2380058c 1-151
+runtime/test/support/status.mjs
+  s_f491d6ece74f1a::t_4269e692d4b8cf 1-29
+runtime/test/validate-at-sha.test.mjs
+  s_f491d6ece74f1a::t_ee0473dfd8e88a 1,61-66,80-83,365-366,378
+runtime/validate-at-sha.ts
+  s_f491d6ece74f1a::t_3a9440afab1e60 1,73,328,376-379,384,424-425,438,486-493
+sources.json
+  s_f491d6ece74f1a::t_f887359edcbd8f 2,5-6,8-9,20,28,33-34,43-44,51,54-55,57,59,61,69-71,74,76,78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "de449867c67f92066143144d52453b35662e69ec",
+  "prompts": {},
+  "sessions": {
+    "s_f491d6ece74f1a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "57e43789-dc55-40a1-ac55-a3234e313e2c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
