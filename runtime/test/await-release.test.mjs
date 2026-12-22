@@ -18,7 +18,7 @@ for (const owner of [undefined, "owner1"]) {
   test(`await-release records a release brief as a workflow note (owner: ${!!owner})`, async () => {
     const world = makeWorld({ threads: { owner1: [] }, subscribeOutputHasSubject: true });
     routeExec(world);
-    const result = await runWorkflow(AR, "awaitReleaseV7", {
+    const result = await runWorkflow(AR, "awaitReleaseV8", {
       ...watch, then: { ownerThread: owner, project: "/fixture", brief },
     }, { now, wakes: [{ at: now + 1, wake: tag() }] });
     assert.equal(result.error, null);
@@ -45,7 +45,7 @@ test("Jira plan verification stays deterministic when the published tag appears 
   });
   routeExec(world);
   const planned = wake(1, "field.changed", { payload: { fieldId: "fixVersions", field: "Fix Version", toString: "1.2.3" } });
-  const result = await runWorkflow(AR, "awaitReleaseV7", {
+  const result = await runWorkflow(AR, "awaitReleaseV8", {
     kind: "jira", jira: "ABC-1", repo: "o/r", intent: "Release evidence", then: { ownerThread: "owner1", brief },
   }, { now, wakes: [{ at: now + 1, wake: planned }] });
   assert.equal(result.error, null);
@@ -55,12 +55,12 @@ test("Jira plan verification stays deterministic when the published tag appears 
   assert.equal(world.sendCount, 0);
 });
 
-test("v7 leaves unverified release claims pending and records the full manual brief for the owner", async () => {
+test("v8 leaves unverified release claims pending and records the full manual brief for the owner", async () => {
   const world = makeWorld({ threads: { owner1: [] }, subscribeOutputHasSubject: true });
   routeExec(world);
   const event = wake(3, "tag.created", { payload: { name: "v1.2.3" } });
   const followUp = "\\n🚀\n".repeat(900);
-  const result = await runWorkflow(AR, "awaitReleaseV7", {
+  const result = await runWorkflow(AR, "awaitReleaseV8", {
     ...watch, then: { ownerThread: "owner1", brief: followUp },
   }, { now, wakes: [
     { at: now + 1, wake: { ...tag(), source: undefined } },

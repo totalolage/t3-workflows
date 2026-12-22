@@ -4,7 +4,7 @@ import { DRONE } from "./lib/drone1.ts";
 import { acknowledge, persistBatch } from "./lib/pending-v1.ts";
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
-// Conversation-watch v15. Exangelos supplies events and T3 classifies their excerpts.
+// Conversation-watch v16. Exangelos supplies events and T3 classifies their excerpts.
 // Records its situation in plain words (lib/status1.ts), only from results already journaled. A person's pause is not a
 // status: the subscription shows it. The announce note stays: topic tooling reads it.
 // Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch with no resume, renew or replacement until a
@@ -120,7 +120,7 @@ const TopicQuestion = Schema.Struct({
 });
 // One independent decision per matching owner. Never suspend the connector loop for a person's answer.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 2, payload: TopicQuestion, asks: { question: "Conversation request" },
+  version: 3, payload: TopicQuestion, asks: { question: "Conversation request" },
 }, Effect.fn(function* (p: typeof TopicQuestion.Type) {
   const entry = store.entry(topicPrefix(p.parent) + p.owner, Topic);
   const same = (v: Option.Option<typeof Topic.Type>) => Option.isSome(v) ? v.value.enabled && v.value.intent === p.intent : false;
@@ -634,6 +634,6 @@ ${cardInstructions}`;
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV15 = workflow(NAME, {
-  version: 15, payload: Payload, onEnd, asks: { question: "Conversation request" },
+export const conversationWatchV16 = workflow(NAME, {
+  version: 16, payload: Payload, onEnd, asks: { question: "Conversation request" },
 }, body);

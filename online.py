@@ -192,6 +192,24 @@ def describe(tree, hashes, prefix=""):
     return records
 
 
+# Only the primary calls startupDelay. These are the exact reviewed
+# preflight functions before and after the host gained worker diagnostics.
+# Compare every other byte of the shared module, including all reservation,
+# spend, proof and recovery code. Even an extra line in preflight is drift.
+HOST_PREFLIGHT = {
+    "2cefd2863b4674ec3bb1eb430f8193d77c21b5b56804a255e2495320395f3bb5",
+    "016033ee223f2b0fc3fb562c9bb737792812444d07989e303f172d0963988c0d",
+}
+
+
+def worker_budget(source):
+    start = source.find(b"  async function startupDelay(")
+    end = source.find(b"  function reserve(", start)
+    if start >= 0 and end > start and hashlib.sha256(source[start:end]).hexdigest() in HOST_PREFLIGHT:
+        return b"reviewed:" + source[:start] + source[end:]
+    return b"other:" + source
+
+
 def compatible_worker(before, candidate):
     """The long-lived relay stays on the installation's original control code."""
     def interface(tree):
@@ -205,6 +223,8 @@ def compatible_worker(before, candidate):
             source = (tree / "lib" / path).read_bytes().removeprefix(b'import type { StatusReporter } from "./status1.ts";\n')
             body, sep, _ = source.partition(f"\nexport function {end}(".encode())
             require(sep, "Unsupported worker interface")
+            if path == "model-budget-v1.ts":
+                body = worker_budget(body)
             pins["lib/" + path] = hashlib.sha256(body).hexdigest()
         return pins
     exact(interface(before), interface(candidate), "Worker interface, keep this server on its current release")

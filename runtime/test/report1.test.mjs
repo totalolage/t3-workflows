@@ -83,7 +83,7 @@ test("a note replays from the journal without running again", async () => {
 });
 
 test("no report API can dispatch a thread turn", async () => {
-  assert.deepEqual(Object.keys(await import("../lib/report1.ts")).sort(),["NOTE_SCHEMA","note"]);
+  assert.deepEqual(Object.keys(await import("../lib/report1.ts")).sort(),["NOTE_SCHEMA","admissionNote","note"]);
 });
 
 test("oversized escaped notes round trip from a private file and preserve their title", async t => {

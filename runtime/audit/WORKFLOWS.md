@@ -1,8 +1,8 @@
 | Source | Current workflows (* has a trigger) | Direct imports |
 |---|---|---|
-| [await-release-v2.ts](../await-release-v2.ts) | await-release 7 | exangelos, ml2-pure, ml2-xng, pending-v1, reconnect-v1, report1, runtime-v1, status1, v2g-release, v2g-xng, v2h-pure |
-| [conversation-watch-v2.ts](../conversation-watch-v2.ts) | conversation-topic-question 2<br>conversation-watch 15 | conversation-watch-support/events, cw4-xng, drone1, exangelos, hours, lease-strict, ml2-pure, ml2-xng, pending-v1, reconnect-v1, report1, runtime-v1, status1, v2g-xng, v2h-pure |
-| [dotfiles-repair.ts](../dotfiles-repair.ts) | dotfiles-repair 4 | runtime-v1, status1, worker-v1 |
-| [operation-watch.ts](../operation-watch.ts) | operation-check 3<br>operation-watch 3* | operation-progress-v2, operation-watch-v1, runtime-v1, status1 |
-| [subscription-control.ts](../subscription-control.ts) | subscription-control 2* | exangelos, runtime-v1, status1 |
-| [validate-at-sha.ts](../validate-at-sha.ts) | validate-at-sha 17 | boot-v1, drone1, reconnect-v1, report1, runtime-v1, status1, vas4-pure, worker-v1 |
+| [await-release-v2.ts](../await-release-v2.ts) | await-release 8 | exangelos, ml2-pure, ml2-xng, pending-v1, reconnect-v1, report1, runtime-v1, status1, v2g-release, v2g-xng, v2h-pure |
+| [conversation-watch-v2.ts](../conversation-watch-v2.ts) | conversation-topic-question 3<br>conversation-watch 16 | conversation-watch-support/events, cw4-xng, drone1, exangelos, hours, lease-strict, ml2-pure, ml2-xng, pending-v1, reconnect-v1, report1, runtime-v1, status1, v2g-xng, v2h-pure |
+| [dotfiles-repair.ts](../dotfiles-repair.ts) | dotfiles-repair 5 | runtime-v1, status1, worker-v1 |
+| [operation-watch.ts](../operation-watch.ts) | operation-check 4<br>operation-watch 4* | operation-progress-v2, operation-watch-v1, runtime-v1, status1 |
+| [subscription-control.ts](../subscription-control.ts) | subscription-control 3* | exangelos, runtime-v1, status1 |
+| [validate-at-sha.ts](../validate-at-sha.ts) | validate-at-sha 18 | boot-v1, drone1, reconnect-v1, report1, runtime-v1, status1, vas4-pure, worker-v1 |

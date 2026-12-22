@@ -306,6 +306,24 @@ class OnlineInstall(unittest.TestCase):
         self.assertEqual(self.initial, self.receipt.read_bytes())
         self.assertFalse(self.marker.exists())
 
+    def test_preflight_is_an_exact_exception_and_all_shared_worker_code_stays_pinned(self):
+        path = self.base / "lib/model-budget-v1.ts"
+        original = path.read_bytes()
+        start = original.index(b"  async function startupDelay(")
+        end = original.index(b"  function reserve(", start)
+        self.assertEqual(online.worker_budget(original), b"reviewed:" + original[:start] + original[end:])
+        path.write_bytes(original[:start] + original[end:])
+        with self.assertRaisesRegex(ValueError, "Worker interface"):
+            online.compatible_worker(self.live, self.base)
+        for at in (start, start + 35, end - 3, end, original.index(b"function consume("),
+                   original.index(b"function finish("), original.index(b"function change<")):
+            with self.subTest(at=at):
+                path.write_bytes(original[:at] + b"/*drift*/" + original[at:])
+                with self.assertRaisesRegex(ValueError, "Worker interface"):
+                    online.compatible_worker(self.live, self.base)
+        path.write_bytes(original)
+        online.compatible_worker(self.live, self.base)
+
     def test_no_downgrade_and_no_drift(self):
         self.release(2)
         self.install()

@@ -179,6 +179,7 @@ test("a completed receipt can replay, but an interrupted reservation alone can n
   assert.equal(result.value,"answer");
   assert.deepEqual(await h.agent("first",f.task).run(),result);
   const a=f.gate.reserve("saved",f.task);
+  h.journal.set("budget/readiness/1/saved",JSON.stringify({kind:"reserved",token:a.token}));
   h.journal.set("budget/admit/saved",JSON.stringify(a));
   await assert.rejects(h.agent.try("saved",f.task).run(),/Interrupted/);
   assert.deepEqual(h.turns,["first"]);
@@ -267,7 +268,7 @@ test("no connection wait bypasses an actual quota limit, an unsafe profile or a 
       unlinkSync(join(f.root,"workflow-worker/userdata/server-runtime.json"));
     } else {
       const permit=f.gate.reserve("x",f.task);
-      h.journal.set("budget/readiness/1/x",0);
+      h.journal.set("budget/readiness/1/x",JSON.stringify({kind:"reserved",token:permit.token}));
       h.journal.set("budget/admit/x",JSON.stringify(permit));
       unlinkSync(join(f.root,"workflow-worker/userdata/server-runtime.json"));
     }
@@ -387,10 +388,10 @@ test("an interrupted workflow can span a weekend before the first admission with
   }
 });
 
-test("expiry after journaled readiness preserves the ledger and returns the optional outcome on replay", async t => {
+test("expiry after a journaled worker wait preserves the ledger and returns the optional outcome on replay", async t => {
   const f=fixture(t); f.arm();
-  const h=harness(f);
-  h.journal.set("budget/readiness/1/late",0);
+  const h=harness(f,{wake:()=>{}});
+  h.journal.set("budget/readiness/1/late",JSON.stringify({kind:"wait",delay:5000,reason:"Offline."}));
   const work=()=>h.agent.try("late",{...f.task,notAfter:100000000}).run();
   const result=await work();
   assert.equal(result.outcome,"failed");
@@ -524,15 +525,15 @@ test("machine wait respects a deadline, revocation and changed quota", async t=>
   }
 });
 
-test("a saved ready result cannot authorize a turn after pressure rose during a restart", async t=>{
+test("a saved worker wait cannot authorize a turn after pressure rose during a restart", async t=>{
   const f=fixture(t); f.arm();
   let checks=0;
   const gate=budget(f.root,()=>100000,async()=>true,()=>true,async()=>{
     assert.deepEqual(f.read().calls,[]);
     return {ready:++checks>1};
   });
-  const h=harness({...f,gate});
-  h.journal.set("budget/readiness/1/held",0);
+  const h=harness({...f,gate},{wake:()=>{}});
+  h.journal.set("budget/readiness/1/held",JSON.stringify({kind:"wait",delay:5000,reason:"Offline."}));
   assert.equal((await h.agent.try("held",f.task).run()).outcome,"done");
   assert.equal(checks,2);
   assert.deepEqual(h.turns,["held"]);
@@ -545,14 +546,23 @@ test("repairing invalid admission between readiness and reserve cannot skip a lo
   const f=fixture(t);
   f.arm();
   f.windows.weekly[0]=0; f.publish();
-  const gate=budget(f.root,()=>100000,async()=>true,()=>true,async()=>assert.fail("no sample"));
+  let samples=0;
+  const gate=budget(f.root,()=>100000,async()=>true,()=>true,async()=>{
+    samples++;
+    return {ready:true};
+  });
   const h=harness({...f,gate:{...gate,reserve(...args){
     f.windows.weekly[0]=95; f.publish();
     return gate.reserve(...args);
-  }}});
-  await assert.rejects(h.agent.try("changed",f.task).run(),/budget closed/);
-  assert.deepEqual(h.turns,[]);
-  assert.deepEqual(f.read().calls,[]);
+  }}},{wake(){
+    assert.equal(samples,0);
+    assert.deepEqual(f.read().calls,[]);
+    assert.deepEqual(h.turns,[]);
+  }});
+  assert.equal((await h.agent.try("changed",f.task).run()).value,"answer");
+  assert.match(h.journal.get("budget/readiness/1/changed"), /Rechecking machine load/);
+  assert.equal(samples,1);
+  assert.deepEqual(h.turns,["changed"]);
 });
 
 test("a permit issued above five percent cannot be spent at the reserve",t=>{
@@ -596,7 +606,7 @@ test("readiness waits keep the task and restore it before admission without an e
   const status=createStatus("Build");
   let remaining=2;
   const real=f.gate.startupDelay;
-  f.gate.startupDelay=(...args)=>remaining-- > 0 ? 60000 : real(...args);
+  f.gate.startupDelay=(...args)=>remaining-- > 0 ? {kind:"wait",delay:60000,reason:"Offline."} : real(...args);
   const h=harness(f,{status,wake(){
     const latest=[...h.journal.values()].filter(row=>row?.schema==="t3wf/status").at(-1);
     assert.equal(latest.now,"Waiting for a worker to be ready");

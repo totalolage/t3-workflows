@@ -95,36 +95,13 @@ export function budget(root: string, clock = () => Date.now() / 1000, ready = li
   }
   // All waits happen before admission. Only a journalled work item can reach
   // this path. Never sample load under the ledger lock or during a model turn.
-  async function startupDelay(options: any, delay: number, recovery?: string): Promise<number> {
-    const bound = (ms: number) => {
-      if (!Number.isFinite(options.notAfter)) return ms;
-      const left = options.notAfter - clock() * 1000;
-      return left <= 0 ? -1 : Math.min(ms, Math.ceil(left));
-    };
-    if (bound(delay) < 0) return -1;
-    try {
-      const current = ledger();
-      if (!current.armed || (recovery && !current.blocked.some(b=>b.token === recovery))) return rejectOnly;
-      if (await workerStarting(root,ready)) return bound(delay);
-      const provider = options.thread?.threadId
-        ? priorTurn(root,options.thread.threadId).provider
-        : (options.model ?? read(join(root,"userdata/settings.json")).defaultModelSelection)?.instanceId;
-      if (!recovery) {
-        try { quota(current,provider,clock()); }
-        catch (error) { return error instanceof OldObservation ? bound(delay) : rejectOnly; }
-      }
-      if (!connected()) return bound(delay);
-    } catch (error) {
-      // A transport failure or busy local database during readiness is safe
-      // to retry. Permission, identity and configuration errors still stop.
-      if (disconnected(error) || /\b(?:SQLITE_BUSY|database is locked)\b/i.test(String(error)))
-        return bound(delay);
-      return rejectOnly;
-    }
-    try {
-      if ((await sample()).ready === true) return bound(0);
-    } catch { /* Missing pressure evidence is a temporary hold. */ }
-    return bound(Math.min(delay, 30_000));
+  async function startupDelay(options: any, delay: number, recovery?: string, race?: {error:unknown}) {
+    const { admission } = await import("./admission-v1.ts");
+    const { workerActivity } = await import("./worker-activity.ts");
+    return admission({
+      root, clock, ready, connected, sample, ledger, quota,
+      activity: () => change(() => workerActivity(root, ledger().active)),
+    }, options, delay, recovery, race);
   }
   function reserve(name: string, options: any, recovery?: string, sampled = true) {
     return change(() => {
@@ -259,60 +236,73 @@ export function beforeThreadCommand(args: string[]) {
 }
 
 export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: StatusReporter) {
-  // Independent steps have independent permits. Only ledger writes serialize.
+  // The relay requires one durable budget/admit/<step> receipt. Prepare
+  // inside the numbered step so a temporary refusal can sleep in workflow
+  // context without consuming the one receipt or changing the action name.
+  const halt = (name:string, reason:string) => Effect.gen(function* () {
+    yield* admissionNote(host,"admission-stop/" + name,reason,"failed");
+    return yield* host.stop(reason);
+  });
   const attempt = (name: string, options: any, i: number, recovery?: string) =>
     Effect.gen(function* () {
-      let observed: number | undefined;
-      const readiness = () => Effect.promise(async () => {
-        const delay = await gate.startupDelay(options, retryDelay(i), recovery);
-        observed = Date.now();
-        return delay;
-      });
-      const delay = yield* host.step("budget/readiness/" + i + "/" + name, { returns: Schema.Number }, readiness());
-      if (i > 1 && delay <= 0 && status) yield* status.restore();
-      if (delay === -1) return { expired: true };
-      if (delay > 0) return { delay };
-      let acquired: string | undefined;
-      const saved = yield* host.step("budget/admit/" + name, { returns: Schema.String }, Effect.gen(function* () {
-        // A restart between the two journal entries can replay "ready". Check
-        // again inside the still-uncommitted step. No lock or permit is held
-        // while asleep. A completed admission never enters this effect again.
-        let checked = delay;
-        if (observed === undefined || Math.abs(Date.now() - observed) > 5000) {
-          for (;;) {
-            checked = yield* readiness();
-            if (checked === -1) return JSON.stringify({ expired: true });
-            if (checked <= 0) break;
-            yield* Effect.sleep(Duration.millis(checked));
-          }
-        }
+      let acquired: Admission | undefined;
+      const saved = yield* host.step("budget/readiness/" + i + "/" + name, { returns: Schema.String }, Effect.promise(async () => {
+        const check = await gate.startupDelay(options, retryDelay(i), recovery);
+        if (check.kind !== "ready" && check.kind !== "quota") return JSON.stringify(check);
         try {
-          const permit = gate.reserve(name, options, recovery, checked === 0);
-          if ("token" in permit) acquired = permit.token;
-          return JSON.stringify(permit);
+          const permit = gate.reserve(name, options, recovery, check.kind === "ready");
+          if ("blocked" in permit) return JSON.stringify({kind:"blocked", blocked:permit.blocked, problem:quotaDetail(permit.problem)});
+          acquired = permit;
+          return JSON.stringify({ kind:"reserved", token:permit.token });
         } catch (error) {
-          return error instanceof ExpiredBeforeDispatch ? JSON.stringify({ expired: true }) : "";
+          if (error instanceof ExpiredBeforeDispatch) return JSON.stringify({ kind:"expired" });
+          return JSON.stringify(await gate.startupDelay(options,retryDelay(i),recovery,{error}));
         }
       }));
-      if (!saved) return yield* host.stop("Model budget closed. Inspect quota, worker and outstanding leases.");
-      const record = JSON.parse(saved);
-      if (record.blocked || record.expired) return record;
-      if (!record.token) return yield* host.stop("Incomplete model admission.");
-      const canDispatch = acquired === record.token || (yield* Effect.sync(() => gate.mayRejoin(record)));
+      const decision = JSON.parse(saved);
+      if (decision.kind === "wait") return {delay:decision.delay, detail:detail(decision), peer:!!decision.thread};
+      if (i > 1 && status) yield* status.restore();
+      if (decision.kind === "expired") return { expired:true };
+      if (decision.kind === "blocked") return decision;
+      if (decision.kind === "stop") return yield* halt(name,"Stopped before model dispatch. " + detail(decision));
+      if (decision.kind !== "reserved" || !decision.token) return yield* halt(name,"Incomplete model admission.");
+      // Reconstruct a missing receipt for inspection only. A replay never
+      // acquires an unsent permit or calls reserve() a second time.
+      const admission = yield* host.step("budget/admit/" + name, { returns: Schema.String }, Effect.sync(() => {
+        try {
+          const permit = acquired ?? gate.ledger().active.find(p => p.token === decision.token && p.step === name);
+          if (permit) return JSON.stringify(permit);
+        } catch { /* No dispatch without evidence. */ }
+        return JSON.stringify({ problem:"Interrupted model admission. Inspect the reservation before recovery." });
+      }));
+      const record = JSON.parse(admission);
+      if (record.problem) return yield* halt(name,record.problem);
+      if (record.token !== decision.token || record.step !== name)
+        return yield* halt(name,"Model receipt did not match its reservation.");
+      const canDispatch = acquired?.token === record.token || (yield* Effect.sync(() => gate.mayRejoin(record)));
       const { runtimeMode, interactionMode, workspace, notAfter, quotaRecovery, ...task } = options;
       const opts = record.thread
         ? { ...task, brief: options.brief + marker(record.nonce), thread: { threadId: record.thread, environment: record.peer } }
         : { ...task, brief: options.brief + marker(record.nonce), model: record.model, project: record.project,
             environment: record.peer, title: options.title?.trim() || "Workflow " + name, runtimeMode: "auto", ...(workspace && {workspace}), ...(interactionMode && {interactionMode}) };
       const turn = canDispatch ? yield* host.agent.try(name, opts) : undefined;
-      const receipt = yield* host.step("budget/finish/" + name, { returns: Schema.String }, Effect.try(() => {
-        if (!turn) return "";
-        const failure = gate.finish(record.token, turn.outcome === "done");
-        return JSON.stringify({ token: record.token, turn, failure });
+      const receipt = yield* host.step("budget/finish/" + name, { returns: Schema.String }, Effect.sync(() => {
+        if (!turn) return JSON.stringify({ problem:"Interrupted model admission. Inspect the turn and lease before recovery." });
+        try {
+          // A last-moment refusal by the live relay can leave the permit
+          // unspent. Capture the observation before finish retires it. Do
+          // not infer a cause from later worker state or retry the request.
+          const unspent = turn.outcome !== "done" &&
+            gate.ledger().active.some(p => p.token === record.token && p.spent === false);
+          const failure = gate.finish(record.token, turn.outcome === "done");
+          return JSON.stringify({ token: record.token, turn, failure, unspent });
+        } catch {
+          return JSON.stringify({ problem:"Cannot verify the model receipt. Inspect the turn and lease before recovery." });
+        }
       }));
-      if (!receipt) return yield* host.stop("Interrupted model admission. Inspect the turn and lease before recovery.");
       const result = JSON.parse(receipt);
-      if (result.token !== record.token) return yield* host.stop("Model receipt did not match its lease.");
+      if (result.problem) return yield* halt(name,result.problem);
+      if (result.token !== record.token) return yield* halt(name,"Model receipt did not match its lease.");
       return result.failure ? { blocked: record.token, failure: result.failure } : result;
     });
   const dispatch = (optional: boolean) => (name: string, options: any) => Effect.gen(function* () {
@@ -320,10 +310,16 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
     for (let n = 0; ; n++) {
       const step = n ? name + "/quota-resume-" + n : name;
       let result;
+      const reported = new Set<string>();
       for (let i = 1; ; i++) {
         result = yield* attempt(step, options, i, retry);
         if (!result.delay) break;
-        if (status) yield* status.hold("Waiting for a worker to be ready");
+        if (result.peer && !reported.has(result.detail)) {
+          reported.add(result.detail);
+          yield* admissionNote(host,"admission-wait/" + i + "/" + step,
+            "Waiting before dispatch. " + result.detail,"warn");
+        }
+        if (status) yield* status.hold(result.peer ? "Waiting for related worker activity to finish" : "Waiting for a worker to be ready");
         yield* host.sleep("budget/offline/" + i + "/" + step, Duration.millis(result.delay));
       }
       if (result.expired) {
@@ -332,25 +328,34 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
         return yield* host.stop(reason);
       }
       if (!result.blocked) {
+        if (result.unspent) {
+          const reason = "The agent step failed with an unspent workflow permit. Inspect the relay and step before retrying.";
+          if (!optional) return yield* halt(step,reason);
+          yield* admissionNote(host,"admission-refusal/" + step,reason,"failed");
+        }
         if (optional) return result.turn;
         if (result.turn.outcome !== "done") return yield* host.stop("Agent failed. Inspect this step and its receipt.");
         return { value: result.turn.value, thread: result.turn.thread };
       }
       if (result.failure && options.quotaRecovery === false)
-        return yield* host.stop("Usage limit during a non-repeatable step. Check its journal and partial work before starting again.");
-      const detail = result.failure
+        return yield* halt(step,"Usage limit during a non-repeatable step. Check its journal and partial work before starting again.");
+      const quotaReason = result.failure
         ? "The worker reported a usage limit. Reset " + (result.failure.reset || "unknown") +
           ". Check the original agent and any external changes first. Retrying repeats the step."
         : result.problem + ". No new turn was sent.";
       const answer = yield* host.ask("budget/recovery/" + step, {
         title: "Quota paused · " + (options.title || name).slice(0, 130),
-        data: { body: detail + " Resume checks the latest local quota and machine load. No automatic retry." },
+        data: { body: quotaReason + " Resume checks the latest local quota and machine load. No automatic retry." },
         choices: ["Keep stopped", "I verified it is safe to resume once"],
       });
       if (Option.isNone(answer) || answer.value.choice !== "I verified it is safe to resume once")
-        return yield* host.stop("Stopped at the quota decision. No new dispatch.");
+        return yield* halt(step,"Stopped at the quota decision. No new dispatch. " + quotaReason);
       retry = result.blocked;
     }
   });
   return Object.assign(dispatch(false), { try: dispatch(true) });
 }
+
+// Only workflow entry points instantiate the presentation layer.
+import { detail, quotaDetail } from "./admission-v1.ts";
+import { admissionNote } from "./report1.ts";

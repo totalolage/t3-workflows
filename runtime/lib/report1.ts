@@ -16,7 +16,7 @@ export interface NoteRecord {
   at: string;
 }
 
-const NoteRecordSchema = Schema.Struct({
+const noteSchema = () => Schema.Struct({
   schema: Schema.Literals([NOTE_SCHEMA]),
   v: Schema.Literals([1]),
   slug: Schema.String,
@@ -29,7 +29,7 @@ const NoteRecordSchema = Schema.Struct({
 
 type NoteOwner = { workflow: string; runId: string; step: string; thread?: string };
 
-const record = (o: NoteOwner, text: string, level: ReportLevel): NoteRecord => ({
+const record = (o: Pick<NoteOwner, "step" | "thread">, text: string, level: ReportLevel): NoteRecord => ({
   schema: NOTE_SCHEMA,
   v: 1,
   slug: o.step,
@@ -41,7 +41,14 @@ const record = (o: NoteOwner, text: string, level: ReportLevel): NoteRecord => (
 });
 
 const journal = (o: NoteOwner, text: string, level: ReportLevel) =>
-  T3.step(`note/${o.step}`, { returns: NoteRecordSchema }, Effect.try(() => fitReport(record(o, text, level), o.runId)));
+  T3.step(`note/${o.step}`, { returns: noteSchema() }, Effect.try(() => fitReport(record(o, text, level), o.runId)));
 
 // Journals `note/<slug>`. Sends nothing. `o.thread`, when given, is recorded as the owner.
 export const note = (o: NoteOwner, text: string, level: ReportLevel = "info") => journal(o, text, level);
+
+// Admission may have no owner. Keep its bounded, identifier-only diagnostic
+// in the caller's journal, with the same passive schema as any other report.
+export function admissionNote(host: typeof T3, slug: string, text: string, level: "failed" | "warn") {
+  return host.step("note/" + slug, { returns: noteSchema() }, Effect.sync(() =>
+    record({ step: slug }, text, level)));
+}
