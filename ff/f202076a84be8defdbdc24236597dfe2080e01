@@ -1,0 +1,14 @@
+README.md
+  h_7a529c697c9be7 76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fff202076a84be8defdbdc24236597dfe2080e01",
+  "prompts": {},
+  "humans": {
+    "h_7a529c697c9be7": {
+      "author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
