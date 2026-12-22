@@ -1,0 +1,36 @@
+README.md
+  h_7a529c697c9be7 28-29,38-56,65,128
+online.py
+  h_7a529c697c9be7 1-538
+registry.mjs
+  h_7a529c697c9be7 1-258
+runtime/audit/inventory.mjs
+  h_7a529c697c9be7 2,8,14-19,21-24,26,41-55
+runtime/test/validate-at-sha.test.mjs
+  h_7a529c697c9be7 407-410,414,417-419
+setup.py
+  h_7a529c697c9be7 4-5,164,278-280,284-311,340-341,346-349
+sources.json
+  h_7a529c697c9be7 4,76
+test_online.py
+  h_7a529c697c9be7 1-442
+test_registry.mjs
+  h_7a529c697c9be7 1-302
+test_setup.py
+  h_7a529c697c9be7 119-120,122
+test_versions.py
+  h_7a529c697c9be7 1-215
+versions.py
+  h_7a529c697c9be7 1-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9ebfb522f47016a2d927f7d68023289f6266f6b0",
+  "prompts": {},
+  "humans": {
+    "h_7a529c697c9be7": {
+      "author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
