@@ -73,7 +73,7 @@ cd "$T3CODE_HOME/workflows"
 node support/worker/control.mjs serve --pair "$T3CODE_HOME/scratch"
 ```
 
-In another terminal, run `node support/worker/control.mjs check` from the same directory. Check worker identity, link expiry, outstanding leases, provider telemetry and retirement state. Further starts use `serve` without `--pair`. Stop this process before changing installed files. Renew an expired link with the stock environment controls while disarmed. Do not expose the worker or relay ports outside loopback. The worker shares the OS account, project files and installed provider clients. It is a trusted local process with no sandbox for untrusted code.
+In another terminal, run `node support/worker/control.mjs check` from the same directory. Check worker identity, link expiry, outstanding leases, provider telemetry and retirement state. Further starts use `serve` without `--pair`. Keep the worker running for [online updates](#installation-and-upgrades). If the installer reports an incompatible worker, leave the existing deployment in place and plan that migration separately. Renew an expired link with the stock environment controls while disarmed. Do not expose the worker or relay ports outside loopback. The worker shares the OS account, project files and installed provider clients. It is a trusted local process with no sandbox for untrusted code.
 
 The engine and model controls are separate. A migrated installation also retains a local record of retired runs.
 
