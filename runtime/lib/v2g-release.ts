@@ -1,0 +1,111 @@
+// Pure release-watch logic for await-release version 2. Uses no T3 globals, so node:test can import it directly.
+// The T3 server does not reload imported helpers: a changed helper needs a new file name (this one replaced
+// v2-release.ts) or a server restart.
+import type { WakeEventLike } from "./v2h-pure.ts";
+
+export type ReleaseInput = {
+  kind: "jira" | "repo";
+  jira?: string;
+  repo?: string;
+  pattern?: string;
+  branches?: ReadonlyArray<string>;
+  sha?: string;
+  workflows?: ReadonlyArray<string>;
+};
+
+export type Plan = { connector: string; args: string[] };
+
+const has = (xs?: ReadonlyArray<string>) => !!xs && xs.length > 0;
+
+// The Exangelos subscription for a watch. Throws (in the spec step) when the payload cannot describe one.
+export const planSubscription = (p: ReleaseInput): Plan => {
+  if (p.kind === "jira") {
+    if (!p.jira) throw new Error("kind jira needs `jira`");
+    if (!p.repo) {
+      throw new Error(
+        p.sha
+          ? "kind jira with sha needs `repo`"
+          : "kind jira without sha needs `repo`: a fixVersions change is only a plan, and the run completes once that repo has a published release or tag for the version",
+      );
+    }
+    if (p.sha) return { connector: "jira", args: [p.jira, `githubRepo=${p.repo}`, `sha=${p.sha}`, "--types", "release.found,github.unavailable"] };
+    return { connector: "jira", args: [p.jira, `fields=["fixVersions"]`, "--types", "field.changed"] };
+  }
+  if (!p.repo) throw new Error("kind repo needs `repo`");
+  const branchesOn = has(p.branches);
+  // Tags and releases: the glob when given; every tag and release (checked for containment) for a bare fix sha.
+  const tagsOn = p.pattern !== undefined || (!!p.sha && !branchesOn);
+  if (!tagsOn && !branchesOn) throw new Error("kind repo needs `pattern`, `branches` or `sha`");
+  const globs = JSON.stringify([p.pattern ?? "*"]);
+  const types = [...(tagsOn ? ["tag.created", "release.published"] : []), ...(branchesOn ? ["branch.created", "branch.moved"] : []), ...(has(p.workflows) ? ["workflow.started"] : [])];
+  return {
+    connector: "github-repo",
+    args: [
+      p.repo,
+      ...(tagsOn ? [`tags=${globs}`, `releases=${globs}`] : []),
+      ...(branchesOn ? [`branches=${JSON.stringify(p.branches)}`] : []),
+      ...(has(p.workflows) ? [`workflows=${JSON.stringify(p.workflows)}`] : []),
+      "--types",
+      types.join(","),
+    ],
+  };
+};
+
+const str = (x: unknown): string | null => (typeof x === "string" && x.trim() !== "" ? x : null);
+const pl = (e: WakeEventLike) => (e.payload && typeof e.payload === "object" ? (e.payload as Record<string, unknown>) : {});
+
+// The version a Jira fixVersions name stands for: "SDK 11.70.0" -> "11.70.0".
+export const versionToken = (name: string) => name.match(/\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?/)?.[0] ?? name.trim();
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Does a tag or release name stand for this version? "v1.2.3", "1.2.3", "pkg@1.2.3", "release/1.2.3"; never "1.2.3-rc.1".
+export const tagMatchesVersion = (tag: string, version: string) => {
+  const v = version.trim().replace(/^[vV]/, "");
+  if (!v) return false;
+  const t = tag.trim();
+  return t.replace(/^[vV]/, "") === v || new RegExp(`[@/_-][vV]?${escapeRe(v)}$`).test(t);
+};
+export const matchingTag = (version: string, names: ReadonlyArray<string>) => names.find((n) => tagMatchesVersion(n, version)) ?? null;
+
+// A name list of a Jira field as the connector prints it ("v1.2.3" or "v1.2.3, v2.0.0"); null and "" are empty.
+const names = (x: unknown): string[] =>
+  (typeof x === "string" ? x.split(",") : []).map((s) => s.trim()).filter(Boolean);
+
+export type Action =
+  // Completes the run when the claim holds. `ref` says what a hand-sent event claims exists (see needsProof).
+  | { do: "found"; version: string; ref: { kind: "tag" | "branch"; name: string } }
+  | { do: "contains"; ref: string } // a tag, release or branch head: complete only when it contains the fix sha
+  // jira fixVersions changed: versions it now names (added) and versions it dropped (removed). Not a release.
+  | { do: "plan"; added: string[]; removed: string[] }
+  | { do: "heads-up" }
+  | { do: "ignore" };
+
+export const classify = (p: ReleaseInput, e: WakeEventLike): Action => {
+  if (e.type === "workflow.started" || e.type === "github.unavailable") return { do: "heads-up" };
+  const x = pl(e);
+  if (p.kind === "jira") {
+    if (p.sha) {
+      // Only the connector's own release.found completes: it says a release contains the fix commit.
+      if (e.type !== "release.found") return { do: "ignore" };
+      const version = str(x.tag);
+      return version ? { do: "found", version, ref: { kind: "tag", name: version } } : { do: "ignore" };
+    }
+    if (e.type !== "field.changed") return { do: "ignore" };
+    const field = String(x.fieldId ?? x.field ?? "");
+    if (!/^fixversions$/i.test(field) && !/^fix version/i.test(field)) return { do: "ignore" };
+    // Names come from fromString/toString only (`to` is an id; a bare `toString` is Object.prototype's).
+    const before = names(typeof x.fromString === "string" ? x.fromString : null);
+    const after = names(typeof x.toString === "string" ? x.toString : null);
+    const added = after.filter((n) => !before.includes(n)).map(versionToken);
+    const removed = before.filter((n) => !after.includes(n)).map(versionToken);
+    return added.length || removed.length ? { do: "plan", added, removed } : { do: "ignore" };
+  }
+  const isRelease = e.type === "release.published";
+  if (!isRelease && !["tag.created", "tag.moved", "branch.created", "branch.moved"].includes(e.type)) return { do: "ignore" };
+  const ref = str(isRelease ? x.tag : x.name);
+  if (!ref) return { do: "ignore" };
+  return p.sha ? { do: "contains", ref } : { do: "found", version: ref, ref: { kind: e.type.startsWith("branch.") ? "branch" : "tag", name: ref } };
+};
+
+// compare <ref>...<sha>: "behind" or "identical" means the sha is an ancestor of (or equal to) the ref's head.
+export const carriesFix = (compareStatus: string) => ["identical", "behind"].includes(compareStatus.trim());

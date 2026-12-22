@@ -1,0 +1,122 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { install, Effect } from "./support/mock.mjs";
+import { identity, minute, interval, due } from "../lib/operation-watch-v1.ts";
+
+const now = Date.parse("2026-12-15T16:00:00Z");
+const ago = mins => new Date(now - mins * minute).toISOString();
+const op = { workflow: "pr-drive", step: "fix-1", run: "secret-run", attempt: 1, startedAt: ago(60),
+  kind: "agent", thread: "secret-thread", turn: "secret-turn", lastActivityAt: ago(65),
+  items: 15, failed: 1, running: 0, quietMinutes: null };
+let active = [];
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith("/operation-progress-v2.ts")) return { url: "data:text/javascript,export const activeOperations=async()=>globalThis.readProgress()", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+let observations = [];
+globalThis.readProgress = () => observations.length ? observations.shift() : active;
+install();
+T3.every = v => v;
+const started = [];
+T3.start = (wf, payload, options) => Effect.sync(() => started.push({ wf, payload, options }));
+const versions = [];
+const register = T3.workflow;
+T3.workflow = (...args) => {
+  const definition = register(...args);
+  versions.push(definition);
+  return definition;
+};
+const { clock, check } = await import("../operation-watch.ts");
+hooks.deregister();
+const target = { id: identity(op) };
+const reset = () => {
+  active = [op];
+  observations = [];
+  started.length = 0;
+  globalThis.__SC = { now, store: new Map([["operation-watch/enabled", true]]), agentValue: () => ({ verdict: "possible_stall" }) };
+  globalThis.__LOG = [];
+};
+const end = (wf, kind) => assert.rejects(wf.body(target).run(), e => e.kind === kind);
+
+test("per-attempt thresholds and repeat checks never race an active checker", () => {
+  for (const field of ["thread","turn","run","step","attempt","startedAt"]) assert.notEqual(identity(op), identity({ ...op, [field]: "changed" }));
+  assert.equal(due(op, now - 31 * minute, []), false);
+  assert.equal(due(op, now - 30 * minute, []), true);
+  assert.equal(due(op, now, [{ status: "skipped", startedAt: ago(29) }]), false);
+  assert.equal(due(op, now, [{ status: "skipped", startedAt: ago(30) }]), true);
+  for (const status of ["running","waiting","paused"]) assert.equal(due(op, now, [{ status, startedAt: ago(50) }]), false);
+  assert.equal(interval({workflow:"meeting-prep-occurrence",step:"report-1"}), 5 * minute);
+  assert.equal(interval({workflow:"meeting-prep",step:"calendar-again"}), 10 * minute);
+});
+
+test("clock schedules checks only for eligible workers, using stable keys and excluding itself", async () => {
+  reset();
+  active.push({...op, workflow:"operation-watch"}, {...op,workflow:"operation-check"}, {...op,startedAt:ago(2)});
+  assert.equal(await clock.body().run(), 1);
+  assert.equal(started.length, 1);
+  assert.equal(started[0].wf, check);
+  assert.deepEqual(started[0].payload, target);
+  assert.equal(started[0].options.key, "operation-check/" + target.id + "/" + Math.floor(now / interval(op)));
+  __SC.runs = () => [{ status:"waiting", startedAt:ago(45) }];
+  await end(clock, "skip");
+  assert.equal(started.length, 1);
+  active = [];
+  __SC.store.set("operation-watch/sample/old", {});
+  await end(clock, "skip");
+  assert.equal(__SC.store.has("operation-watch/sample/old"), false);
+});
+
+test("legacy checker and scheduler park without agents or child runs", async () => {
+  reset();
+  for (const def of versions.filter(v => v.opts.version === 1)) {
+    assert.equal(def.opts.triggers, undefined);
+    await end(def, "stop");
+  }
+  assert.equal(versions.filter(v => v.opts.version === 1).length, 2);
+  assert.equal(started.length, 0);
+  assert.deepEqual(__LOG, []);
+});
+
+test("repeated quiet observations alert once per episode without agents", async () => {
+  reset();
+  await end(check, "skip");
+  await end(check, "stop");
+  await end(check, "skip");
+  active = [{...op, lastActivityAt: ago(1)}];
+  await end(check, "skip");
+  active = [op];
+  await end(check, "stop");
+  assert.equal(__LOG.some(e => e.kind === "agent"), false);
+});
+
+test("completion, a new attempt, or changing telemetry suppresses the warning", async () => {
+  for (const next of [[],[{...op, attempt:2}],[{...op, items:21}],[{...op, failed:2}],[{...op, lastActivityAt:ago(0)}]]) {
+    reset();
+    await end(check, "skip");
+    observations = [[op], next];
+    await end(check, "skip");
+  }
+});
+
+test("no alert without telemetry and no work when disabled", async () => {
+  reset();
+  active = [{...op, kind:"command", lastActivityAt:null}];
+  await end(check, "skip");
+  await end(check, "skip");
+  __SC.store.clear();
+  await end(clock, "skip");
+  await end(check, "skip");
+  assert.equal(__LOG.some(e => e.kind === "agent"), false);
+});
+
+test("validation heartbeat counts do not substitute for CPU and output telemetry", async () => {
+  for (const quietMinutes of [0,45]) {
+    reset();
+    const validation = {...op, kind:"validation", quietMinutes:40};
+    observations = [[validation], [{...validation, items:16, quietMinutes}]];
+    await end(check, quietMinutes ? "stop" : "skip");
+  }
+});

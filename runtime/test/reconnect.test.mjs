@@ -1,0 +1,214 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { install, Stop } from "./support/mock.mjs";
+import { disconnected, validationDisconnected, recoverableConnector, retryDelay, reconnectingSteps } from "../lib/reconnect-v1.ts";
+install();
+
+const minute = 60_000;
+const day = 1440 * minute;
+const friday = Date.parse("2026-12-18T16:00:00Z");
+function clock() {
+  globalThis.__SC = { now: friday, wakes: [] };
+  globalThis.__LOG = [];
+}
+const sleeps = () => __LOG.filter(s => s.kind === "sleep").map(s => s.ms);
+const options = { returns: Schema.String, reconnect: true };
+
+test("transport detection distinguishes outages from permanent refusals and quota", () => {
+  for (const reason of [
+    "gh api repos/example/project failed: error connecting to api.github.com",
+    "Could not resolve hostname github.com: nodename nor servname provided, or not known",
+    "dial tcp: lookup example.invalid: no such host", "network is unreachable", "connect ECONNREFUSED 127.0.0.1",
+    "No Exangelos daemon is running, and starting it failed: service unavailable",
+    "git fetch failed: remote end hung up unexpectedly", "HTTP 502 Bad Gateway", "connection reset by peer",
+    "TypeError: fetch failed", "connection timed out", "offline", "exangelos list --json failed: daemon unavailable",
+    Object.assign(Error("read"), {code:"ENETDOWN"}), new Error("read failed", {cause:Error("EAI_AGAIN")}),
+  ]) assert.equal(disconnected(reason), true, String(reason));
+  for (const reason of [
+    "subscription cancelled", "Authorization required", "HTTP 403 service unavailable", "HTTP 429", "Usage limit",
+    "ENOENT: missing file", "EACCES", "invalid payload", "source mismatch", "quota exceeded, try again after timeout",
+    "subscription offline-team failed: owner changed", "missing or changed subscription", "watch deadline passed",
+    Error("fetch failed", {cause:Error("certificate expired")}),
+    Error("fetch failed", {cause:Object.assign(Error("issuer"),{code:"CERT_HAS_EXPIRED"})}),
+    Error("fetch failed", {cause:Object.assign(Error("read"),{code:"EACCES"})}),
+    "authentication failed: connection reset", "HTTP 403 service unavailable",
+    "could not verify receipt", "command timed out waiting for tests", "authentication failed", "lease lost", null,
+  ]) assert.equal(disconnected(reason), false, String(reason));
+});
+
+test("retries are opt-in, bounded in frequency and reset per operation", async () => {
+  clock();
+  const step = reconnectingSteps(T3);
+  assert.deepEqual([1,2,3,4,5,6,1026].map(n=>retryDelay(n) / minute), [1,2,4,8,15,15,15]);
+  let reads = 0;
+  const read = Effect.try(() => { if (++reads < 8) throw Error("ECONNRESET"); return "ok"; });
+  assert.equal(await step("read",options,read).run(), "ok");
+  assert.deepEqual(sleeps().map(t=>t/minute),[1,2,4,8,15,15,15]);
+  let next = 0;
+  assert.deepEqual(await step.try("other",options,Effect.try(() => {
+    if (!next++) throw Error("connection refused");
+    return "new";
+  })).run(),{outcome:"done",value:"new"});
+  assert.equal(sleeps().at(-1),minute);
+  assert.equal(__LOG.some(x=>x.kind==="agent"||x.kind==="ask"), false);
+  assert.equal(new Set(__LOG.map(x=>x.name)).size,__LOG.length);
+});
+
+test("a missed weekend retries the same safe read once when the machine returns", async () => {
+  clock();
+  const journal = new Map(), writes = [], slept = [];
+  let reads = 0;
+  const raw = (key, opts, body) => Effect.promise(async () => {
+    assert.equal("reconnect" in opts,false);
+    if (!journal.has(key)) journal.set(key,await body.run());
+    return journal.get(key);
+  });
+  const host = { ...T3, step:raw, sleep:(key,d) => Effect.sync(() => {
+    if (!slept.includes(key)) {
+      slept.push(key);
+      throw new Stop("shutdown","power down");
+    }
+  }) };
+  const flow = () => Effect.gen(function* () {
+    const step = reconnectingSteps(host);
+    const item = yield* step("source",options,Effect.try(() => {
+      reads++;
+      if (Date.now() < friday + 2 * day) throw Error("ENOTFOUND");
+      return "same-item";
+    }));
+    return yield* step("commit", {returns:Schema.String}, Effect.sync(() => { writes.push(item);return item; }));
+  });
+  await assert.rejects(flow().run(),/power down/);
+  assert.equal(reads,1);
+  assert.deepEqual(writes,[]);
+  __SC.now += 3 * day;
+  assert.equal(await flow().run(),"same-item");
+  assert.equal(await flow().run(),"same-item");
+  assert.deepEqual(writes,["same-item"]);
+  assert.equal(slept.length,1);
+  assert.equal(reads,2);
+});
+
+test("neither writes nor permanent failures are retried by the connection adapter", async () => {
+  clock();
+  const step = reconnectingSteps(T3);
+  for(const [opts,reason] of [[{returns:Schema.String},"ECONNRESET"],[options,"permission denied"]]) {
+    let count=0;
+    const action=Effect.try(()=>{count++;throw Error(reason)});
+    await assert.rejects(step("failure",opts,action).run(),{message:reason});
+    const result=await step.try("optional",opts,action).run();
+    assert.deepEqual(result,{outcome:"failed",reason});
+    assert.equal(count,2);
+  }
+  assert.deepEqual(sleeps(),[]);
+});
+
+test("a missed deadline ends a deferred read before it can touch the connector again", async () => {
+  clock();
+  const host={...T3,sleep:(n,d)=>Effect.sync(()=>{__SC.now += 3 * day})};
+  const step=reconnectingSteps(host);
+  let count=0;
+  await assert.rejects(step("deadline",{...options,reconnect:{until:friday+5*minute}},Effect.try(()=>{
+    count++;
+    throw Error("socket hang up");
+  })).run(),e=>e.kind==="stop" && /deadline/i.test(e.message));
+  assert.equal(count,1);
+});
+
+test("cleanup rechecks a lost receipt and propagates an explicit refusal", async () => {
+  clock();
+  const { cleanupWhenOnline } = await import("../lib/reconnect-v1.ts");
+  let active = true;
+  const actions = [];
+  await cleanupWhenOnline(() => Effect.try(() => {
+    actions.push("check");
+    if (active) {
+      actions.push("cancel");
+      active = false;
+      throw new Error("ECONNRESET");
+    }
+  }), ms => Effect.sync(() => actions.push(ms))).run();
+  assert.deepEqual(actions, ["check", "cancel", minute, "check"]);
+  await assert.rejects(cleanupWhenOnline(() => Effect.fail(new Error("Permission denied")),
+    () => assert.fail("unexpected retry")).run(), /Permission denied/);
+});
+
+test("connector recovery retains explicit pauses and permission failures",()=>{
+  for (const reason of ["EAI_AGAIN","ECONNRESET","socket hang up","network unreachable","timeout"])
+    assert.equal(recoverableConnector(reason,/timeout/),true,reason);
+  for (const reason of ["user cancelled after timeout","HTTP 403 on timeout","disabled: timeout","quota limit, connection reset","not found"])
+    assert.equal(recoverableConnector(reason,/timeout/),false,reason);
+});
+
+test("reject a malformed cutoff before a connector operation",async()=>{
+  clock();
+  const step = reconnectingSteps(T3);
+  await assert.rejects(step("bad-until",{...options,reconnect:{until:"not a date"}},
+    Effect.sync(()=>assert.fail("should not read"))).run(),e=>e.kind==="stop" && /invalid.*deadline/i.test(e.message));
+  assert.deepEqual(sleeps(),[]);
+});
+
+test("command arguments cannot disguise an outage as a refusal or a refusal as an outage", async () => {
+  for (const prefix of ["gh api repos/demo/permission-service/releases/tags/v11.401.0",
+    "gh api repos/example/service/releases/tags/v11.401.0","exangelos subscribe slack --intent authentication review"]) {
+    clock();
+    let calls=0;
+    const step=reconnectingSteps(T3);
+    const result=await step("read",options,Effect.try(()=>{
+      if (!calls++) throw Error(prefix+" failed: error connecting to api.github.com");
+      return "recovered";
+    })).run();
+    assert.equal(result,"recovered");
+    assert.deepEqual(sleeps(),[minute]);
+    assert.equal(disconnected(prefix+" failed: authentication failed: connection reset"),false);
+    assert.equal(disconnected(prefix+" failed: HTTP 429 service unavailable"),false);
+  }
+});
+
+test("validation only recognizes final transport diagnostics", () => {
+  for (const log of ["Remote caching disabled\nError: getaddrinfo ENOTFOUND example.invalid",
+    "npm ERR! request to https://example.invalid failed, reason: getaddrinfo EAI_AGAIN example.invalid",
+    "fatal: unable to access 'https://example.invalid': Could not resolve host: example.invalid",
+    "download failed: ENOTFOUND example.invalid"])
+    assert.equal(validationDisconnected(log),true,log);
+  for (const log of ["AssertionError:ENOTFOUND", "AssertionError: connection refused",
+    "test failed: ENOTFOUND", "getaddrinfo ENOTFOUND example.invalid\nFAILED (errors=1)",
+    "error: authentication failed: connection reset"])
+    assert.equal(validationDisconnected(log),false,log);
+});
+
+test("npm's terminal download block includes help text, stack frames and a log path", () => {
+  for (const prefix of ["npm ERR!", "npm error"]) {
+    const terminal = lines => lines.map(line => prefix + " " + line).join("\n");
+    const footer = "A complete log of this run can be found in: /tmp/example-debug-0.log";
+    const block = terminal(["code ECONNREFUSED","syscall connect","errno ECONNREFUSED",
+      "FetchError: request to http://127.0.0.1:1/pkg failed, reason: connect ECONNREFUSED 127.0.0.1:1",
+      "    at ClientRequest.<anonymous> (/npm/minipass-fetch/lib/index.js:130:14)",
+      "  code: 'ECONNREFUSED',","  type: 'system'","}","",
+      "If you are behind a proxy, please make sure that the 'proxy' config is set properly.",footer]);
+    assert.ok(validationDisconnected("Remote caching disabled\n"+block));
+    assert.ok(validationDisconnected(terminal(["code ENOTFOUND","syscall getaddrinfo","network request to https://example.invalid/pkg failed, reason: getaddrinfo ENOTFOUND example.invalid","network This is a problem related to network connectivity.",footer])));
+    assert.ok(!validationDisconnected(block+"\nFAILED (errors=1)"));
+    assert.ok(!validationDisconnected(block+"\n"+terminal(["code EACCES","permission denied",footer])));
+    assert.ok(!validationDisconnected(terminal(["code ELIFECYCLE","command failed","AssertionError: connection refused",footer])));
+    assert.ok(!validationDisconnected("test said "+prefix+" code ENOTFOUND\n"+terminal([footer])));
+  }
+});
+
+test("a nonessential read can return control to the drain on either side of a durable wait", async () => {
+  for (const late of [false,true]) {
+    clock();
+    let attempts=0, waits=0;
+    const host={...T3,sleep:()=>Effect.sync(()=>{waits++;__SC.now += 3*day})};
+    const step=reconnectingSteps(host);
+    const policy={until:friday+5*minute,returnNullOnDeadline:true};
+    const value=await step("lookup",{...options,reconnect:policy},Effect.try(()=>{
+      attempts++;
+      if (late) __SC.now+=3*day;
+      throw Error("socket hang up");
+    })).run();
+    assert.equal(value,null);
+    assert.equal(attempts,1);
+    assert.equal(waits,late?0:1);
+  }
+});

@@ -1,0 +1,111 @@
+# T3 workflows
+
+Reusable T3 workflow definitions for macOS. This package is opt-in. Stow ignores it. Verification and assembly have no effect on a running server.
+
+[Registered versions and dependencies](runtime/audit/WORKFLOWS.md) · [Runtime](runtime/lib/runtime-v1.ts) · [Guarded worker](runtime/support/worker/control.mjs)
+
+## What runs
+
+| Workflow | How it starts | When it uses a model |
+| --- | --- | --- |
+| `conversation-watch` | Explicit Slack or Teams watch with a topic and optional owner | One classifier for a batch of supplied message excerpts. Empty batches, outages and expiration do no discovery. Questions use Desktop cards. |
+| `await-release` | Explicit GitHub tag, branch, release or Jira watch | Never. Code verifies the requested evidence. A follow-up brief is saved for a person. |
+| `operation-watch` and `operation-check` | Five-minute local inventory and due checks | Never. Code measures progress of specific operations. A possible stall is visible on the check. |
+| `validate-at-sha` | Trusted caller provides a command, worktree and commit | One analysis of an actual failed validation. Checks run under a lock and reattach on replay. |
+| `dotfiles-repair` | Manual, with an explicit store opt-in | Never. Checks the dotfiles subagents installer and repairs local links when safe. |
+| `subscription-control` | A signed-in local panel submits a specific revision and target | Never. A bounded local request applies a user-selected Exangelos change. |
+
+An owner ID attributes a report. A report never sends a message to the owner. The core rule is **zero agent polling**. Never launch a model to see whether work happened, check quota, retry a failed lookup, or read a missed conversation. Use Exangelos events or explicit deterministic checks. Keep work policies, account identifiers, saved connector data and project defaults outside this package.
+
+## Verify or assemble
+
+Clone the [standalone package](https://github.com/totalolage/t3-workflows) and run these commands from its root. If you already manage the package inside dotfiles, use the `t3-workflows` subdirectory instead.
+
+Use Node 24 and Python 3.15. Installations target the signed T3 Code 0.1.16 macOS app and its stock SQLite schema. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
+
+```sh
+python3.15 -B setup.py
+python3.15 -B -m unittest -v test_setup
+(cd runtime && node --test --test-concurrency=4 test/*.test.mjs test/*.test.ts)
+(cd runtime && python3.15 -B test/dotfiles-repair.py)
+```
+
+`setup.py --out /absolute/new-directory` produces a verified copy. Supply `--overlay /path/to/private-checkout` for additions. Use `format` 1 and `assembled` with a SHA-256 for each runtime-relative file. Pin the full standalone Git commit in `standalone` or the full dotfiles commit in `dotfiles`. An overlay that supports both layouts should supply both. The installer compares the full package against the pin for the current layout. Unrelated dotfiles changes are allowed. It refuses to shadow shared source. Only `audit/runtime.json` and `audit/WORKFLOWS.md` can be replaced by their integrated versions. The overlay must be trusted and independently reviewed before running setup because registration loads the modules.
+
+## First installation
+
+Keep Workflows off. Use an existing local T3 configuration with its desktop server running. `T3CODE_HOME` defaults to `~/.t3`. For a populated server, preserve the current journals, subscription cursors and pending events first. Enrollment refuses open history without a matching, separately reviewed local `workflow-safety/legacy.json`. Never enroll active work as historical simply to pass setup. See [retirement checks](runtime/support/worker/retirement.mjs).
+
+```sh
+export T3CODE_HOME="$HOME/.t3"
+python3.15 -B runtime/support/worker/stock.py
+node runtime/support/worker/control.mjs prepare
+python3.15 -B setup.py --install
+```
+
+`prepare` creates owner-only local state, with a second stock T3 profile for workflow agent turns. It does not change primary settings. Use `--overlay` for a combined installation. To adopt a pre-existing, reviewed checkout once, add `--adopt` followed by the full reviewed Git revision. The installer compares the complete source tree against that snapshot and keeps the existing Git metadata. Subsequent installs compare the previous receipt instead. It stages the replacement, retains a private backup, and attempts rollback if verification fails. If interrupted, inspect `workflow-safety/install.lock`, the latest backup and the installation before trying again.
+
+## Run the worker
+
+The worker is a foreground process. On the first run, while Workflows is disabled, register absolute folders that already exist and pair the two local environments. Include the scratch folder and the project roots needed by callers. For example, with the scratch directory present, run
+
+```sh
+cd "$T3CODE_HOME/workflows"
+node support/worker/control.mjs serve --pair "$T3CODE_HOME/scratch"
+```
+
+In another terminal, run `node support/worker/control.mjs check` from the same directory. Check worker identity, link expiry, outstanding leases, provider telemetry and retirement state. Further starts use `serve` without `--pair`. Stop this process before changing installed files. Renew an expired link with the stock environment controls while disarmed. Do not expose the worker or relay ports outside loopback. The worker shares the OS account, project files and installed provider clients. It is a trusted local process with no sandbox for untrusted code.
+
+There are separate controls for the T3 engine, legacy retirement and models.
+
+1. Leave model admission closed. Where an enrolled set exists, enabling the engine runs only its retirement paths. New bodies skip. Cancel dormant enrolled runs individually after examining their pending work and children. Inspect cleanup, then use `accept-retirement` to verify terminal states, cleanup steps, waits, leases, pool slots and connector state before releasing the hold.
+2. Run `check` again. `arm` is an explicit separate decision. A fresh setup never arms itself. Ordinary thread recovery settings stay unchanged.
+3. `disarm` closes new dispatches and revokes pending quota approvals. It does not cancel an in-flight turn. `inspect` shows the local charge count and outstanding lease. After a failed or uncertain send, inspect the associated run and external effects. For a terminal parent with an idle worker, `release <lease>` can clear that specific reservation while disarmed. A later `arm` repeats preflight.
+
+The worker disables automatic recovery, fallback and idle compaction. The loopback relay admits only the exact first request for a journaled permit, including the workflow, step, brief, provider, project and worker. The permit is spent before forwarding. Native retries, structured-output corrections and ambiguous sends cannot spend it twice. This protects the workflow dispatch path. An agent's tools and user-provided shell commands remain trusted. Never put model CLIs, nested agents or scheduling into a validation command or a brief.
+
+The shared budget allows one in-flight turn and up to ten reservations in a rolling five-hour window. A reservation conservatively counts attempts. Actual token use and cost vary. It reads `caches/delegation-quota/windows-v2.json` without refreshing it. Claude needs weekly and five-hour data. Codex requires weekly data and checks any additional reported windows. Every window must be fresh within ten minutes, have a future reset and have more than 20 percent remaining.
+
+A quota stop can present a Desktop question. Check partial work, then choose to stop or authorize a single new attempt. A newer healthy quota observation can permit an early retry even before the original reset time. No timer calls a provider. Non-repeatable steps, unverified failures and uncertain receipts require inspection. A limit hit does not change recovery for ordinary threads.
+
+## Laptop sleep and reconnects
+
+A powered-off machine cannot receive events. When T3 restarts, the journal retains finished work and pending waits. Exangelos supplies retained events. A missing interval is a coverage gap, and the absence of an event proves nothing about that interval.
+
+Use [the reconnect helper](runtime/lib/reconnect-v1.ts) through `safeRuntime(T3).step` for a read or a request whose ownership and previous result can be checked on every attempt. For example, inside a workflow body with an existing lookup Effect, use
+
+```ts
+const version = yield* step("lookup", {
+  returns: Schema.String,
+  reconnect: { until: payload.until },
+}, lookup);
+```
+
+With `reconnect: true`, an eligible operation can wait indefinitely. Timers back off from one minute to fifteen minutes. A deadline still uses wall time. Use an absolute millisecond `notAfter` on a time-sensitive agent request too. If it expires before admission, `agent.try` returns a failed result with `expired: true` so the workflow can report pending evidence. A required `agent` step stops. Neither path reserves a new turn. Let final reads of already retained evidence reconnect after the cutoff, and apply the cutoff to event times and any fresh action. Never opt a model, unguarded write or arbitrary command into reconnection. Authentication, ownership changes, quota and invalid data need their own handling.
+
+The workflow worker remains a foreground process. After a reboot, start the paired worker with `node support/worker/control.mjs serve` in the installed directory. No pairing or new scheduler is needed for routine restarts. A prepared worker can come up after the host. A queued task waits without reserving any model budget for the worker, a usable network interface or a fresh reading to replace old healthy quota data. The interface check cannot guarantee remote service availability. Missing or invalid quota data, an actual limit, a lost link or an ambiguous previous launch still prevent work. Inspect outstanding permits before authorizing any replacement.
+
+Validation uses the operating system's boot identity when reattaching. A previous boot's PID cannot identify today's process. A saved result is reused, an unclaimed job can start, and a claimed job with no reliable exit requires inspection. A recognized final transport error without a recorded test failure is inconclusive. Triage requires a nonzero exit or a parsed failing count. A missing exit alone never launches an agent. Never discard an interrupted job's evidence to force a rerun.
+
+## Build a workflow
+
+Use [`safeRuntime(T3)`](runtime/lib/runtime-v1.ts) for every registration and agent call. Give one action a stable cause and step name. Use [`note`](runtime/lib/report1.ts) for visible progress and `ask` for a decision. A long note stores the complete text in a private file under `workflow-reports` and journals a short reference. Use [`droneAgent`](runtime/lib/drone1.ts) for one mechanical operation with explicit inputs. The helper has no fallback. For example, inside a workflow body with a concrete failed check and a registered project, use
+
+```ts
+import { droneAgent } from "./lib/drone1.ts";
+import { note } from "./lib/report1.ts";
+
+const summarizeFailure = (runId: string, project: string, log: string) =>
+  Effect.gen(function* () {
+    const result = yield* droneAgent("summarize-failure", {
+      project, title: "Summarize failed check",
+      brief: "Summarize only this failed output. Never run the check again.\n" + log,
+      returns: Schema.Struct({ summary: Schema.String }),
+    });
+    yield* note({ workflow: "example", runId, step: "outcome" },
+      result.outcome === "done" ? result.value.summary : result.reason,
+      result.outcome === "done" ? "done" : "failed");
+  });
+```
+
+For an event consumer, [validate provenance](runtime/conversation-watch-support/events.ts), claim a canonical subject, persist accepted data with [`persistBatch`](runtime/lib/pending-v1.ts) before acknowledging it, and release only the run's own subscriptions. Make a missing or stale connection visible without guessing which events were missed. Test quiet periods, ambiguous handoffs, failed workers, replay, normal events and cancellation. Review runtime changes before updating the [digest](runtime/audit/runtime.json), [registration map](runtime/audit/WORKFLOWS.md) and [package hashes](sources.json).
