@@ -2,16 +2,20 @@ import { createStatus } from "./lib/status1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 // Run manually when a repair is needed. Only check and repair the local installation.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { t3home } from "./lib/worker-v1.ts";
 import { promisify } from "node:util";
 
 const { workflow, step, store, Tick, skip, title } = safeRuntime(T3);
+// Trusted interpreter locations only, never one found through a caller's PATH.
+const PYTHON = ["/opt/homebrew/opt/python@3.15/bin/python3.15", "/usr/bin/python3"]
+  .find(path => existsSync(path)) ?? "/opt/homebrew/opt/python@3.15/bin/python3.15";
 const enabled = store.entry("dotfiles-repair/enabled", Schema.Boolean);
 const last = store.entry("dotfiles-repair/last", Schema.String);
 
 workflow("dotfiles-repair", {
-  version: 10, concurrency: 1, payload: Tick,
+  version: 11, concurrency: 1, payload: Tick,
 }, Effect.fn(function* () {
   const status = createStatus("Dotfiles");
   yield* status("working", "Checking the local installation");
@@ -21,10 +25,10 @@ workflow("dotfiles-repair", {
       try {
         const home = homedir();
         const { stdout } = await promisify(execFile)(
-          "/opt/homebrew/opt/python@3.15/bin/python3.15",
+          PYTHON,
           ["-I", t3home() + "/workflows/support/dotfiles-repair.py"],
           { env: { ...process.env,
-            PATH: home + "/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" } },
+            PATH: home + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" } },
         );
         return stdout.trim() || "blocked: repair helper returned no status";
       } catch (error) {

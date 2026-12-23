@@ -88,8 +88,12 @@ test("launcher checks the local primary and pins only the worker version", async
     primary({serverVersion});
     assert.equal(preflight(f.root).link.environment,f.peer);
   }
+  primary({serverVersion:"0.1.17",host:"0.0.0.0"});
+  assert.equal(preflight(f.root).link.environment,f.peer);
   for(const value of [
-    {host:"0.0.0.0"}, {pid:1}, {pid:undefined}, {pid:"1234"}, {origin:"http://example.invalid:41230"},
+    {host:"192.168.0.10"}, {host:"0.0.0.0",origin:"http://192.168.0.10:41230"},
+    {host:"0.0.0.0",origin:"http://127.0.0.1:41231"},
+    {pid:1}, {pid:undefined}, {pid:"1234"}, {origin:"http://example.invalid:41230"},
     {port:0,origin:"http://127.0.0.1:0"}, {port:65536,origin:"http://127.0.0.1:65536"},
     {port:31670,origin:"http://127.0.0.1:31670"}, {port:31671,origin:"http://127.0.0.1:31671"}
   ]) {

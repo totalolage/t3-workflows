@@ -13,7 +13,8 @@
     "REAL_HOME",
     "SHELL",
     "TMPDIR",
-    "T3WF_PREVIOUS_GUARD"
+    "T3WF_PREVIOUS_GUARD",
+    "T3WF_PYTHON"
   ],
   "tasks": {
     "test": {
@@ -27,6 +28,7 @@
         "test:cutover",
         "test:dotfiles-repair",
         "test:flows",
+        "test:linux-host",
         "test:machine-load",
         "test:model-budget",
         "test:operation-progress",
@@ -49,6 +51,7 @@
         "test:worker-control",
         "test:tasks",
         "test:registry",
+        "test:linux",
         "test:online",
         "test:setup",
         "test:versions",
@@ -133,6 +136,11 @@
         "runtime/support/**",
         "runtime/conversation-watch-support/**",
         "runtime/test/support/**"
+      ]
+    },
+    "test:linux-host": {
+      "inputs": [
+        "runtime/**"
       ]
     },
     "test:machine-load": {
@@ -326,6 +334,14 @@
       ]
     },
     "test:registry": {
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "sources.json"
+      ]
+    },
+    "test:linux": {
       "inputs": [
         "runtime/**",
         "*.py",

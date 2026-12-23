@@ -21,6 +21,11 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 GENERATED = {"audit/runtime.json", "audit/WORKFLOWS.md"}
 TEST_OUTPUT = {"node_modules", ".turbo", ".test"}  # ignored folders of test.sh at the package root
+# A runtime-only installation owns exactly these paths in the workflow directory.
+# It leaves every other top-level workflow file and directory to its owner.
+RUNTIME_SCOPES = ("lib", "support/worker")
+RUNTIME_FILES = ("audit/check.mjs", "audit/runtime.json")
+LOOPBACK_ORIGIN = re.compile(r"http://127\.0\.0\.1:\d+")
 
 
 def require(ok, message):
@@ -156,11 +161,21 @@ def build(tree, files, expected):
         raise
 
 
+def loopback_primary(host):
+    """The primary may listen on every interface only while it publishes its
+    loopback origin. The worker and relay keep requiring 127.0.0.1."""
+    if host.get("host") == "127.0.0.1":
+        return True
+    origin = host.get("origin")
+    return (host.get("host") == "0.0.0.0" and type(origin) is str and LOOPBACK_ORIGIN.fullmatch(origin) is not None
+            and ("port" not in host or origin == f"http://127.0.0.1:{host['port']}"))
+
+
 def stopped(root):
     directory(root)
     directory(root / "userdata")
     host = config(root / "userdata/server-runtime.json")
-    require(host["serverVersion"] == "0.1.16" and host["host"] == "127.0.0.1"
+    require(host["serverVersion"] == "0.1.16" and loopback_primary(host)
             and type(host["pid"]) is int and host["pid"] > 1, "Expected the tested local T3 server")
     os.kill(host["pid"], 0)
     require(config(root / "userdata/settings.json").get("workflowsEnabled", False) is False,
@@ -231,6 +246,7 @@ def current(tree, safety, adopt):
     receipt = safety / "installed.json"
     if os.path.lexists(receipt):
         require(not adopt, "Already managed")
+        require(config(receipt).get("mode") != "runtime", "This home has a runtime-only installation. Use --install-runtime")
         exact(manifest(files), config(receipt)["files"], "Current installation")
     elif adopt:
         directory(tree / ".git")
@@ -335,12 +351,171 @@ def install_locked(root, files, expected, adopt, safety):
         lock.rmdir()
 
 
+def runtime_selection(files):
+    """Shared runtime files and a generated audit covering exactly the subtrees
+    that check.mjs verifies in a runtime-only installation."""
+    chosen = {path: file for path, file in files.items()
+              if path == "audit/check.mjs" or any(path.startswith(scope + "/") for scope in RUNTIME_SCOPES)}
+    require("audit/check.mjs" in chosen, "Missing audit/check.mjs")
+    audit = {path: digest for path, digest in manifest(chosen).items()
+             if path != "audit/check.mjs" and not path.endswith(".md")}
+    require(audit, "Missing shared runtime files")
+    return chosen, (json.dumps(audit, indent=2) + "\n").encode()
+
+
+def runtime_present(tree):
+    """Installed runtime paths in a shared workflow directory, without
+    reading anything outside them."""
+    directory(tree)
+    found = {}
+    for scope in RUNTIME_SCOPES:
+        top = tree
+        for part in scope.split("/"):
+            top = top / part
+            if not os.path.lexists(top):
+                break
+            require(stat.S_ISDIR(top.lstat().st_mode), f"Unexpected runtime path {top}")
+        else:
+            found |= {f"{scope}/{path}": file for path, file in source_files(top).items()}
+    if os.path.lexists(tree / "audit"):
+        directory(tree / "audit")
+    for path in RUNTIME_FILES:
+        file = tree / path
+        if os.path.lexists(file):
+            require(stat.S_ISREG(file.lstat().st_mode), f"Unexpected link or special file {path}")
+            found[path] = file
+    return found
+
+
+def runtime_current(tree, safety):
+    present = manifest(runtime_present(tree))
+    receipt = safety / "installed.json"
+    if os.path.lexists(receipt):
+        previous = config(receipt)
+        require(previous.get("mode") == "runtime", "This home has a full package installation. Use --install")
+        exact(present, previous["files"], "Current runtime installation")
+    else:
+        require(not present, "Existing runtime files are not managed. Review and remove them first")
+    return present
+
+
+def verify_runtime(tree, expected):
+    exact(manifest(runtime_present(tree)), expected, "Installed runtime files")
+    subprocess.run(["node", "audit/check.mjs"], cwd=tree, check=True)
+
+
+def build_runtime(tree, files, audit, expected):
+    tree.mkdir(mode=0o700)
+    try:
+        for path, src in sorted(files.items()) + [("audit/runtime.json", audit)]:
+            dest = tree / path
+            dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with dest.open("xb") as out:
+                out.write(src if type(src) is bytes else src.read_bytes())
+            dest.chmod(0o700 if type(src) is not bytes and src.stat().st_mode & 0o111 else 0o600)
+        verify_runtime(tree, expected)
+    except BaseException:
+        shutil.rmtree(tree)
+        raise
+
+
+def runtime_stopped(root):
+    """A runtime-only home has no online path. Its switch must stay off."""
+    directory(root / "userdata")
+    require(config(root / "userdata/settings.json").get("workflowsEnabled", False) is False,
+            "Disable Workflows before installing the shared runtime. A runtime-only installation has no online path")
+    return stopped(root)
+
+
+def replace_runtime(tree, staged, backup, root, expected, before, *, recheck=runtime_stopped):
+    """Move only the runtime units. Roll back each completed move on failure."""
+    backup.mkdir(mode=0o700)
+    receipt = backup.parent / "installed.json"
+    next_file = backup / ".new-receipt"
+    old = backup / "runtime"
+    units = [*RUNTIME_SCOPES, *RUNTIME_FILES]
+    saved, added, made = [], [], []
+    try:
+        if os.path.lexists(receipt):
+            shutil.copyfile(receipt, backup / ".previous-receipt")
+        with os.fdopen(os.open(next_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump({"mode": "runtime", "files": expected, "previous": backup.name}, f, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        old.mkdir(mode=0o700)
+        for unit in units:
+            if os.path.lexists(tree / unit):
+                (old / unit).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                (tree / unit).rename(old / unit)
+                saved.append(unit)
+        exact(manifest(runtime_present(old) if saved else {}), before, "Backup")
+        for unit in units:
+            parent = (tree / unit).parent
+            for folder in reversed([parent, *parent.parents]):
+                if folder.is_relative_to(tree) and not os.path.lexists(folder):
+                    folder.mkdir(mode=0o700)
+                    made.append(folder)
+            require(not os.path.lexists(tree / unit), "Concurrent change during installation")
+            (staged / unit).rename(tree / unit)
+            added.append(unit)
+        verify_runtime(tree, expected)
+        recheck(root)
+        os.replace(next_file, receipt)
+    except BaseException:
+        for unit in reversed(added):
+            (tree / unit).rename(staged / unit)
+        for folder in reversed(made):
+            folder.rmdir()
+        for unit in reversed(saved):
+            require(not os.path.lexists(tree / unit), f"Concurrent change. Inspect {backup} before restoring")
+            (old / unit).rename(tree / unit)
+        raise
+
+
+def install_runtime(root, files):
+    """Install the shared runtime next to workflows this package does not own.
+
+    No workflow source is replaced, so unrelated open runs do not block it. The
+    worker, admission ledger and Workflows switch must still be off."""
+    chosen, audit = runtime_selection(files)
+    expected = manifest(chosen) | {"audit/runtime.json": hashlib.sha256(audit).hexdigest()}
+    with install_guard(root) as safety:
+        return install_runtime_locked(root, chosen, audit, expected, safety)
+
+
+def install_runtime_locked(root, chosen, audit, expected, safety):
+    require(not os.path.lexists(safety / "online-pending.json"), "Finish the pending online update")
+    runtime_stopped(root)
+    lock = safety / "install.lock"
+    lock.mkdir(mode=0o700)
+    try:
+        tree = root / "workflows"
+        tree.mkdir(mode=0o700, exist_ok=True)
+        prior = runtime_current(tree, safety)
+        if prior == expected:
+            verify_runtime(tree, expected)
+            print("Already installed")
+            return
+        with tempfile.TemporaryDirectory(dir=safety) as folder:
+            stage = Path(folder) / "runtime"
+            build_runtime(stage, chosen, audit, expected)
+            runtime_stopped(root)
+            exact(runtime_current(tree, safety), prior, "Live files changed during staging")
+            backup = safety / ("previous-" + uuid.uuid4().hex)
+            replace_runtime(tree, stage, backup, root, expected, prior)
+        print(f"Installed the shared runtime with Workflows disabled. Previous runtime in {backup}")
+    finally:
+        lock.rmdir()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--overlay", type=Path, help="Checkout containing overlay.json and private runtime additions")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--out", type=Path, help="Assemble into a new directory")
     group.add_argument("--install", action="store_true", help="Install or update in place. Keep running versions available on an enabled server")
+    group.add_argument("--install-runtime", action="store_true",
+                       help="Install only the shared runtime beside workflows this package does not own")
     group.add_argument("--prune", action="store_true", help="Remove only drained releases from an online installation")
     parser.add_argument("--adopt", help="Full commit of the one-time reviewed existing local source")
     args = parser.parse_args()
@@ -354,6 +529,9 @@ def main():
     if args.install:
         root = Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3")).resolve(strict=True)
         install(root, files, expected, args.adopt)
+    elif args.install_runtime:
+        root = Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3")).resolve(strict=True)
+        install_runtime(root, files)
     elif args.out:
         root = Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3")).resolve()
         target = args.out.resolve()
@@ -363,6 +541,9 @@ def main():
     else:
         with tempfile.TemporaryDirectory() as folder:
             build(Path(folder) / "runtime", files, expected)
+            chosen, audit = runtime_selection(files)
+            build_runtime(Path(folder) / "shared", chosen, audit,
+                          manifest(chosen) | {"audit/runtime.json": hashlib.sha256(audit).hexdigest()})
         print("Verified in a temporary directory. No installation changes.")
 
 
