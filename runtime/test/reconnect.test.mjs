@@ -261,3 +261,33 @@ test("Exangelos timeout detection never makes commands retry by itself", async (
     assert.deepEqual(sleeps(), []);
   }
 });
+
+test("configured connector reads keep their home and defer only trusted silent timeouts", async () => {
+  const { connectorExec, operationExec } = await import("../lib/operation-exec-v2.ts");
+  for (const [file, op, failure, temporary] of [
+    [EXANGELOS, "list", timeout, true],
+    [EXANGELOS, "show", timeout, true],
+    [EXANGELOS, "events", timeout, true],
+    [EXANGELOS, "list", { ...timeout, stdout: "partial" }, false],
+    [EXANGELOS, "list", { ...timeout, stderr: "denied" }, false],
+    [EXANGELOS, "list", { ...timeout, killed: false }, false],
+    ["/other/bin/exangelos", "list", timeout, false],
+    [EXANGELOS, "cancel", timeout, false],
+    [EXANGELOS, "ack", timeout, false],
+    [EXANGELOS, "subscribe", timeout, false],
+  ]) {
+    clock();
+    const calls = [];
+    routeExec({
+      onExec(cmd, args, opts) { calls.push([cmd, ...args, opts.env.EXANGELOS_HOME, opts.timeout]); },
+      exec() { throw new ExecFailure("", failure); },
+    });
+    const args = [op, "--json"];
+    await assert.rejects(connectorExec(file, args, "/fixture").run(), err => disconnected(err) === temporary);
+    assert.deepEqual(calls, [[file, ...args, "/fixture", 120_000]]);
+    await assert.rejects(operationExec(file, args).run(), err => !disconnected(err));
+    assert.deepEqual(calls[1], [file, ...args, process.env.EXANGELOS_HOME, undefined]);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(sleeps(), []);
+  }
+});

@@ -446,4 +446,4 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return record;
 });
 
-export const awaitReleaseV9 = workflow(NAME, { version: 9, payload: Payload, onEnd }, body);
+export const awaitReleaseV10 = workflow(NAME, { version: 10, payload: Payload, onEnd }, body);

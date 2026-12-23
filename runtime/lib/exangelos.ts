@@ -1,45 +1,9 @@
-import { beforeThreadCommand } from "./model-budget-v1.ts";
 // Shared commands for workflow-owned Exangelos subscriptions.
 // Run every helper that returns an Effect inside a step or onEnd only.
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { existsSync } from "node:fs";
-import { execFile } from "node:child_process";
-
-// Resolve trusted installation paths, never a command supplied in a payload.
-export const EXANGELOS = ["/opt/homebrew/bin/exangelos", homedir() + "/.local/bin/exangelos", "/usr/local/bin/exangelos"]
-  .find(path => existsSync(path)) ?? "/opt/homebrew/bin/exangelos";
-export const T3_CLI = join(process.env.T3CODE_HOME || join(homedir(), ".t3"), "workflow-safety", "stock-0.1.16", "t3");
+import { EXANGELOS, T3_CLI, exec } from "./operation-exec-v2.ts";
+export { EXANGELOS, T3_CLI, exec };
 export const GH = "/opt/homebrew/bin/gh";
 export const LIVE_STATES = ["Active", "Paused", "Suspended"];
-
-export const exec = (cmd: string, args: string[], timeoutMs = 120_000) =>
-  Effect.tryPromise({
-    try: () =>
-      new Promise<string>((resolve, reject) => {
-        if (cmd === T3_CLI) beforeThreadCommand(args);
-        execFile(
-          cmd,
-          args,
-          { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: "1" } },
-          (err, stdout, stderr) => {
-            if (err) {
-              // A sleep can outlast execFile's timer. Only its own silent
-              // timeout on a read gets the existing opt-in reconnect policy.
-              if (cmd === EXANGELOS && ["show", "events", "list"].includes(args[0]) &&
-                  timeoutMs > 0 && err.killed && err.signal === "SIGTERM" && err.code === null &&
-                  !stdout.trim() && !stderr.trim()) {
-                reject(new Error(`Exangelos ${args[0]} failed: ETIMEDOUT`));
-                return;
-              }
-              const shown = [cmd.split("/").pop(), ...args].join(" ").slice(0, 300);
-              reject(new Error(`${shown} failed: ${String(stderr || err.message).trim().slice(-800)}`));
-            } else resolve(String(stdout));
-          },
-        );
-      }),
-    catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-  });
 
 export const xng = (args: string[]) => exec(EXANGELOS, args);
 
