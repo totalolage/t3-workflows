@@ -2,6 +2,7 @@
 // (exangelos, t3, gh, git). Effects are { run: async () => value }; `yield*` on one yields it to a driver.
 // Time is simulated: sleep and wait move the clock, Date.now() reads it. Built on the reviewer's probe harness.
 import cp from "node:child_process";
+import { isOpen } from "../../lib/hours.ts";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 
 export class Stop extends Error {
@@ -69,7 +70,16 @@ const toMs = (d) => {
 // The budget suite exercises the real adapter with isolated files and a fake clock.
 let budgetMock;
 export function install({ liveRegistry = false } = {}) {
+  globalThis.__deliverConversation = async d => {
+    if (d.hours && !isOpen(Date.now(),d.hours)) return "closed";
+    (activeWorld.deliveries ??= []).push(d);
+    return activeWorld.delivery?.(d) ?? "queued";
+  };
   budgetMock ??= registerHooks({ resolve(specifier, context, next) {
+    if (specifier === "./conversation-watch-support/delivery.ts") return {
+      shortCircuit: true,
+      url: "data:text/javascript,export const deliverMatch=d=>globalThis.__deliverConversation(d)",
+    };
     if (!liveRegistry && specifier.endsWith("/retirement-registry.ts")) return {
       shortCircuit: true,
       url: "data:text/javascript,export const registry=()=>new Set()",

@@ -1,0 +1,334 @@
+// Self-contained: temporary roots, a stub CLI and fake transports. No server is contacted.
+import assert from "node:assert/strict";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, mock, test } from "node:test";
+import { setImmediate as turn } from "node:timers/promises";
+import { queueOwner } from "../conversation-watch-support/owner-queue.ts";
+
+const PORT = 41999;
+const OWNER = "00000000-0000-4000-8000-000000000001";
+const ID = "ab".repeat(32);
+const TEXT = "Automated watch notice: SYNTHETIC-TEXT";
+const SCOPE = "orchestration:operate";
+const session = (extra = {}) =>
+  JSON.stringify({ token: "TOKEN-SECRET", sessionId: "SESSION-SECRET", scopes: [SCOPE], ...extra });
+
+// Nothing may fall back to the real home or network, whatever a test forgets.
+beforeEach(() => {
+  process.env.T3CODE_HOME = "/nonexistent-owner-queue-test";
+  globalThis.fetch = () => assert.fail("Unexpected fetch");
+  globalThis.WebSocket = class { constructor() { assert.fail("Unexpected socket"); } };
+});
+
+function fixture(t, { issue = `echo '${session()}'`, revoke = "exit 0", runtime = {} } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "owner-queue-test-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stock = join(root, "workflow-safety", "stock-0.1.16");
+  mkdirSync(join(root, "userdata"), { mode: 0o700 });
+  mkdirSync(stock, { recursive: true, mode: 0o700 });
+  const log = join(root, "cli.log");
+  const cli = join(stock, "t3");
+  writeFileSync(cli, `#!/bin/sh
+echo "$*" >> '${log}'
+[ "$T3CODE_HOME" = '${root}' ] && [ -z "$OWNER_QUEUE_CANARY" ] || exit 9
+case "$3" in
+issue) ${issue} ;;
+revoke) ${revoke} ;;
+esac
+`, { mode: 0o700 });
+  const runtimeFile = join(root, "userdata", "server-runtime.json");
+  const server = {
+    serverVersion: "0.1.16", host: "127.0.0.1", port: PORT, pid: process.pid,
+    origin: `http://127.0.0.1:${PORT}`, ...runtime,
+  };
+  writeFileSync(runtimeFile, JSON.stringify(server), { mode: 0o600 });
+  process.env.T3CODE_HOME = root;
+  return {
+    root, cli, stock, runtimeFile,
+    replaceServer: () => writeFileSync(runtimeFile, JSON.stringify({ ...server, startedAt: "later" })),
+    calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
+  };
+}
+
+const success = value => ({ _tag: "Exit", exit: { _tag: "Success", value } });
+
+// `reply` returns the frame for the request, or undefined to stay silent.
+function transport({ reply = () => success({ sequence: 7 }), fetched, opening = "open", onOpen } = {}) {
+  const seen = { requests: [], fetches: [], urls: [], closed: 0 };
+  globalThis.fetch = async (url, init) => {
+    seen.fetches.push({ url, init });
+    return fetched ? fetched() : { ok: true, json: async () => ({ ticket: "TICKET/SECRET" }) };
+  };
+  globalThis.WebSocket = class extends EventTarget {
+    constructor(url) {
+      super();
+      seen.urls.push(url);
+      queueMicrotask(() => {
+        onOpen?.();
+        if (opening) this.dispatchEvent(new Event(opening));
+      });
+    }
+    send(text) {
+      const request = JSON.parse(text);
+      seen.requests.push(request);
+      const frame = reply(request);
+      if (frame === undefined) return;
+      queueMicrotask(() => {
+        if (frame === "close") return this.dispatchEvent(new Event("close"));
+        const data = typeof frame === "string" ? frame : JSON.stringify([{ requestId: request.id, ...frame }]);
+        this.dispatchEvent(Object.assign(new Event("message"), { data }));
+      });
+    }
+    close() { seen.closed++; }
+  };
+  return seen;
+}
+
+const failed = promise => assert.rejects(promise, error => {
+  assert.equal(error.message, "Owner notification failed");
+  assert.equal(error.cause, undefined);
+  assert.deepEqual(Object.keys(error), []);
+  assert.doesNotMatch(error.stack, /SECRET|SYNTHETIC/);
+  return true;
+});
+const revoked = f => assert.equal(f.calls().at(-1), "auth session revoke SESSION-SECRET");
+
+test("queues exactly one fixed command and revokes the session", async t => {
+  process.env.OWNER_QUEUE_CANARY = "1";
+  t.after(() => delete process.env.OWNER_QUEUE_CANARY);
+  for (const owner of [OWNER, `mcp:launch:${"0f".repeat(32)}`]) {
+    const f = fixture(t);
+    const seen = transport();
+    assert.equal(await queueOwner(owner, ID, TEXT), undefined);
+    assert.deepEqual(seen.requests, [{
+      _tag: "Request", id: "1", tag: "orchestration.dispatchCommand", headers: [],
+      payload: {
+        type: "message.dispatch",
+        commandId: `command:conversation-watch:${ID}`,
+        messageId: `message:conversation-watch:${ID}`,
+        threadId: owner, text: TEXT, attachments: [], createdBy: "agent", creationSource: "server",
+        dispatchMode: { type: "queue_after_active" }, explicitQueue: true,
+      },
+    }]);
+    assert.deepEqual(f.calls(), [
+      `auth session issue --ttl 60s --label Conversation watch notice --scope ${SCOPE} --json`,
+      "auth session revoke SESSION-SECRET",
+    ]);
+    assert.equal(seen.fetches.length, 1);
+    const [{ url, init }] = seen.fetches;
+    assert.equal(url, `http://127.0.0.1:${PORT}/api/auth/websocket-ticket/rpc`);
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "error");
+    assert.deepEqual(seen.urls, [`ws://127.0.0.1:${PORT}/ws?orchestrationProtocol=2&wsTicket=TICKET%2FSECRET`]);
+    assert.equal(seen.closed, 1);
+  }
+});
+
+test("a replay sends identical identifiers", async t => {
+  fixture(t);
+  const seen = transport();
+  await queueOwner(OWNER, ID, TEXT);
+  await queueOwner(OWNER, ID, TEXT);
+  assert.deepEqual(seen.requests[0], seen.requests[1]);
+});
+
+test("rejects unsafe input before running the CLI", async t => {
+  const f = fixture(t);
+  const cases = [
+    ...["", "-x", "a b", "a/b", "a\n", "a'b", "a".repeat(257), null, { id: OWNER }].map(v => [v, ID, TEXT]),
+    ...["", "ab", ID.toUpperCase(), `${ID}0`, `${ID}\n`, null].map(v => [OWNER, v, TEXT]),
+    ...["", " \n", "a".repeat(32_001), "a\0b", "\ud800", null, ["x"],
+      "/logout", " \n/compact", "/goal SYNTHETIC", "$skill SYNTHETIC"].map(v => [OWNER, ID, v]),
+  ];
+  for (const args of cases) await failed(queueOwner(...args));
+  assert.deepEqual(f.calls(), []);
+});
+
+test("accepts text at the limit and commands later in the text", async t => {
+  fixture(t);
+  const seen = transport();
+  for (const text of ["a".repeat(32_000), "Notice\n/logout"]) await queueOwner(OWNER, ID, text);
+  assert.equal(seen.requests.length, 2);
+});
+
+test("rejects the wrong server or an untrusted path before running the CLI", async t => {
+  const linked = key => f => {
+    renameSync(f[key], f[key] + ".real");
+    symlinkSync(f[key] + ".real", f[key]);
+  };
+  const cases = {
+    host: { runtime: { host: "0.0.0.0" } },
+    origin: { runtime: { origin: `http://example.invalid:${PORT}` } },
+    port: { runtime: { port: PORT + 1 } },
+    "missing port": { runtime: { port: undefined } },
+    pid: { runtime: { pid: process.ppid } },
+    "writable CLI": { mutate: f => chmodSync(f.cli, 0o722) },
+    "not executable": { mutate: f => chmodSync(f.cli, 0o600) },
+    "open safety directory": { mutate: f => chmodSync(join(f.root, "workflow-safety"), 0o755) },
+    "writable runtime": { mutate: f => chmodSync(f.runtimeFile, 0o666) },
+    "malformed runtime": { mutate: f => writeFileSync(f.runtimeFile, "PATH-SECRET{") },
+    "linked CLI": { mutate: linked("cli") },
+    "linked stock": { mutate: linked("stock") },
+    "linked runtime": { mutate: linked("runtimeFile") },
+    "relative root": { mutate: () => { process.env.T3CODE_HOME = "relative"; } },
+    "linked root": {
+      mutate: (f, t) => {
+        const link = f.root + "-link";
+        symlinkSync(f.root, link);
+        t.after(() => rmSync(link));
+        process.env.T3CODE_HOME = link;
+      },
+    },
+  };
+  for (const [label, { runtime, mutate }] of Object.entries(cases)) {
+    await t.test(label, async t => {
+      const f = fixture(t, { runtime });
+      mutate?.(f, t);
+      await failed(queueOwner(OWNER, ID, TEXT));
+      assert.deepEqual(f.calls(), []);
+    });
+  }
+});
+
+test("fails and revokes after every transport failure, without a retry", async t => {
+  const cases = {
+    "fetch error": { fetched: () => { throw Error("TOKEN-SECRET"); } },
+    "ticket refused": { fetched: () => ({ ok: false }) },
+    "ticket missing": { fetched: () => ({ ok: true, json: async () => ({}) }) },
+    "socket error": { opening: "error" },
+    "socket closed while opening": { opening: "close" },
+    "socket closed after send": { reply: () => "close" },
+    "refused": { reply: () => ({ _tag: "Exit", exit: { _tag: "Failure", cause: "SERVER-SECRET" } }) },
+    "defect": { reply: () => ({ _tag: "Defect", defect: "SERVER-SECRET" }) },
+    "bad frame": { reply: () => "SERVER-SECRET{" },
+    "no sequence": { reply: () => success({}) },
+    "empty success": { reply: () => success(undefined) },
+    "bad sequence": { reply: () => success({ sequence: "7" }) },
+  };
+  for (const [label, options] of Object.entries(cases)) {
+    await t.test(label, async t => {
+      const f = fixture(t);
+      const seen = transport(options);
+      await failed(queueOwner(OWNER, ID, TEXT));
+      assert.equal(f.calls().length, 2);
+      revoked(f);
+      assert.equal(seen.fetches.length, 1);
+      assert.ok(seen.requests.length <= 1);
+      assert.equal(seen.closed, seen.urls.length);
+    });
+  }
+});
+
+test("ignores frames for other requests and stream chunks", async t => {
+  fixture(t);
+  transport({
+    reply: () => JSON.stringify([
+      { _tag: "Exit", requestId: "2", exit: { _tag: "Failure" } },
+      { _tag: "Chunk", requestId: "1", values: [{ sequence: 1 }] },
+      { _tag: "Exit", requestId: "1", exit: { _tag: "Success", value: { sequence: 0 } } },
+    ]),
+  });
+  await queueOwner(OWNER, ID, TEXT);
+});
+
+test("times out silent transports and revokes", async t => {
+  const cases = {
+    ticket: [{ fetched: () => new Promise(() => {}) }, seen => seen.fetches.length],
+    open: [{ opening: null }, seen => seen.urls.length],
+    reply: [{ reply: () => undefined }, seen => seen.requests.length],
+  };
+  for (const [label, [options, reached]] of Object.entries(cases)) {
+    await t.test(label, async t => {
+      const f = fixture(t);
+      const seen = transport(options);
+      mock.timers.enable({ apis: ["setTimeout"] });
+      t.after(() => mock.timers.reset());
+      const result = failed(queueOwner(OWNER, ID, TEXT));
+      while (!reached(seen)) await turn();
+      await turn();
+      mock.timers.tick(10_000);
+      await result;
+      revoked(f);
+    });
+  }
+});
+
+test("a hung CLI is stopped", async t => {
+  const f = fixture(t, { issue: "sleep 60" });
+  mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => mock.timers.reset());
+  const result = failed(queueOwner(OWNER, ID, TEXT));
+  while (!f.calls().length) await turn();
+  mock.timers.tick(10_000);
+  await result;
+  assert.equal(f.calls().length, 1);
+});
+
+test("bad session output sends nothing", async t => {
+  const cases = [
+    ["echo TOKEN-SECRET", 1],
+    ["exit 3", 1],
+    ["head -c 70000 /dev/zero", 1],
+    [`echo '${session({ sessionId: "-x" })}'`, 1],
+    [`echo '${session({ scopes: [SCOPE, "settings:write"] })}'`, 2],
+    [`echo '${session({ scopes: undefined })}'`, 2],
+    [`echo '${session({ token: "" })}'`, 2],
+  ];
+  for (const [issue, calls] of cases) {
+    const f = fixture(t, { issue });
+    const seen = transport();
+    await failed(queueOwner(OWNER, ID, TEXT));
+    assert.equal(f.calls().length, calls, issue);
+    assert.equal(seen.fetches.length, 0);
+  }
+});
+
+test("sends nothing if the server changes before the dispatch", async t => {
+  const f = fixture(t, {
+    issue: `echo ' ' >> "$T3CODE_HOME/userdata/server-runtime.json"; echo '${session()}'`,
+  });
+  let seen = transport();
+  await failed(queueOwner(OWNER, ID, TEXT));
+  revoked(f);
+  assert.equal(seen.fetches.length, 0);
+
+  const g = fixture(t);
+  seen = transport({ onOpen: g.replaceServer });
+  await failed(queueOwner(OWNER, ID, TEXT));
+  revoked(g);
+  assert.equal(seen.urls.length, 1);
+  assert.equal(seen.requests.length, 0);
+});
+
+test("a failed revoke does not hide a verified dispatch", async t => {
+  const f = fixture(t, { revoke: "echo TOKEN-SECRET >&2; exit 1" });
+  transport();
+  await queueOwner(OWNER, ID, TEXT);
+  revoked(f);
+});
+
+test("the updated primary still checks the route after opening the connection", async t => {
+  const f = fixture(t, { runtime: { serverVersion: "0.1.17" } });
+  const seen = transport();
+  let called = false;
+  await failed(queueOwner(OWNER, ID, TEXT, () => { called = true; throw Error("changed topic"); }));
+  assert.equal(called, true);
+  assert.equal(seen.urls.length, 1);
+  assert.equal(seen.requests.length, 0);
+  revoked(f);
+});
+
+for (const serverVersion of ["0.1.18","1.2.3-beta.1",undefined]) {
+  test("a matching local server can queue an event regardless of Desktop release: "+serverVersion, async t => {
+    const f = fixture(t, { runtime: { serverVersion } });
+    const seen = transport();
+    await queueOwner(OWNER, ID, TEXT);
+    assert.equal(seen.requests.length, 1);
+    revoked(f);
+  });
+}

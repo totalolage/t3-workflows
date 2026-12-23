@@ -1,5 +1,6 @@
 """Actual file swaps and audits in temporary homes. Only stock RPCs are simulated."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -13,6 +14,8 @@ from unittest.mock import patch
 
 import online
 import setup
+
+REGISTRY = online.registry
 
 
 def save(file, value):
@@ -95,6 +98,29 @@ class OnlineInstall(unittest.TestCase):
         files = setup.source_files(self.base)
         setup.install(self.home, files, setup.manifest(files))
 
+    def serve(self, version):
+        self.server = {**self.server, "serverVersion": version}
+        save(self.data / "server-runtime.json", self.server)
+
+    def earlier_control(self):
+        """Rebuild the original pinned launcher fixture."""
+        file = self.live / online.CONTROL
+        current = file.read_bytes()
+        start = current.index(b"  // Desktop updates independently.")
+        end = current.index(b"  const providers={};", start)
+        old = current[:start] + (
+            b'  const versionInfo=read(join(root,"userdata/server-runtime.json"));\n'
+            b'  if(versionInfo.serverVersion!==version || versionInfo.host!=="127.0.0.1" || identity(root)===link.environment)\n'
+            b'    throw Error("Incompatible main T3 runtime");\n'
+        ) + current[end:]
+        self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE)
+        self.assertEqual(hashlib.sha256(current).hexdigest(), online.CONTROL_AFTER)
+        file.write_bytes(old)
+        save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
+        save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
+        self.initial = self.receipt.read_bytes()
+        return old, current
+
     def open(self, n):
         self.db.execute("INSERT INTO workflow_runs VALUES(?, 'demo', ?, ?, NULL, 'waiting')", (n, n, f"demo@{n}"))
         self.db.execute("INSERT INTO workflow_waits VALUES(?)", (n,))
@@ -169,6 +195,12 @@ class OnlineInstall(unittest.TestCase):
         shutil.rmtree(self.live)
         self.live.mkdir()
         self.db.execute("DROP TABLE cluster_messages")
+        self.serve("0.1.17")
+        with self.assertRaisesRegex(ValueError, "first installation"):
+            self.install()
+        self.assertEqual(hashes(self.live), {})
+        self.assertFalse(self.marker.exists())
+        self.serve("0.1.16")
         self.install()
         self.assert_verified(1)
 
@@ -323,6 +355,166 @@ class OnlineInstall(unittest.TestCase):
                     online.compatible_worker(self.live, self.base)
         path.write_bytes(original)
         online.compatible_worker(self.live, self.base)
+
+    def test_only_tested_local_hosts(self):
+        for version in ("0.1.16", "0.1.17"):
+            self.serve(version)
+            self.assertEqual(online.identity(self.home), self.server)
+        good = self.server
+        for change in (*({"serverVersion": v} for v in
+                         ("0.1.15", "0.1.18", "0.1.170", "0.1.17-beta.1", "0.1", "*", "", None, ["0.1.17"])),
+                       {"host": "0.0.0.0"}, {"origin": "http://127.0.0.1:1"}):
+            with self.subTest(change=change):
+                save(self.data / "server-runtime.json", {**good, **change})
+                with self.assertRaisesRegex(ValueError, "tested local T3"):
+                    online.identity(self.home)
+
+    def test_registry_read_requires_the_same_server(self):
+        self.serve("0.1.17")
+        state = dict(enabled=True, problem=False, revision=1, names=[], triggered=[])
+        reply = subprocess.CompletedProcess([], 0, stdout=json.dumps(state).encode())
+        with patch.object(online.subprocess, "run", return_value=reply) as run:
+            self.assertEqual(REGISTRY(self.home, self.server), state)
+            self.assertEqual(run.call_args.args[0][2:], [str(self.home), str(os.getpid()), "54321"])
+            for change in ({"serverVersion": "0.1.16"}, {"pid": os.getppid()}, {"startedAt": "later"}):
+                with self.assertRaisesRegex(ValueError, "changed during update"):
+                    REGISTRY(self.home, {**self.server, **change})
+            self.assertEqual(run.call_count, 1)
+
+    def test_root_control_is_published_for_the_launcher(self):
+        old, new = self.earlier_control()
+        self.serve("0.1.17")
+        self.open(1)
+        watched = [self.data / "settings.json", self.data / "server-runtime.json", self.budget, self.peer]
+        starting = [p.read_bytes() for p in watched]
+        self.release(2)
+        self.install()
+        self.assert_verified(1,2)
+        self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
+        receipt = setup.config(self.receipt)
+        self.assertEqual(receipt["files"][online.CONTROL], online.CONTROL_AFTER)
+        self.assertEqual((self.safe / receipt["previous"] / "runtime" / online.CONTROL).read_bytes(), old)
+        self.assertEqual(starting, [p.read_bytes() for p in watched])
+        # No later release can put the earlier control back.
+        (self.base / online.CONTROL).write_bytes(old)
+        self.release(3)
+        with self.assertRaisesRegex(ValueError, "Worker interface"):
+            self.install()
+        self.assertEqual(setup.config(self.receipt), receipt)
+        self.assertFalse(self.marker.exists())
+
+    def test_control_exception_is_one_exact_transition(self):
+        old, new = self.earlier_control()
+        online.compatible_worker(self.live, self.base)
+        control = self.base / online.CONTROL
+        for data in (new + b"\n", b"// drift\n" + new, old + b"\n",
+                     new.replace(b"  process.kill(pid,0);", b"")):
+            control.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "Worker interface"):
+                online.compatible_worker(self.live, self.base)
+            with self.assertRaisesRegex(ValueError, "Unreviewed"):
+                online.planned_files(setup.config(self.receipt), hashes(self.base), {}, [])
+        control.write_bytes(new)
+        # The exception does not cover the rest of the worker, or an edited
+        # starting point.
+        for path in ("support/worker/prepare.mjs", "support/worker/run.mjs", "support/worker/relay.mjs",
+                     "support/worker/stock.py", "lib/worker-v1.ts"):
+            with self.subTest(path=path):
+                file = self.base / path
+                original = file.read_bytes()
+                file.write_bytes(original + b"\n")
+                with self.assertRaisesRegex(ValueError, "Worker interface"):
+                    online.compatible_worker(self.live, self.base)
+                file.write_bytes(original)
+        (self.live / online.CONTROL).write_bytes(old + b"\n")
+        with self.assertRaisesRegex(ValueError, "Worker interface"):
+            online.compatible_worker(self.live, self.base)
+
+    def interrupted_control(self, stop):
+        """Stop the real publication at one rename, then return the known contents."""
+        contents = self.earlier_control()
+        self.serve("0.1.17")
+        self.release(2)
+        real = os.replace
+        def fail(src, dst):
+            if dst == self.live / stop:
+                raise InterruptedError()
+            return real(src, dst)
+        with patch.object(os, "replace", fail), self.assertRaises(InterruptedError):
+            self.install()
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.initial, self.receipt.read_bytes())
+        self.assertFalse((self.live / online.ENTRY).exists())
+        return contents
+
+    def test_interruption_before_root_control(self):
+        old, new = self.interrupted_control(online.CONTROL)
+        self.assertEqual((self.live / online.CONTROL).read_bytes(), old)
+        self.install()
+        self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
+        self.assert_verified(1,2)
+
+    def test_interruption_after_root_control(self):
+        old, new = self.interrupted_control(online.AUDIT)
+        control = self.live / online.CONTROL
+        self.assertEqual(control.read_bytes(), new)
+        control.write_bytes(new + b"\n")
+        with self.assertRaisesRegex(ValueError, "Concurrent source change"):
+            self.install()
+        self.assertEqual(self.initial, self.receipt.read_bytes())
+        control.write_bytes(new)
+        inode = control.stat().st_ino
+        # The rename may not have reached the disk before the interruption.
+        synced = []
+        real = online.sync_dir
+        def record(folder):
+            synced.append((Path(folder), self.receipt.read_bytes() == self.initial))
+            real(folder)
+        with patch.object(online, "sync_dir", record):
+            self.install()
+        self.assertIn((control.parent, True), synced)
+        self.assertEqual(control.stat().st_ino, inode)
+        self.assert_verified(1,2)
+
+    def test_resealed_plan_cannot_carry_unreviewed_control(self):
+        self.interrupted_control(online.CONTROL)
+        journal = setup.config(self.marker)
+        after = journal["after"]
+        plan = self.safe / after["previous"] / "plan"
+        (plan / online.CONTROL).write_text("throw Error('must never be run')")
+        save(plan / online.AUDIT, online.audit_hashes(
+            {k: v for k, v in hashes(plan).items() if k != online.AUDIT}))
+        after["files"] = hashes(plan)
+        save(self.marker, journal)
+        with self.assertRaisesRegex(ValueError, "Unexpected staged sources"):
+            self.install()
+        self.assertEqual(self.initial, self.receipt.read_bytes())
+
+    def test_host_update_during_publication_is_not_confirmed(self):
+        self.earlier_control()
+        self.release(2)
+        def replaced(root, server):
+            state = self.snapshot(root, server)
+            if (self.live / online.ENTRY).exists():
+                self.serve("0.1.17")
+            return state
+        with patch.object(online, "registry", replaced), self.assertRaisesRegex(ValueError, "Server changed"):
+            self.install()
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.initial, self.receipt.read_bytes())
+        self.install()
+        self.assert_verified(1,2)
+
+    def test_unsupported_host_changes_nothing(self):
+        self.earlier_control()
+        before = hashes(self.live)
+        self.serve("0.1.18")
+        self.release(2)
+        with self.assertRaisesRegex(ValueError, "tested local T3"):
+            self.install()
+        self.assertEqual(before, hashes(self.live))
+        self.assertEqual(self.initial, self.receipt.read_bytes())
+        self.assertFalse(self.marker.exists())
 
     def test_no_downgrade_and_no_drift(self):
         self.release(2)

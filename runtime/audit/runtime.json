@@ -1,12 +1,15 @@
 {
   "await-release-v2.ts": "369e13d4a766021b9d22cbfbcc630a648df4fba56c6f2f16f47198f6b0566a01",
-  "conversation-watch-support/events.ts": "c5ac1b90a92ff202017701e36a48162a4f9c74d59cf776f54a5d4d9d73b0720d",
-  "conversation-watch-v2.ts": "0ec3e65ef6d564747c5907e11668b72f9e937ae4745fe776da39fa612b3e587f",
+  "conversation-watch-support/context.ts": "89405dce5b0a3ac13ac17ffa8545523b45b36358361688eefe751624014ac30e",
+  "conversation-watch-support/delivery.ts": "c355a24f37d91fd56e3cb8eafa2764f041bd7e5eb0c514dc74884bf4eb0b1bf3",
+  "conversation-watch-support/events.ts": "558b6dbdacb158b5eb466021be8560504f49ef1c1b582b515f0365cdea8cfb17",
+  "conversation-watch-support/owner-queue.ts": "3f9c6a816b0a6aec74946a622ad25127c7d2c91823aca7de329a6ec28941fd5f",
+  "conversation-watch-v2.ts": "248309f776a7a80ab3f3ce1261cd135622dc07903d197308e0d8c247fa4ec721",
   "dotfiles-repair.ts": "7b3dfbe7f0822b71c312bad2c61c1f82d94af0e0641c96a21b9987201392a215",
   "lib/admission-v1.ts": "6d17163894e34d9b2f2fd88eae1f1f75fc4ad085c09bef5319c1ab007d2490c5",
   "lib/boot-v1.ts": "c3ca78e7bcb9b8b60785d2d994ecfdfcb24ccb6c27394da7179168d80e59e356",
   "lib/cw4-xng.ts": "ae483c5995068b21546c3909e1e6433da44dba1cac74f6236eb35af3f4672b5d",
-  "lib/drone1.ts": "2cdadbcd4c1981f2e41b1dd2890ff8f4bdcd9742b8ee1249fa145ae98a53c5df",
+  "lib/drone1.ts": "e769ec359e6406a7ed9ad2ba04bcbc373bda6d7f2a66f768e1c72aadb08cde77",
   "lib/exangelos.ts": "6d3375227004f9ad690eec41aa8904aa3db737557d5541ae96f78f23d4dffea6",
   "lib/hours.ts": "16af6ea7db4c53031dad2909c6a57665647dcb4adeb4491272b309d103c51761",
   "lib/lease-strict.ts": "9d0db5f3ac7d13d262a34f34721188a529926175565cdaa6de7e2287f7b30deb",
@@ -41,10 +44,10 @@
   "operation-watch.ts": "b17441ef28fbaadd95574975442daeed001ce6c93a2bd2ab9449ef895082bb2f",
   "subscription-control.ts": "c7dc2f8ecccfe2aa12cd6ac28f5217a00b9648047ad3f18aada1ff61784d0a7c",
   "support/dotfiles-repair.py": "249e38ba051f6b497e5b4961ea978dea35731cc9551e0881970805593e69aa93",
-  "support/worker/control.mjs": "9140f40834cbfd4e16cb94315f70d318099fb5e95c25eb44bf80e2e79ce4c229",
+  "support/worker/control.mjs": "8c67645fde56d740aa5ff35384815f88d871dc0c5dd1886667557f4b14f078aa",
   "support/worker/prepare.mjs": "9d700600f8197e5ebd1cde4e235b7e24002496ede4eb7bdd0e8e5a0e0292cb47",
   "support/worker/relay.mjs": "a6346bda4cd06a99bbc84807cfe83fa298f0763b71cf34d6025951717c79a208",
   "support/worker/run.mjs": "ff8c969291769a32cea8dcbe5b80616a6a78a56f72386d1d19f01a87e7093353",
   "support/worker/stock.py": "276bf633d7995b30c04eaf59fb8052e8cd164e31e906153d1b7a3c6bd81b47cc",
-  "validate-at-sha.ts": "62ef54be501c6fd18c3487e74f2e23c6f7d13af7978ad3f30b06980598e18790"
+  "validate-at-sha.ts": "8d5aec60e0bb5be6717607b1c6b16224ea223e33f5ed37707b2aa92850cbf745"
 }

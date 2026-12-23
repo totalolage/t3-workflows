@@ -1,11 +1,13 @@
-// Read-only snapshot of the workflow registry of a running stock T3 0.1.16 server.
+// Read-only snapshot of the workflow registry of a running stock T3 0.1.16 or 0.1.17 server.
+// Sessions always come from the pinned stock 0.1.16 CLI.
 // Usage: node registry.mjs <absolute-root> <expected-pid> <expected-port>
 import { spawn } from "node:child_process"
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const VERSION = "0.1.16"
+const HOSTS = ["0.1.16", "0.1.17"]
+const CLI_VERSION = "0.1.16"
 const SCOPE = "orchestration:read"
 const LIMITS = { total: 30000, step: 10000, cli: 10000 }
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
@@ -38,13 +40,13 @@ function identity(root, pid, port) {
   ok(realpathSync(root) === root)
   owned(join(root, "userdata"), "directory", 0o022)
   owned(join(root, "workflow-safety"), "directory", 0o077)
-  owned(join(root, "workflow-safety", `stock-${VERSION}`), "directory", 0o022)
-  const cli = join(root, "workflow-safety", `stock-${VERSION}`, "t3")
+  owned(join(root, "workflow-safety", `stock-${CLI_VERSION}`), "directory", 0o022)
+  const cli = join(root, "workflow-safety", `stock-${CLI_VERSION}`, "t3")
   const binary = owned(cli, "file", 0o022)
   ok(binary.mode & 0o100)
   const runtime = readOwned(join(root, "userdata", "server-runtime.json"))
   const server = JSON.parse(runtime)
-  ok(server.serverVersion === VERSION && server.host === "127.0.0.1")
+  ok(HOSTS.includes(server.serverVersion) && server.host === "127.0.0.1")
   ok(server.pid === pid && server.origin === `http://127.0.0.1:${port}`)
   ok(server.port === undefined || server.port === port)
   process.kill(pid, 0)

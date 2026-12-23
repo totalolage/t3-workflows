@@ -14,7 +14,8 @@ import { main, registry, summarize } from "./registry.mjs"
 const SCRIPT = fileURLToPath(new URL("./registry.mjs", import.meta.url))
 const PORT = 41999
 const SECRETS = ["TOKEN-SECRET", "TICKET-SECRET", "SESSION-SECRET", "PROBLEM-SECRET", "PATH-SECRET"]
-const LIMITS = { total: 5000, step: 250, cli: 2000 }
+// Leave the CLI its stock startup allowance. Timeout probes set their own bounds.
+const LIMITS = { total: 30000, step: 250, cli: 10000 }
 
 const workflows = [
   { name: "zeta", version: 2, triggers: [{ kind: "every" }], path: "/PATH-SECRET" },
@@ -126,6 +127,19 @@ test("prints one compact object and revokes a read-only session", async t => {
   assert.ok(tr.seen.urls[0].startsWith(`ws://127.0.0.1:${PORT}/ws?`))
 })
 
+test("reads either tested server with the pinned 0.1.16 CLI", async t => {
+  for (const serverVersion of ["0.1.16", "0.1.17"]) {
+    const f = fixture(t, { runtime: { serverVersion } })
+    assert.equal((await invoke(f, transport({ settings: [true, true] }))).code, 0)
+    assert.equal(f.calls().length, 2)
+    revoked(f)
+  }
+  const f = fixture(t, { runtime: { serverVersion: "0.1.17" } })
+  renameSync(f.stock, join(f.root, "workflow-safety", "stock-0.1.17"))
+  failed(await invoke(f))
+  assert.deepEqual(f.calls(), [])
+})
+
 test("reports definition and legacy problems without their text", async t => {
   for (const snapshot of [
     { ...goodSnapshot, definition: { revision: 7, problem: "PROBLEM-SECRET" } },
@@ -215,7 +229,12 @@ test("bad session output", async t => {
 
 test("rejects the wrong identity before running the CLI", async t => {
   const cases = {
-    version: { runtime: { serverVersion: "0.1.17" } },
+    "newer version": { runtime: { serverVersion: "0.1.18" } },
+    "older version": { runtime: { serverVersion: "0.1.15" } },
+    "version suffix": { runtime: { serverVersion: "0.1.17-beta.1" } },
+    "version list": { runtime: { serverVersion: ["0.1.17"] } },
+    "missing version": { runtime: { serverVersion: undefined } },
+    "0.1.17 on another host": { runtime: { serverVersion: "0.1.17", host: "0.0.0.0" } },
     host: { runtime: { host: "0.0.0.0" } },
     origin: { runtime: { origin: `http://example.invalid:${PORT}` } },
     "file pid": { runtime: { pid: process.pid + 1 } },
@@ -272,6 +291,19 @@ test("rejects a server replaced during the read", async t => {
     reply: (request, normal) => {
       if (request.tag === "workflows.subscribe")
         writeFileSync(f.runtimeFile, JSON.stringify({ ...f.server, startedAt: "later" }))
+      return normal(request)
+    },
+  })
+  failed(await invoke(f, tr))
+  revoked(f)
+})
+
+test("rejects a switch between tested versions during the read", async t => {
+  const f = fixture(t)
+  const tr = transport({
+    reply: (request, normal) => {
+      if (request.tag === "workflows.subscribe")
+        writeFileSync(f.runtimeFile, JSON.stringify({ ...f.server, serverVersion: "0.1.17" }))
       return normal(request)
     },
   })

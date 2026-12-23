@@ -8,20 +8,28 @@ Reusable T3 workflow definitions for macOS. This package is opt-in. Stow ignores
 
 | Workflow | How it starts | When it uses a model |
 | --- | --- | --- |
-| `conversation-watch` | Explicit Slack or Teams watch with a topic and optional owner | One classifier for a batch of supplied message excerpts. Empty batches, outages and expiration do no discovery. Questions use Desktop cards. |
+| `conversation-watch` | Explicit Slack or Teams watch with a topic and optional owner | One read-only Drone turn per batch of new messages. Matches go to each subscribed owner in bounded batches. Empty waits, notices, outages and deadlines cannot initiate discovery. |
 | `await-release` | Explicit GitHub tag, branch, release or Jira watch | Never. Code verifies the requested evidence. A follow-up brief is saved for a person. |
 | `operation-watch` and `operation-check` | Five-minute local inventory and due checks | Never. Code measures progress of specific operations. A possible stall is visible on the check. |
 | `validate-at-sha` | Trusted caller provides a command, worktree and commit | One analysis of an actual failed validation. Checks run under a lock and reattach on replay. |
 | `dotfiles-repair` | Manual, with an explicit store opt-in | Never. Checks the dotfiles subagents installer and repairs local links when safe. |
 | `subscription-control` | A signed-in local panel submits a specific revision and target | Never. A bounded local request applies a user-selected Exangelos change. |
 
-An owner ID attributes a report. A report never sends a message to the owner. The core rule is **zero agent polling**. Never launch a model to see whether work happened, check quota, retry a failed lookup, or read a missed conversation. Use Exangelos events or explicit deterministic checks. Keep work policies, account identifiers, saved connector data and project defaults outside this package.
+Reports and status records remain passive. The sole event-driven owner delivery is a [conversation match](runtime/conversation-watch-support/delivery.ts). The core rule is **zero agent polling**. Never launch a model to see whether work happened, check quota, retry a failed lookup, or read a missed conversation. Use Exangelos events or explicit deterministic checks. Keep work policies, account identifiers, saved connector data and project defaults outside this package.
+
+### Conversation matches
+
+A verified Slack or Teams message, reply or edit enters the pending journal before acknowledgement. Each batch uses the shared Drone helper to classify new messages against enabled topics. When a message is ambiguous or lacks a preview, the classifier may use up to five read-only lookups across the batch. It can read the referenced message, its parent and recent replies, or relevant Jira, PR, code and running session context where available. Prior context can clarify a match but cannot trigger one. The classifier returns event positions and topic codes. The watch supplies the original permalink and rechecks the topic and conversation lease before delivery.
+
+A plausible match that remains unclear is marked for verification. A relevant batch goes to the subscribed working thread. Long batches split on message boundaries, with a receipt per part. If working hours close during classification, the watch holds the result for the next window and checks the subscription again. When the watch ends before that window, the match stays in Reports. No request cards or reminder children are created. The owner continues its existing work and asks a person only when it needs a decision. A watch grants no permission to post or approve anything. Ownerless watches record reports only. Shared subscribers can disable their own topic without changing anyone else's.
+
+The [local transport](runtime/conversation-watch-support/owner-queue.ts) uses a short-lived session on this server with the `orchestration:operate` scope. It explicitly queues after active work and leaves pending answers untouched. Stock T3 labels the input as server-originated with user role, so the message identifies itself as automated. A stable command ID lets a replay find the original receipt. An unconfirmed delivery leaves a warning in Reports for reconciliation. The working thread uses its own normal provider and can consume quota. No update goes to a different owner as a fallback.
 
 ## Verify or assemble
 
 Clone the [standalone package](https://github.com/totalolage/t3-workflows) and run these commands from its root. If you already manage the package inside dotfiles, use the `t3-workflows` subdirectory instead.
 
-Use Node 24 and Python 3.15. Installations target the signed T3 Code 0.1.16 macOS app and its stock SQLite schema. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
+Use Node 24 and Python 3.15. First setup targets the signed T3 Code 0.1.16 macOS app. Online installation and pruning support primary servers 0.1.16 and 0.1.17, whose scheduler and registry contracts have been verified. An upgrade leaves the primary, the pinned 0.1.16 worker and its CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. The worker must still match its pinned version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
 
 ```sh
 python3.15 -B setup.py

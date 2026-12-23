@@ -20,6 +20,8 @@ ENTRY = "online.ts"
 AUDIT = "audit/runtime.json"
 STATE = "audit/online.json"
 PENDING = "online-pending.json"
+HOSTS = ("0.1.16", "0.1.17")
+CONTROL = "support/worker/control.mjs"
 
 
 def encoded(data):
@@ -62,7 +64,7 @@ def identity(root):
     directory(root / "userdata")
     directory(root / "workflow-safety", private=True)
     s = config(root / "userdata/server-runtime.json")
-    require(s.get("serverVersion") == "0.1.16" and s.get("host") == "127.0.0.1"
+    require(s.get("serverVersion") in HOSTS and s.get("host") == "127.0.0.1"
             and type(s.get("pid")) is int and s["pid"] > 1
             and type(s.get("port")) is int and 0 < s["port"] < 65536
             and s.get("origin") == f"http://127.0.0.1:{s['port']}", "Expected the tested local T3 server")
@@ -210,6 +212,17 @@ def worker_budget(source):
     return b"other:" + source
 
 
+# The launcher runs the root control file. The running worker loaded its copy at
+# startup and never reloads it. Only this reviewed switch from a primary
+# version check to process and route checks is allowed, in this direction.
+CONTROL_BEFORE = "9140f40834cbfd4e16cb94315f70d318099fb5e95c25eb44bf80e2e79ce4c229"
+CONTROL_AFTER = "8c67645fde56d740aa5ff35384815f88d871dc0c5dd1886667557f4b14f078aa"
+
+
+def compatible_control(before, candidate):
+    return before == candidate or (before, candidate) == (CONTROL_BEFORE, CONTROL_AFTER)
+
+
 def compatible_worker(before, candidate):
     """The long-lived relay stays on the installation's original control code."""
     def interface(tree):
@@ -227,7 +240,11 @@ def compatible_worker(before, candidate):
                 body = worker_budget(body)
             pins["lib/" + path] = hashlib.sha256(body).hexdigest()
         return pins
-    exact(interface(before), interface(candidate), "Worker interface, keep this server on its current release")
+    old, new = interface(before), interface(candidate)
+    control = CONTROL.removeprefix("support/")
+    if compatible_control(old.get(control), new.get(control)):
+        new[control] = old.get(control)
+    exact(old, new, "Worker interface, keep this server on its current release")
 
 
 def copy_checked(tree, dest, files):
@@ -284,6 +301,9 @@ def planned_files(before, expected, active, retained):
             files.update({p: h for p, h in expected.items() if "/" in p or not p.endswith(".ts")})
         files.update({f"releases/{key}/{path}": h for path, h in expected.items()})
         files["audit/inventory.mjs"] = expected["audit/inventory.mjs"]
+        # Recovery derives the same plan, so check the transition here as well.
+        require(compatible_control(files.get(CONTROL), expected[CONTROL]), "Unreviewed worker control change")
+        files[CONTROL] = expected[CONTROL]
         files.update(guides(expected))
     files[STATE] = digest(index)
     files[ENTRY] = hashlib.sha256(entrypoints(index)).hexdigest()
@@ -319,7 +339,8 @@ def prepare(backup, before, stage, expected, active, retained, removed):
         releases = plan / "releases"
         releases.mkdir(mode=0o700, exist_ok=True)
         copy_checked(stage, releases / key, expected)
-        shutil.copy2(stage / "audit/inventory.mjs", plan / "audit/inventory.mjs")
+        for path in ("audit/inventory.mjs", CONTROL):
+            shutil.copy2(stage / path, plan / path)
         for path in guides(expected):
             shutil.copy2(stage / path, plan / path)
     else:
@@ -458,6 +479,7 @@ def commit(root, server, journal, expected, *, revision=None):
         os.replace(src, dest)
     sync_dir(releases)
     sync_dir(tree / "audit")
+    sync_dir((tree / CONTROL).parent)
     sync_dir(tree)
 
     # Deletion is a separate operation. Keep every previously referenced
@@ -504,6 +526,7 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
         verify(tree, actual)
         active, retained = describe(tree, actual), []
     else:
+        require(server["serverVersion"] == "0.1.16", "A first installation requires T3 0.1.16")
         active, retained = {}, []
     initial = confirmed(root, server, active)
     needs = checked_db(root, pruning=pruning, handlers=end_handlers(active, retained))

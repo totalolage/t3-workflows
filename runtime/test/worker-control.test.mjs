@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync,readFileSync,rmSync,chmodSync,writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync,readFileSync,rmSync,chmodSync,writeFileSync,cpSync,mkdirSync,appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { workerFixture } from "./support/worker.mjs";
 import { prepare, enroll, create, privateDir } from "../support/worker/prepare.mjs";
 import { createHash } from "node:crypto";
 import { registry } from "../lib/retirement-registry.ts";
+import { fileURLToPath,pathToFileURL } from "node:url";
+import { inventory } from "../audit/check.mjs";
 
 const id="a".repeat(32);
 function legacy(t) {
@@ -66,4 +69,51 @@ test("a previous retirement receipt must match this set and environment", t=>{
   assert.ok(registry(f.root).has(id));
   writeFileSync(join(f.root,"workflow-safety/retirement-verified.json"),"{}");
   assert.equal(registry(f.root).held,true);
+});
+test("launcher checks the local primary and pins only the worker version", async t=>{
+  const f=legacy(t);
+  f.primary.exec("DELETE FROM workflow_runs");
+  const digest=createHash("sha256").update(JSON.stringify(["primary",[]])).digest("hex");
+  create(join(f.root,"workflow-safety/cutover.json"),{environment:"primary",ids:[],digest});
+  // The preflight runs only from the installed directory with a matching audit.
+  const installed=join(f.root,"workflows");
+  mkdirSync(installed,{mode:0o700});
+  for(const dir of ["lib","support","audit"])
+    cpSync(fileURLToPath(new URL("../"+dir,import.meta.url)),join(installed,dir),{recursive:true});
+  f.write("workflows/audit/runtime.json",inventory(installed));
+  const {preflight}=await import(pathToFileURL(join(installed,"support/worker/control.mjs")));
+  const host={pid:process.pid,host:"127.0.0.1",port:41230,origin:"http://127.0.0.1:41230"};
+  const primary=value=>f.write("userdata/server-runtime.json",{...host,...value});
+  for(const serverVersion of ["0.1.16","0.1.17","0.1.18","1.2.3-beta.1",undefined]) {
+    primary({serverVersion});
+    assert.equal(preflight(f.root).link.environment,f.peer);
+  }
+  for(const value of [
+    {host:"0.0.0.0"}, {pid:1}, {pid:undefined}, {pid:"1234"}, {origin:"http://example.invalid:41230"},
+    {port:0,origin:"http://127.0.0.1:0"}, {port:65536,origin:"http://127.0.0.1:65536"},
+    {port:31670,origin:"http://127.0.0.1:31670"}, {port:31671,origin:"http://127.0.0.1:31671"}
+  ]) {
+    primary({serverVersion:"0.1.16",...value});
+    assert.throws(()=>preflight(f.root),/Incompatible main T3 runtime/);
+  }
+  const exited=spawnSync(process.execPath,["-e","process.exit(0)"]);
+  assert.equal(exited.status,0);
+  primary({pid:exited.pid});
+  assert.throws(()=>preflight(f.root),{code:"ESRCH"});
+  primary({serverVersion:"0.1.17"});
+  const path="workflow-worker/userdata/server-runtime.json";
+  const peer=JSON.parse(readFileSync(join(f.root,path)));
+  for(const serverVersion of ["0.1.17","0.1.18"]) {
+    f.write(path,{...peer,serverVersion});
+    assert.throws(()=>preflight(f.root),/tested T3 version/);
+  }
+  f.write(path,{...peer,host:"0.0.0.0"});
+  assert.throws(()=>preflight(f.root),/unsafe/);
+  f.write(path,peer);
+  preflight(f.root);
+  // First-time setup still needs the original primary.
+  f.write("userdata/settings.json",{workflowsEnabled:false});
+  assert.throws(()=>enroll(f.root),/Expected a local T3 0\.1\.16 server/);
+  appendFileSync(join(installed,"support/worker/run.mjs"),"\n");
+  assert.throws(()=>preflight(f.root),/source drift/);
 });

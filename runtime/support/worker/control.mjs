@@ -19,9 +19,13 @@ export function preflight(root) {
   const retired=registry(root);
   const old=openRuns(root).filter(r=>retired.has(r.id));
   const link=verifyWorker(root);
-  const versionInfo=read(join(root,"userdata/server-runtime.json"));
-  if(versionInfo.serverVersion!==version || versionInfo.host!=="127.0.0.1" || identity(root)===link.environment)
+  // Desktop updates independently. Check the current local process and route.
+  const {host,pid,port,origin}=read(join(root,"userdata/server-runtime.json"));
+  if(host!=="127.0.0.1" || !Number.isSafeInteger(pid) || pid<2 ||
+     !Number.isInteger(port) || port<1 || port>65535 || origin!==address(port) ||
+     port===link.port || port===link.workerPort || identity(root)===link.environment)
     throw Error("Incompatible main T3 runtime");
+  process.kill(pid,0);
   const providers={};
   const file=join(state(root),"budget.json");
   const failed=existsSync(file)?budget(root).ledger().failedAt:{};

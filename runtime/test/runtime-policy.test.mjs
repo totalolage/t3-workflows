@@ -37,3 +37,18 @@ test("all workflow entry points go through the shared admission and retirement p
       assert.doesNotMatch(code, /\bt3_thread_(?:send|launch)\b/,path);
   }
 });
+
+test("only Conversation Watch can deliver an event to a subscribed owner", () => {
+  const sources = Object.keys(inventory(cwd)).map(path => [path, readFileSync(join(cwd, path), "utf8")]);
+  const consumers = pattern => sources.filter(([, text]) => pattern.test(text)).map(([file])=>file).sort();
+  const sender = "conversation-watch-support/owner-queue.ts";
+  const gate = "conversation-watch-support/delivery.ts";
+  assert.deepEqual(consumers(/orchestration\.dispatchCommand|type:\s*"message\.dispatch"/), [sender]);
+  assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate]);
+  assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts"]);
+  const entries = JSON.parse(run("audit/inventory.mjs","--json"));
+  assert.deepEqual(Object.keys(entries).filter(k=>entries[k].dependencies.includes(sender)), ["conversation-watch-v2.ts"]);
+  const watch = readFileSync(join(cwd, "conversation-watch-v2.ts"), "utf8");
+  assert.doesNotMatch(watch,/\bask\s*\(|T3\.start\s*\(|\bagent\s*\(/);
+  assert.match(watch,/yield\* droneAgent\(/);
+});
