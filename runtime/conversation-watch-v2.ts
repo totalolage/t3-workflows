@@ -120,7 +120,7 @@ const TopicQuestion = Schema.Struct({
 });
 // One independent decision per matching owner. Never suspend the connector loop for a person's answer.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 3, payload: TopicQuestion, asks: { question: "Conversation request" },
+  version: 4, payload: TopicQuestion, asks: { question: "Conversation request" },
 }, Effect.fn(function* (p: typeof TopicQuestion.Type) {
   const entry = store.entry(topicPrefix(p.parent) + p.owner, Topic);
   const same = (v: Option.Option<typeof Topic.Type>) => Option.isSome(v) ? v.value.enabled && v.value.intent === p.intent : false;
@@ -634,6 +634,6 @@ ${cardInstructions}`;
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV16 = workflow(NAME, {
-  version: 16, payload: Payload, onEnd, asks: { question: "Conversation request" },
+export const conversationWatchV17 = workflow(NAME, {
+  version: 17, payload: Payload, onEnd, asks: { question: "Conversation request" },
 }, body);

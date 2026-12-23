@@ -81,7 +81,9 @@ The engine and model controls are separate. A migrated installation also retains
 2. Run `check` again. `arm` is an explicit separate decision. A fresh setup never arms itself. Ordinary thread recovery settings stay unchanged.
 3. `disarm` closes new dispatches and revokes pending quota approvals. It does not cancel an in-flight turn. `inspect` shows the recent reservation count, pending decisions and outstanding leases. After a failed or uncertain send, inspect the associated run and external effects. For a terminal parent with an idle worker, `release <lease>` can clear that specific reservation while disarmed. A later `arm` repeats preflight.
 
-The worker disables automatic recovery, fallback and idle compaction. The loopback relay admits only the exact first request for a journaled permit, including the workflow, step, brief, provider, project and worker. The permit is spent before forwarding. Native retries, structured-output corrections and ambiguous sends cannot spend it twice. This protects the workflow dispatch path. An agent's tools and user-provided shell commands remain trusted. Never put model CLIs, nested agents or scheduling into a validation command or a brief.
+The worker disables automatic quota recovery, fallback and idle compaction. The loopback relay admits only the exact first request for a journaled permit, including the workflow, step, brief, provider, project and worker. The permit is spent before forwarding. Native retries, structured-output corrections and ambiguous sends cannot spend it twice. This protects the workflow dispatch path. An agent's tools and user-provided shell commands remain trusted. Never put model CLIs, nested agents or scheduling into a validation command or a brief.
+
+Stock T3 can start a separate continuation after a process restart even when quota recovery is off. Check the original turn and any subsequent restart notifications before interpreting an outstanding permit. A continuation can finish local work after the parent has stopped. Its result cannot stand in for the original turn receipt.
 
 ## Parallel turns and local load
 
@@ -122,6 +124,8 @@ const version = yield* step("lookup", {
 ```
 
 With `reconnect: true`, an eligible operation can wait indefinitely. Timers back off from one minute to fifteen minutes. A deadline still uses wall time. Use an absolute millisecond `notAfter` on a time-sensitive agent request too. If it expires before admission, `agent.try` returns a failed result with `expired: true` so the workflow can report pending evidence. A required `agent` step stops. Neither path reserves a new turn. Let final reads of already retained evidence reconnect after the cutoff, and apply the cutoff to event times and any fresh action. Never opt a model, unguarded write or arbitrary command into reconnection. Authentication, ownership changes, quota and invalid data need their own handling.
+
+The shared command helper treats a silent timeout of an Exangelos `show`, `list` or `events` read as a temporary loss of service. The helper issues one command. The surrounding workflow chooses whether to wait or defer until its next scheduled check. A timeout alone gives no authority to repeat a write.
 
 The workflow worker remains a foreground process. After a reboot, start the paired worker with `node support/worker/control.mjs serve` in the installed directory. No pairing or new scheduler is needed for routine restarts. A prepared worker can come up after the host. A queued task waits without reserving any model budget for the worker, a usable network interface or a fresh reading to replace old healthy quota data. The interface check cannot guarantee remote service availability. Missing or invalid quota data, an actual limit, a lost link or an ambiguous previous launch still prevent work. Inspect outstanding permits before authorizing any replacement.
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { install, Stop } from "./support/mock.mjs";
+import { ExecFailure, install, routeExec, Stop } from "./support/mock.mjs";
 import { disconnected, validationDisconnected, recoverableConnector, retryDelay, reconnectingSteps } from "../lib/reconnect-v1.ts";
 install();
 
@@ -210,5 +210,54 @@ test("a nonessential read can return control to the drain on either side of a du
     assert.equal(value,null);
     assert.equal(attempts,1);
     assert.equal(waits,late?0:1);
+  }
+});
+
+const { exec, EXANGELOS, GH } = await import("../lib/exangelos.ts");
+const timeout = { exit: null, signal: "SIGTERM", killed: true, stderr: "" };
+
+test("a silent Exangelos read timeout defers only an opted-in read and preserves the cursor", async () => {
+  for (const op of ["list", "show", "events"]) {
+    clock();
+    const seen = [];
+    const args = op === "list" ? [op, "--all", "--json"] : [op, "sub_private", ...(op === "events" ? ["--after", "23"] : []), "--json"];
+    routeExec({ exec(cmd, args) {
+      seen.push([...args]);
+      if (seen.length === 1) throw new ExecFailure("", timeout);
+      return "recovered";
+    }});
+    const result = await reconnectingSteps(T3)("source", options, exec(EXANGELOS, args)).run();
+    assert.equal(result, "recovered");
+    assert.deepEqual(seen, [args, args]);
+    assert.deepEqual(sleeps(), [minute]);
+    assert.equal(__LOG.some(x => x.kind === "agent" || x.kind === "ask"), false);
+  }
+});
+
+test("Exangelos timeout detection never makes commands retry by itself", async () => {
+  for (const [cmd, op, failure, offline] of [
+    [EXANGELOS, "show", timeout, true],
+    [EXANGELOS, "show", { ...timeout, killed: false }, false],
+    [EXANGELOS, "show", { ...timeout, signal: "SIGKILL" }, false],
+    [EXANGELOS, "show", { ...timeout, exit: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }, false],
+    [EXANGELOS, "show", { ...timeout, stderr: "permission denied" }, false],
+    [EXANGELOS, "show", { ...timeout, stdout: "Forbidden" }, false],
+    [EXANGELOS, "show", { exit: 1, stderr: "" }, false],
+    [GH, "show", timeout, false],
+    ...["subscribe","ack","retarget","resume","cancel","renew","other"].map(op => [EXANGELOS, op, timeout, false]),
+  ]) {
+    clock();
+    let calls = 0;
+    routeExec({ exec() { calls++; throw new ExecFailure("", failure); } });
+    await assert.rejects(exec(cmd, [op, "sub_private"]).run(), e => {
+      assert.equal(disconnected(e), offline);
+      if (offline) {
+        assert.match(e.message, /ETIMEDOUT/);
+        assert.doesNotMatch(e.message, /sub_private/);
+      }
+      return true;
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(sleeps(), []);
   }
 });

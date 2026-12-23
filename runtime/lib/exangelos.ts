@@ -24,6 +24,14 @@ export const exec = (cmd: string, args: string[], timeoutMs = 120_000) =>
           { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: "1" } },
           (err, stdout, stderr) => {
             if (err) {
+              // A sleep can outlast execFile's timer. Only its own silent
+              // timeout on a read gets the existing opt-in reconnect policy.
+              if (cmd === EXANGELOS && ["show", "events", "list"].includes(args[0]) &&
+                  timeoutMs > 0 && err.killed && err.signal === "SIGTERM" && err.code === null &&
+                  !stdout.trim() && !stderr.trim()) {
+                reject(new Error(`Exangelos ${args[0]} failed: ETIMEDOUT`));
+                return;
+              }
               const shown = [cmd.split("/").pop(), ...args].join(" ").slice(0, 300);
               reject(new Error(`${shown} failed: ${String(stderr || err.message).trim().slice(-800)}`));
             } else resolve(String(stdout));
