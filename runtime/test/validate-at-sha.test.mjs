@@ -140,13 +140,17 @@ test("short sha stops the run", async () => {
   const r = await go({ worktree: dir, sha: "abc123", command: "true" });
   assert.deepEqual(r.log.filter((l) => l.kind === "tags").map((l) => l.tags), [["validation"]]);
   assert.equal(r.stopped.kind, "stop");
+  const owned = await go({ worktree: dir, sha: "abc123", command: "true", ownerThread: "owner1" });
+  assert.equal(owned.stopped.kind, "stop");
+  assert.match(owned.world.wakes[0].text, /^Fix the validation request: true needs a full commit\n\n/);
 });
 
-test("reports: a pass is a done note, a fail a failed note, and no thread message is ever sent", async () => {
+test("reports: a pass is a quiet done note, and a check that did not pass wakes its owner once or reaches the inbox", async () => {
   const { dir, sha } = repo();
   const r = await go({ worktree: dir, sha, command: "true", label: "lint", ownerThread: "owner1" }, {}, undefined, "run-R");
   assert.deepEqual(r.log.filter((l) => l.kind === "tags").map((l) => l.tags), [["validation", "owner:owner1"]]);
   assert.equal((r.world.threads.owner1 ?? []).length, 0);
+  assert.equal(r.world.wakes, undefined, "a pass wakes nobody");
   const n = r.log.find((l) => l.kind === "step" && l.name === "note/report").value;
   assert.equal(n.schema, "t3wf/note");
   assert.equal(n.level, "done");
@@ -154,16 +158,27 @@ test("reports: a pass is a done note, a fail a failed note, and no thread messag
   assert.equal(n.owner, "owner1");
   assert.match(n.text, /^Validation passed: lint at [0-9a-f]{10}\n\n/);
   assert.equal(n.inbox, false);
-  const f = await go({ worktree: dir, sha, command: "exit 4", label: "unit", ownerThread: "owner1" });
+  const f = await go({ worktree: dir, sha, command: "exit 4", label: "unit", ownerThread: "owner1" }, {}, undefined, "run-F");
+  assert.deepEqual(f.world.wakes.map(({ text, ...w }) => w), [{ workflow: "validate-at-sha", run: "run-F", event: "not-passed", owner: "owner1" }]);
+  assert.match(f.world.wakes[0].text, /^Fix the failed validation: unit at [0-9a-f]{10}\n\n[\s\S]*workflow run run-F/);
   assert.equal((f.world.threads.owner1 ?? []).length, 0);
   const fn = f.log.find((l) => l.kind === "step" && l.name === "note/report").value;
   assert.equal(fn.level, "failed");
   assert.ok(fn.text.length < 8000);
   assert.match(fn.text, /^Fix the failed validation: unit at [0-9a-f]{10}\n\n/);
-  assert.equal(fn.inbox, false, "the owner thread reads the result");
-  for (const [extra, inbox] of [[{ invoked: true }, false], [{}, true]]) {
-    const alone = await go({ worktree: dir, sha, command: "exit 4", label: "unit", ...extra });
-    assert.equal(alone.log.find((l) => l.name === "note/report").value.inbox, inbox);
+  assert.equal(fn.inbox, false, "the owner thread has the message");
+  for (const [extra, inbox] of [[{ invoked: true }, false], [{ invoked: true, ownerThread: "owner1" }, false], [{}, true]]) {
+    const other = await go({ worktree: dir, sha, command: "exit 4", label: "unit", ...extra });
+    assert.equal(other.log.find((l) => l.name === "note/report").value.inbox, inbox);
+    assert.equal(other.world.wakes, undefined);
+  }
+  for (const answer of ["unavailable", "unconfirmed"]) {
+    const world = makeWorld({ threads: { owner1: [] } });
+    world.ownerWake = () => answer;
+    const lost = await go({ worktree: dir, sha: "0".repeat(40), command: "true", label: "unit", ownerThread: "owner1" }, {}, world);
+    assert.equal(lost.result.verdict, "precondition");
+    assert.equal(world.wakes.length, 1, "never sent twice");
+    assert.equal(lost.log.find((l) => l.name === "note/report").value.inbox, true);
   }
 });
 

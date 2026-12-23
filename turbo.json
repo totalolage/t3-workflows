@@ -1,0 +1,367 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "remoteCache": {
+    "enabled": false
+  },
+  "noUpdateNotifier": true,
+  "cacheMaxAge": "30d",
+  "globalEnv": [
+    "T3WF_TOOLS"
+  ],
+  "globalPassThroughEnv": [
+    "HOME",
+    "REAL_HOME",
+    "SHELL",
+    "TMPDIR",
+    "T3WF_PREVIOUS_GUARD"
+  ],
+  "tasks": {
+    "test": {
+      "dependsOn": [
+        "test:admission",
+        "test:admission-retry",
+        "test:await-release",
+        "test:conversation-context",
+        "test:conversation-delivery",
+        "test:cutover",
+        "test:dotfiles-repair",
+        "test:flows",
+        "test:machine-load",
+        "test:model-budget",
+        "test:operation-progress",
+        "test:operation-watch",
+        "test:owner-queue",
+        "test:parallel-budget",
+        "test:pending-batch",
+        "test:pure",
+        "test:quota-v1",
+        "test:reconnect",
+        "test:release",
+        "test:report1",
+        "test:resume-guard",
+        "test:retire-v1",
+        "test:runtime-policy",
+        "test:status-utilities",
+        "test:status1",
+        "test:validate-at-sha",
+        "test:worker-activity",
+        "test:worker-control",
+        "test:tasks",
+        "test:registry",
+        "test:online",
+        "test:setup",
+        "test:versions",
+        "test:assembly",
+        "test:dotfiles-installer"
+      ],
+      "cache": false
+    },
+    "test:admission": {
+      "inputs": [
+        "runtime/test/admission.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:admission-retry": {
+      "inputs": [
+        "runtime/**",
+        ".test/previous/**"
+      ]
+    },
+    "test:await-release": {
+      "inputs": [
+        "runtime/test/await-release.test.mjs",
+        "runtime/await-release-v2.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:conversation-context": {
+      "inputs": [
+        "runtime/test/conversation-context.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:conversation-delivery": {
+      "inputs": [
+        "runtime/test/conversation-delivery.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:cutover": {
+      "inputs": [
+        "runtime/**"
+      ]
+    },
+    "test:dotfiles-repair": {
+      "inputs": [
+        "runtime/test/dotfiles-repair.test.mjs",
+        "runtime/dotfiles-repair.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:flows": {
+      "inputs": [
+        "runtime/test/flows.test.mjs",
+        "runtime/await-release-v2.ts",
+        "runtime/conversation-watch-v2.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:machine-load": {
+      "inputs": [
+        "runtime/test/machine-load.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:model-budget": {
+      "inputs": [
+        "runtime/test/model-budget.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:operation-progress": {
+      "inputs": [
+        "runtime/test/operation-progress.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:operation-watch": {
+      "inputs": [
+        "runtime/test/operation-watch.test.mjs",
+        "runtime/operation-watch.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:owner-queue": {
+      "inputs": [
+        "runtime/test/owner-queue.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:parallel-budget": {
+      "inputs": [
+        "runtime/test/parallel-budget.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:pending-batch": {
+      "inputs": [
+        "runtime/test/pending-batch.test.mjs",
+        "runtime/conversation-watch-v2.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:pure": {
+      "inputs": [
+        "runtime/test/pure.test.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:quota-v1": {
+      "inputs": [
+        "runtime/test/quota-v1.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:reconnect": {
+      "inputs": [
+        "runtime/test/reconnect.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:release": {
+      "inputs": [
+        "runtime/test/release.test.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:report1": {
+      "inputs": [
+        "runtime/**"
+      ]
+    },
+    "test:resume-guard": {
+      "inputs": [
+        "runtime/test/resume-guard.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:retire-v1": {
+      "inputs": [
+        "runtime/test/retire-v1.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:runtime-policy": {
+      "inputs": [
+        "runtime/**"
+      ]
+    },
+    "test:status-utilities": {
+      "inputs": [
+        "runtime/test/status-utilities.test.mjs",
+        "runtime/subscription-control.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:status1": {
+      "inputs": [
+        "runtime/test/status1.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:validate-at-sha": {
+      "inputs": [
+        "runtime/test/validate-at-sha.test.mjs",
+        "runtime/validate-at-sha.ts",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**",
+        "!runtime/lib/cw*.ts",
+        "!runtime/lib/dt*.ts",
+        "!runtime/lib/ja*.ts",
+        "!runtime/lib/ml2*.ts",
+        "!runtime/lib/mp*.ts",
+        "!runtime/lib/tv*.ts",
+        "!runtime/lib/prd*.ts",
+        "!runtime/lib/prr*.ts",
+        "!runtime/lib/v2*.ts"
+      ]
+    },
+    "test:worker-activity": {
+      "inputs": [
+        "runtime/test/worker-activity.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:worker-control": {
+      "inputs": [
+        "runtime/**"
+      ]
+    },
+    "test:tasks": {
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "package.json",
+        "turbo.json"
+      ]
+    },
+    "test:registry": {
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "sources.json"
+      ]
+    },
+    "test:online": {
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "sources.json"
+      ]
+    },
+    "test:setup": {
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "sources.json"
+      ]
+    },
+    "test:versions": {
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "sources.json"
+      ]
+    },
+    "test:assembly": {
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "sources.json"
+      ]
+    },
+    "test:dotfiles-installer": {
+      "inputs": [
+        "runtime/**"
+      ],
+      "env": [
+        "T3WF_DOTFILES"
+      ]
+    }
+  }
+}

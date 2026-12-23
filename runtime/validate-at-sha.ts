@@ -6,9 +6,9 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 // Replaces the validate / scoped-check / rerun child threads. Callers (pr-drive, ticket-verify) use `invoke`.
 //
 // Reports (~/.t3/workflow-reports-spec.md), classified:
-//   report  note, level done on pass and failed on fail or precondition. Journaled as `note/report` (lib/report1.ts),
-//           never sent to a thread. In the inbox only when a standalone run did not pass. Callers that need the result read the run result or their `invoke` value.
-//   There are no asks and no wakes, so a run sends no thread message on any path.
+//   report  note, level done on pass and failed on fail or precondition. Journaled as `note/report` (lib/report1.ts).
+//   A run that did not pass wakes its owner thread once (lib/owner-wake-v1.ts). Without an owner or a confirmed wake the
+//   note goes to the inbox. A pass, a cancel and an `invoked` run stay quiet. There are no asks.
 //
 // Payload (ValidateAtShaPayload):
 //   worktree     string   absolute path of a git worktree; nothing in it is changed
@@ -17,10 +17,10 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 //                         result, so it must not swallow the check's status (`|| true`, `; true` are refused; a pipe
 //                         whose last stage also fails reports that stage's status)
 //   label?       string   short name of the check, used in the title, log name and report
-//   ownerThread? string   T3 thread that owns the run (tagged `owner:<thread>`). Since version 16 it gets no message:
-//                         the result is a note (below) and callers read the run result
+//   ownerThread? string   T3 thread that owns the run (tagged `owner:<thread>`). It gets one message when the
+//                         check did not pass
 //   project?     string   T3 project id or folder for the failure-triage agent (default is the registered scratch project)
-//   invoked?     boolean  the calling workflow reads the result, so a failure stays out of the inbox
+//   invoked?     boolean  the calling workflow reads the result, so a failure neither wakes the owner nor fills the inbox
 //   timeoutMinutes? number  diagnostic threshold only (default 180). Elapsed time never stops or fails the check: past
 //                         this many minutes the supervisor samples its progress (see `progress`). The name is kept so
 //                         callers that still pass it (pr-drive passed 360) keep working; callers should omit it.
@@ -70,6 +70,7 @@ import { DRONE_RUN } from "./lib/drone1.ts";
 import { join } from "node:path";
 import { createParser, logTail, masksExit, slug, verdictOf } from "./lib/vas4-pure.ts";
 import { note, noteText } from "./lib/report1.ts";
+import { wakeOwner } from "./lib/owner-wake-v1.ts";
 
 const { workflow, step, tracking, title, tags, within, stop } = safeRuntime(T3);
 const NAME = "validate-at-sha";
@@ -327,7 +328,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 21,
+    version: 22,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.
@@ -338,7 +339,23 @@ export const validateAtSha = workflow(
     const label = p.label ?? slug(p.command);
     yield* title(`${label} @ ${p.sha.slice(0, 10)}`);
     yield* tags(["validation", ...(p.ownerThread ? [`owner:${p.ownerThread}`] : [])]);
-    if (!/^[0-9a-f]{40}$/.test(p.sha)) return yield* stop(`sha must be a full 40-hex commit, got ${p.sha}`);
+    const report = (passed: boolean, text: string) => Effect.gen(function* () {
+      const owner = p.ownerThread;
+      const tell = !passed && !p.invoked;
+      let woken = false;
+      if (tell && owner) {
+        const sent = yield* step.try("owner-wake", { returns: Schema.String }, Effect.promise(() => wakeOwner({
+          workflow: NAME, run: run.id, event: "not-passed", owner,
+          text: `${text}\n\nThe full result is in workflow run ${run.id}. Do not repeat the check before you know why it did not pass.`,
+        })));
+        woken = sent.outcome === "done" && sent.value === "queued";
+      }
+      yield* note({ workflow: NAME, runId: run.id, step: "report", ...(owner ? { thread: owner } : {}), inbox: tell && !woken }, text, passed ? "done" : "failed");
+    });
+    if (!/^[0-9a-f]{40}$/.test(p.sha)) {
+      yield* report(false, noteText(`Fix the validation request: ${label} needs a full commit`, `The sha must have 40 hex characters, got ${p.sha.slice(0, 100)}. Nothing ran.`));
+      return yield* stop(`sha must be a full 40-hex commit, got ${p.sha}`);
+    }
 
     const dir = join(ROOT, run.id);
     const thresholdMinutes = typeof p.timeoutMinutes === "number" && Number.isFinite(p.timeoutMinutes) && p.timeoutMinutes >= 0 ? p.timeoutMinutes : 180;
@@ -471,9 +488,8 @@ export const validateAtSha = workflow(
     {
       const counts = (c: typeof ran.tests, what: string) => (c ? `${what} ${c.passed}/${c.total} passed, ${c.failed} failed, ${c.skipped} skipped` : `${what}: no summary in log`);
       const at = `${label} at ${p.sha.slice(0, 10)}`;
-      // Triage is agent output and stays in its own step. pr-drive and an owner thread read the run's result themselves.
-      const standalone = !p.invoked && !p.ownerThread;
-      yield* note({ workflow: NAME, runId: run.id, step: "report", ...(p.ownerThread ? { thread: p.ownerThread } : {}), inbox: result.verdict !== "pass" && standalone }, noteText(
+      // Triage is agent output and stays in its own step.
+      yield* report(result.verdict === "pass", noteText(
         result.verdict === "pass" ? `Validation passed: ${at}` : result.verdict === "fail" ? `Fix the failed validation: ${at}` : `Check the unconfirmed validation: ${at}`,
         ...result.reasons.map((r) => `- ${r.slice(0, 500)}`),
         `- HEAD ${ran.head.slice(0, 12)}, clean ${ran.clean}${ran.cleanAfter === false ? " (dirty after the run)" : ""}, exit ${ran.exitCode ?? "none"}`,
@@ -482,7 +498,7 @@ export const validateAtSha = workflow(
         ran.leftoversStopped && "- processes the check left running after it ended were stopped",
         triageError && "- the failure triage did not finish",
         ran.logPath && `\nLog: ${ran.logPath}`,
-      ), result.verdict === "pass" ? "done" : "failed");
+      ));
     }
     const passed = ran.verdict === "pass";
     const unconfirmed = ran.verdict === "precondition" ||

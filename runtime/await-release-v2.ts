@@ -5,7 +5,7 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 import { note as workflowNote } from "./lib/report1.ts";
 import { createStatus, type StatusFact } from "./lib/status1.ts";
 import { wakeOwner } from "./lib/owner-wake-v1.ts";
-// await-release, version 7.
+// await-release.
 // Records its situation in plain words (lib/status1.ts), only from results already journaled. A person's pause is not a
 // status: the subscription shows it.
 // Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch until a person resumes it (a deadline that
@@ -457,7 +457,8 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
           }
           yield* checkBacklog(current, monitorNote);
           const missed = gap || action !== "active";
-          const blind = unchecked || planUnread ? "What was already released before the watch started could not be checked."
+          const blind = unchecked ? "What was already released before the watch started could not be checked."
+            : planUnread ? "The versions planned in Jira could not be read."
             : noProof || (p.kind === "jira" && !p.sha && !planned.size ? noVersions : "");
           return yield* giveUp("deadline", (missed ? "The deadline passed, and the watch was interrupted on the way. A release may have been missed, so check whether it is out." : "The deadline passed. The watch saw no matching release.") + (blind && " " + blind),
             missed ? ENDED_WITH_GAP : "Watch period ended, no release found", "until passed without a release");
@@ -578,4 +579,4 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return record;
 });
 
-export const awaitReleaseV12 = workflow(NAME, { version: 12, payload: Payload, onEnd }, body);
+export const awaitReleaseV13 = workflow(NAME, { version: 13, payload: Payload, onEnd }, body);

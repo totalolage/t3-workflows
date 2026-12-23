@@ -117,6 +117,22 @@ test("oversized escaped notes round trip from a private file and preserve their 
   assert.throws(() => fitReport(original, "../unsafe", join(root, "alt")));
 });
 
+test("a note that cannot be stored fails with the real reason", async t => {
+  const { chmodSync, mkdirSync, mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const home = process.env.T3CODE_HOME;
+  const root = process.env.T3CODE_HOME = mkdtempSync(tmpdir() + "/report-open-");
+  t.after(() => {
+    if (home === undefined) delete process.env.T3CODE_HOME;
+    else process.env.T3CODE_HOME = home;
+    rmSync(root, { recursive: true });
+  });
+  setup();
+  mkdirSync(root + "/workflow-reports");
+  chmodSync(root + "/workflow-reports", 0o755);
+  await assert.rejects(note({ ...OWNER, step: "big" }, "x".repeat(9000)).run(), /must be a private directory/);
+});
+
 test("a note keeps the caller's inbox choice", async () => {
   setup();
   for (const inbox of [true, false]) assert.equal((await drive(note({ ...OWNER, step: "inbox-" + inbox, inbox }, "t"))).inbox, inbox);

@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
 GENERATED = {"audit/runtime.json", "audit/WORKFLOWS.md"}
+TEST_OUTPUT = {"node_modules", ".turbo", ".test"}  # ignored folders of test.sh at the package root
 
 
 def require(ok, message):
@@ -39,7 +40,7 @@ def directory(path, private=False):
         require(not st.st_mode & 0o077, f"Make {path} private")
 
 
-def source_files(tree, checkout=False):
+def source_files(tree, checkout=False, package=False):
     directory(tree)
     result = {}
     seen = set()
@@ -47,6 +48,8 @@ def source_files(tree, checkout=False):
     def walk(folder):
         for file in sorted(folder.iterdir()):
             if file == tree / ".git" and checkout:
+                continue
+            if package and folder == tree and file.name in TEST_OUTPUT:
                 continue
             relative = file.relative_to(tree).as_posix()
             lower = relative.casefold()
@@ -114,12 +117,12 @@ def select(public, overlay=None):
         # Standalone publications start with a fresh Git history. Check the
         # whole package at its own pin and exclude only checkout metadata.
         files_at_pin = snapshot(repo, meta.get("standalone", ""))
-        actual = source_files(public, checkout=True)
+        actual = source_files(public, checkout=True, package=True)
     else:
         prefix = public.resolve().relative_to(repo).as_posix()
         require(prefix == "t3-workflows", "Use the package root or the t3-workflows dotfiles subtree")
         files_at_pin = snapshot(repo, meta["dotfiles"], prefix)
-        actual = source_files(public)
+        actual = source_files(public, package=True)
     exact(git_blobs(actual), files_at_pin, "Pinned package")
     additions = source_files(overlay / "runtime")
     for path, file in additions.items():

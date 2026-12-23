@@ -94,7 +94,7 @@ const routes = (id: string) => Effect.gen(function* () {
 // Older parents reference this name. Keep the name closed to new requests while
 // their original, version-pinned handlers drain on online installations.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 8, payload: Schema.Struct({}),
+  version: 9, payload: Schema.Struct({}),
 }, Effect.fn(function* () {
   const status = createStatus("Conversation watch");
   yield* status("done", "Incoming messages no longer create reminders");
@@ -190,6 +190,13 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     return statusNote(name, text, inbox);
   };
   const missing = `${aboutOf(p)}: messages may be missing`;
+  // The watch ends here, so nothing catches up later. Ask a person once per run, and not again after a request to resume it.
+  let missedTold = false;
+  const missedNote = (name: string, text: string) => {
+    const first = !missedTold && stalls < 2;
+    missedTold = true;
+    return gapNote(name, noteText(`Check ${aboutOf(p)} yourself: messages may have been missed`, link, "", text), first);
+  };
   const conversation = shared ? `the ${p.connector} conversation` : what(p);
   yield* statusNote("announce", noteText(`Now watching ${aboutOf(p)}`, link, "", `${shared ? "Matched messages go to subscribed threads." : "Updates appear in Reports."} Exangelos ${sub.id}.`), false);
 
@@ -368,14 +375,14 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       const last = yield* step.try("final-observation", { returns: Schema.String, retry: RETRY }, finalObservation(current));
       if (last.outcome !== "done" || last.value !== "active") gap = true;
       if (last.outcome !== "done" || last.value === "missing") {
-        yield* statusNote("final-outage", noteText(missing, `Could not verify connector coverage for ${conversation} at the deadline.`), false);
+        yield* missedNote("final-outage", `Could not verify connector coverage for ${conversation} at the deadline.`);
       } else if (last.value === "backlog") {
-        yield* statusNote("final-backlog", noteText(missing, "Coverage gap on " + current +
-          ". The connector still reports a backlog. Check for messages missing from this report."), false);
-      } else if (last.value === "connector-ended" && !warned) {
-        yield* statusNote("final-outage", noteText(missing, `Coverage impaired for ${conversation} (${current}). The connector stopped before the deadline. Messages may have been missed.`), false);
-      } else if (last.value.startsWith("outage:") && last.value !== warned) {
-        yield* statusNote("final-outage", noteText(missing, `Coverage impaired for ${conversation} (${current}). Connector reads have failed since ${last.value.slice(7)}. The watch has reached its deadline.`), false);
+        yield* missedNote("final-backlog", "Coverage gap on " + current +
+          ". The connector still reports a backlog. Check for messages missing from this report.");
+      } else if (last.value === "connector-ended") {
+        yield* missedNote("final-outage", `Coverage impaired for ${conversation} (${current}). The connector stopped before the deadline. Messages may have been missed.`);
+      } else if (last.value.startsWith("outage:")) {
+        yield* missedNote("final-outage", `Coverage impaired for ${conversation} (${current}). Connector reads have failed since ${last.value.slice(7)}. The watch has reached its deadline.`);
       }
     }
     const ended = () => situation("done", gap ? "Watch ended; messages may be missing"
@@ -387,7 +394,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   const reconnectWatch = { until: p.until, onDeadline: (step: string) => Effect.gen(function* () {
     const message = "Coverage gap on " + current + " during " + step +
       ". The connection did not recover before the deadline. Messages in the connector backlog may be missing.";
-    yield* gapNote("offline-deadline", noteText(missing, message), false);
+    yield* missedNote("offline-deadline", message);
     return yield* finish("until passed");
   }) };
 
@@ -524,9 +531,11 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     // Gather wakes that arrived together into one batch.
     yield* drain(`${i}`, 20, "20 seconds");
   }
+  yield* statusNote("wake-limit", noteText(`Restart the watch of ${aboutOf(p)}: it reached its limit`, link, "",
+    `This watch ended after ${MAX_WAKES} waits. New messages are no longer seen. Start a new watch if you still need it.`), true);
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV21 = workflow(NAME, {
-  version: 21, payload: Payload, onEnd,
+export const conversationWatchV22 = workflow(NAME, {
+  version: 22, payload: Payload, onEnd,
 }, body);

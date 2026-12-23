@@ -53,7 +53,10 @@ const record = (o: Pick<NoteOwner, "step" | "thread" | "inbox">, text: string, l
 });
 
 const journal = (o: NoteOwner, text: string, level: ReportLevel) =>
-  T3.step(`note/${o.step}`, { returns: noteSchema() }, Effect.try(() => fitReport(record(o, text, level), o.runId)));
+  T3.step(`note/${o.step}`, { returns: noteSchema() }, Effect.try({
+    try: () => fitReport(record(o, text, level), o.runId),
+    catch: (e) => e as Error, // a bare Effect.try hides the reason
+  }));
 
 // Journals `note/<slug>`. Sends nothing. `o.thread`, when given, is recorded as the owner.
 export const note = (o: NoteOwner, text: string, level: ReportLevel = "info") => journal(o, text, level);

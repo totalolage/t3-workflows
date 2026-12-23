@@ -267,7 +267,7 @@ export async function apply(request, now = () => Date.now()) {
 export const subscriptionControl = workflow(
   "subscription-control",
   {
-    version: 7,
+    version: 8,
     payload: WebhookRequest,
     returns: Result,
     triggers: [T3.webhook("apply", { key: keyOf })],

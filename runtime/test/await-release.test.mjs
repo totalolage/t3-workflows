@@ -18,7 +18,7 @@ for (const owner of [undefined, "owner1"]) {
   test(`await-release records a release brief as a workflow note (owner: ${!!owner})`, async () => {
     const world = makeWorld({ threads: { owner1: [] }, subscribeOutputHasSubject: true });
     routeExec(world);
-    const result = await runWorkflow(AR, "awaitReleaseV12", {
+    const result = await runWorkflow(AR, "awaitReleaseV13", {
       ...watch, then: { ownerThread: owner, project: "/fixture", brief },
     }, { now, wakes: [{ at: now + 1, wake: tag() }] });
     assert.equal(result.error, null);
@@ -48,7 +48,7 @@ test("Jira plan verification stays deterministic when the published tag appears 
   });
   routeExec(world);
   const planned = wake(1, "field.changed", { payload: { fieldId: "fixVersions", field: "Fix Version", toString: "1.2.3" } });
-  const result = await runWorkflow(AR, "awaitReleaseV12", {
+  const result = await runWorkflow(AR, "awaitReleaseV13", {
     kind: "jira", jira: "ABC-1", repo: "o/r", intent: "Release evidence", then: { ownerThread: "owner1", brief },
   }, { now, wakes: [{ at: now + 1, wake: planned }] });
   assert.equal(result.error, null);
@@ -63,7 +63,7 @@ test("v8 leaves unverified release claims pending and records the full manual br
   routeExec(world);
   const event = wake(3, "tag.created", { payload: { name: "v1.2.3" } });
   const followUp = "\\n🚀\n".repeat(900);
-  const result = await runWorkflow(AR, "awaitReleaseV12", {
+  const result = await runWorkflow(AR, "awaitReleaseV13", {
     ...watch, then: { ownerThread: "owner1", brief: followUp },
   }, { now, wakes: [
     { at: now + 1, wake: { ...tag(), source: undefined } },
@@ -92,7 +92,7 @@ const go = async (payload, { wakes = [], ...options } = {}) => {
   if (options.ownerWake) world.ownerWake = options.ownerWake;
   if (options.setup) options.setup(world);
   routeExec(world);
-  const r = await runWorkflow(AR, "awaitReleaseV12", { intent: "Know when the fix ships", then: THEN, ...payload },
+  const r = await runWorkflow(AR, "awaitReleaseV13", { intent: "Know when the fix ships", then: THEN, ...payload },
     { now, wakes: wakes.map(([ms, w]) => ({ at: now + ms, wake: w })) });
   assert.equal(r.error, null);
   for (const n of notesOf(r)) {
@@ -234,10 +234,26 @@ test("fixVersions that could not be read at the start are read again every hour"
   assert.equal(empty.notes.filter(n => n.slug.startsWith("limits-")).length, 1);
   assert.match(empty.wakes[0].text, /has no fixVersions/);
   const never = await go({ ...PLAN, until: until(5) }, unreadUntil(99, ["SDK 1.2.3"]));
-  assert.match(never.wakes[0].text, /could not be checked/);
+  assert.match(never.wakes[0].text, /The versions planned in Jira could not be read\./);
   // An event during the gap still counts.
   const named = wake(1, "field.changed", { payload: { fieldId: "fixVersions", fromString: null, toString: "SDK 1.2.3" } });
   assert.equal((await go({ ...PLAN, until: until(5) }, { ...unreadUntil(99, []), wakes: [[H / 2, named]] })).r.result.version, "v1.2.3");
+});
+
+test("a replacement whose planned versions could not be read says so when the watch ends", async () => {
+  const setup = w => { const exec = w.exec; w.exec = (cmd, args) => {
+    if (cmd !== "exangelos") return exec(cmd, args);
+    if (args[0] === "show" && args[1] !== "sub_1") throw Error("no baseline");
+    const out = exec(cmd, args);
+    if (w.subs[0] && w.subs.length === 1 && Date.now() > now) w.subs[0].state = { _tag: "Ended", reason: { _tag: "Connector", reason: "Request timed out" } };
+    return args[0] === "show" ? JSON.stringify({ ...JSON.parse(out), changes: [{ kind: "create" }] }) : out;
+  }; };
+  const x = await go({ ...PLAN, until: until(5) }, { gh: published, fixVersions: [], setup });
+  assert.equal(x.world.subs.length, 2);
+  assert.equal(x.r.log.find(l => l.name === "start-plan")?.failed, undefined, "the first read worked");
+  assert.equal(x.wakes.length, 1);
+  assert.match(x.wakes[0].text, /The versions planned in Jira could not be read\./);
+  assert.doesNotMatch(x.wakes[0].text, /already released before the watch started|has no fixVersions/);
 });
 
 test("a pinned version that is already out completes at once; a glob says that existing matches were not counted", async () => {

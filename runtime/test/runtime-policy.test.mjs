@@ -45,8 +45,8 @@ test("only the two reviewed gates can wake an owner, for the workflows that need
   const gate = "conversation-watch-support/delivery.ts";
   assert.deepEqual(consumers(/orchestration\.dispatchCommand|type:\s*"message\.dispatch"/), [sender]);
   const ownerWake = "lib/owner-wake-v1.ts";
-  const wakers = ["await-release-v2.ts", "deliver-ticket.ts", "jira-dependency.ts", "ticket-verify.ts"]
-    .filter(file => existsSync(join(cwd, file))); // the last three belong to the private overlay
+  const wakers = ["await-release-v2.ts", "deliver-ticket.ts", "jira-dependency.ts", "ticket-verify.ts", "validate-at-sha.ts"]
+    .filter(file => existsSync(join(cwd, file))); // three belong to the private overlay
   assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*owner-wake-v1\.ts["']/), wakers);

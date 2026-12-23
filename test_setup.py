@@ -223,6 +223,18 @@ class Install(unittest.TestCase):
             self.assertFalse(self.live.exists())
             self.assertFalse((self.package / "child").exists())
 
+    def leave_test_output(self):
+        """What test.sh leaves at the package root, links included."""
+        for name in pkg.TEST_OUTPUT:
+            (self.package / name).mkdir()
+        (self.package / "node_modules/turbo").symlink_to(self.temp)
+
+    def test_test_output_is_refused_inside_the_library(self):
+        (self.runtime / "node_modules").mkdir()
+        (self.runtime / "node_modules/extra.ts").write_text("")
+        with self.assertRaisesRegex(ValueError, "Library"):
+            pkg.select(self.package)
+
     def test_standalone_overlay_requires_its_own_exact_root_commit(self):
         git(self.package, "init")
         sha = commit(self.package)
@@ -238,6 +250,8 @@ class Install(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "full Git commit"):
             pkg.select(self.package, overlay)
         save(overlay / "overlay.json", {**metadata, "standalone": sha})
+        self.assertEqual(pkg.select(self.package, overlay)[0], files)
+        self.leave_test_output()
         self.assertEqual(pkg.select(self.package, overlay)[0], files)
         (self.package / "unexpected.txt").write_text("unreviewed")
         with self.assertRaisesRegex(ValueError, "Pinned package"):
@@ -259,6 +273,7 @@ class Install(unittest.TestCase):
         commit(self.dot)
         files = pkg.source_files(self.runtime) | pkg.source_files(extra)
         save(overlay / "overlay.json", {"format":1,"assembled":pkg.manifest(files),"dotfiles":sha})
+        self.leave_test_output()
         self.assertEqual(pkg.select(self.package, overlay)[0], files)
         generated = extra / "audit/runtime.json"
         generated.unlink()
