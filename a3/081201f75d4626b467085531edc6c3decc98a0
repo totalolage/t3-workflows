@@ -1,0 +1,55 @@
+README.md
+  s_e8bd72e10265e8::t_81ff35e6e09758 174
+runtime/audit/WORKFLOWS.md
+  s_e8bd72e10265e8::t_111b5b2813499c 3-8
+runtime/audit/runtime.json
+  s_e8bd72e10265e8::t_3f2cee9b59d8d2 2,7-8,12,20,44-45,52
+runtime/await-release-v2.ts
+  s_e8bd72e10265e8::t_a2318d948c7216 449
+runtime/conversation-watch-v2.ts
+  s_e8bd72e10265e8::t_1639d954bc74cb 97,520-521
+runtime/dotfiles-repair.ts
+  s_e8bd72e10265e8::t_f0f4d7664c1f67 14
+runtime/lib/drone1.ts
+  s_e8bd72e10265e8::t_682d2e16292cab 3-6,12-14,16,18,22
+runtime/lib/model-budget-v1.ts
+  s_e8bd72e10265e8::t_0366f5217ecc98 252-253,285,310,342-347
+runtime/operation-watch.ts
+  s_e8bd72e10265e8::t_468f6aacefb035 22,65
+runtime/subscription-control.ts
+  s_e8bd72e10265e8::t_744bd61cde4c18 270
+runtime/test/await-release.test.mjs
+  s_e8bd72e10265e8::t_e07d9067f63964 21,48,63
+runtime/test/dotfiles-repair.test.mjs
+  s_e8bd72e10265e8::t_7b4071309f5b5e 24-25
+runtime/test/flows.test.mjs
+  s_e8bd72e10265e8::t_e6327f72e83958 86,88,97,109,124,137,147,157,176,185,201,215,226,237,246,262,277,287,293,314,325,336,354,366,376,392,399,408,422,431,438,446,449,461,487,494,502,513,527,533,539,549,555,560,568,580,599,612,624,637,645,658,666,673,687,695,720,738,746,768,781,786,797,811,821,833,856,933,969,993,996,1121,1156,1168,1208,1239,1252,1260,1267,1292,1302,1330,1372,1380,1400,1413,1429,1452,1487,1511,1537,1558,1574,1584,1615,1637,1647,1668,1694,1717-1722,1742,1775,1805,1854,1868,1879,1891,1902,1919,1929-1930,1961-1964,1994
+runtime/test/model-budget.test.mjs
+  s_e8bd72e10265e8::t_37e78e39d5d9ad 4,162,169,632-678
+runtime/test/pending-batch.test.mjs
+  s_e8bd72e10265e8::t_867e56d997d115 31,67
+runtime/test/support/mock.mjs
+  s_e8bd72e10265e8::t_df35485af42bcd 149
+runtime/test/validate-at-sha.test.mjs
+  s_e8bd72e10265e8::t_b1a51c40e22eb8 87
+runtime/validate-at-sha.ts
+  s_e8bd72e10265e8::t_0e4c223d574aa4 68,328,444
+sources.json
+  s_e8bd72e10265e8::t_ed93089c511da8 2,5-6,11-12,16,24,48-49,57,62-63,65,70,81,85,88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a3081201f75d4626b467085531edc6c3decc98a0",
+  "prompts": {},
+  "sessions": {
+    "s_e8bd72e10265e8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a2bd-82fa-7983-984b-50610382c9b5",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
