@@ -1,0 +1,87 @@
+README.md
+  s_f59f61cfeb0a7f::t_0792a45af783b3 52,170-172,180,189-190
+online.py
+  s_f59f61cfeb0a7f::t_f5006a71df7aa4 77-80,83-89,104,106-113
+runtime/audit/WORKFLOWS.md
+  s_f59f61cfeb0a7f::t_577046b2549655 3-8
+runtime/audit/runtime.json
+  s_f59f61cfeb0a7f::t_3f116e044d3211 2,4,7-8,20,25,31,36,42,46-47,54
+runtime/await-release-v2.ts
+  s_f59f61cfeb0a7f::t_f71fdf4fd3ed76 1-2,7,19-28,40-41,45,49,58,71,111-156,161,184-198,202-203,216-217,221,231-235,245,248-292,324-325,335,358-359,362-364,368,388-389,395-396,403,406-421,434,455-456,459-463,479,504,520,523,525-526,535,546,548-549,554-560,567,581
+runtime/conversation-watch-support/delivery.ts
+  s_f59f61cfeb0a7f::t_5397ed52e8e39d 18-34,40-41,54
+runtime/conversation-watch-v2.ts
+  s_f59f61cfeb0a7f::t_afdf8440d773f3 33,97,123,128-129,159,177-180,184,188,190,192,194,212,248,265-268,292,306-308,310-313,335,346-347,371,373-374,376,378,390,396,428,430,441,448,473-475,477-478,493,499,504,510,530-531
+runtime/dotfiles-repair.ts
+  s_f59f61cfeb0a7f::t_b664d36043242d 14
+runtime/lib/model-budget-v1.ts
+  s_f59f61cfeb0a7f::t_3772e6ce219b81 242-246,254,264,268,272-273,284,286,294-306,308-317,323-324,327-331,334-335,337-374,376,385-390,400,403,414,421-440,443-444
+runtime/lib/owner-wake-v1.ts
+  s_f59f61cfeb0a7f::t_55cbff7ec8f4ca 1-53
+runtime/lib/report1.ts
+  s_f59f61cfeb0a7f::t_a3570e9506ccd9 15-16,28,33-39,41-43,50,63,65
+runtime/lib/v2g-release.ts
+  s_f59f61cfeb0a7f::t_5228ba3e52a859 61-63
+runtime/lib/work-alone.ts
+  s_f59f61cfeb0a7f::t_fdaed9040fc3ef 1-5
+runtime/operation-watch.ts
+  s_f59f61cfeb0a7f::t_f07f75bef7d7b2 22,65
+runtime/subscription-control.ts
+  s_f59f61cfeb0a7f::t_8278f559e1c1b3 270
+runtime/test/admission-retry.test.mjs
+  s_f59f61cfeb0a7f::t_7d376bc2eef20d 1-366
+runtime/test/admission.test.mjs
+  s_f59f61cfeb0a7f::t_e1b73cbf2f16bb 1,12,44-45,53-59,74,99,130-131,182-183,190-196,198,275-279,281-287,289,293-307
+runtime/test/await-release.test.mjs
+  s_f59f61cfeb0a7f::t_29bbf59632e5c2 21,30-32,51,66,83-289
+runtime/test/dotfiles-repair.test.mjs
+  s_f59f61cfeb0a7f::t_f447a831dbd1d1 24-25
+runtime/test/flows.test.mjs
+  s_f59f61cfeb0a7f::t_c774ebf0fd0d34 86,88,97,109,124,137,147,157,176,185,201,215,220,227,238,247,263,278,288,294,315,326,337,352,355,367,377,393,400,409,421-422,424,429,433,436,440,448,451,463,489,496,504,515,529,535,541,551,557,562,570,582,601,614,626,639,641,647,660,668,675,689,697,722,740,748,770,783,788,799,813,823,835,858,893-895,937,973,997,1000,1080,1125,1160,1212,1224,1243,1256,1271,1296,1306,1334,1376,1384,1404,1417,1433,1456,1491,1515,1541,1562,1578,1588,1619,1641,1651,1667,1673,1699,1722-1727,1738,1740-1742,1749,1782,1812,1861,1875,1886,1898,1909,1926,1936-1937,1968-1971,2001
+runtime/test/model-budget.test.mjs
+  s_f59f61cfeb0a7f::t_b9dde3a245cf82 142,167,175,177,186-189,263,276,651,679
+runtime/test/owner-queue.test.mjs
+  s_f59f61cfeb0a7f::t_3805a068c7822c 11,13,337-419
+runtime/test/pending-batch.test.mjs
+  s_f59f61cfeb0a7f::t_5c1df9777ae93d 31,39-40,68
+runtime/test/reconnect.test.mjs
+  s_f59f61cfeb0a7f::t_8967be8597e726 39-40,46,50,99
+runtime/test/release.test.ts
+  s_f59f61cfeb0a7f::t_d55988d490088c 3,90-94
+runtime/test/report1.test.mjs
+  s_f59f61cfeb0a7f::t_844dd6ecbf34be 24,26,43,51,60,87,119-164
+runtime/test/runtime-policy.test.mjs
+  s_f59f61cfeb0a7f::t_06b3bc901db9dc 6,41,47-52,54
+runtime/test/support/mock.mjs
+  s_f59f61cfeb0a7f::t_58a8c956412c2e 6,41-45,83-87,93-96,242-244,299,334
+runtime/test/support/notes.mjs
+  s_f59f61cfeb0a7f::t_085a674b781d13 1-178
+runtime/test/support/status.mjs
+  s_f59f61cfeb0a7f::t_7e33007b184c97 2,5
+runtime/test/support/worker.mjs
+  s_f59f61cfeb0a7f::t_d85c594c00c2aa 8,54-56
+runtime/test/validate-at-sha.test.mjs
+  s_f59f61cfeb0a7f::t_82ee933ee948e7 155-156,162-167
+runtime/validate-at-sha.ts
+  s_f59f61cfeb0a7f::t_bedb2f8bc211b3 10,23,72,84,330,473-485
+sources.json
+  s_f59f61cfeb0a7f::t_ebee903f230ca3 2,5-6,8,11-12,24,29,35,40,46,50-51,58-60,65-66,68,71,73,76-78,81,84-85,87-89,92
+test_online.py
+  s_f59f61cfeb0a7f::t_c03c1342ebb400 12-13,385-391,636-674
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e282b018ced54f87ff28eff7f9b06883f1c7a3fd",
+  "prompts": {},
+  "sessions": {
+    "s_f59f61cfeb0a7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f51fb7c7-047c-4a64-8848-e34639fffc23",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
