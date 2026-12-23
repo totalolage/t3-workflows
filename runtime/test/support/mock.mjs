@@ -301,6 +301,7 @@ export function routeExec(world) {
     }
     if (cmd === "/usr/bin/sqlite3" && world.calls && args.at(-1)?.startsWith("SELECT 1 FROM workflow_runs")) return queueMicrotask(() => cb(null, "1", ""));
     world.onExec?.(cmd, args, _opts);
+    world.env = _opts?.env ?? {};
     let out;
     try {
       out = world.exec(cmd.split("/").pop(), args);

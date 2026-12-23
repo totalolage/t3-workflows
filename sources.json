@@ -81,7 +81,7 @@
   "test/runtime-policy.test.mjs": "f0580452b0deab13c13cd7d00e56f2f68533d842ee27db09cd0eb3bfa6076a1a",
   "test/status-utilities.test.mjs": "f8364cc77a7ad57132110f4665d683b03a9688a8c51d7411e07f9d311530d0eb",
   "test/status1.test.mjs": "e05e60ea12892384f31317bec6b2d9e4e0bce2ed621a6fb50ec24dcc9a7df352",
-  "test/support/mock.mjs": "3e03e9dd0bed78a6881b6ce733f4d5404f72f8380baacdf11038f3d9942f3231",
+  "test/support/mock.mjs": "7b5c874ae905f64ab54348c045287c73c44fffd1dbe154108615671d95a79b29",
   "test/support/notes.mjs": "418339f19c740ed62804f5455df0d30b6fc8cbe663f48c389cd4be5f7d88f3d1",
   "test/support/registry.mjs": "46a6a735bff9a671cac9d35acec809b24c6a9fb80fb353ca015163299ea6084c",
   "test/support/status.mjs": "fc59359eb4295ab835d72869257e64a27d75873a985f16e5c3eb054ffbae4c53",
