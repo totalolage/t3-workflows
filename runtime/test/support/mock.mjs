@@ -146,7 +146,7 @@ export function install({ liveRegistry = false } = {}) {
     agentN++;
     const m = o.brief.match(/```json\n([\s\S]*?)\n```/);
     const evNums = m ? JSON.parse(m[1]).map((e) => e.number) : null;
-    ev("agent", name, { ...(o.notAfter != null ? {notAfter:o.notAfter} : {}), model: o.model, timeout: o.timeout, reuseThread: o.thread ?? null, project: o.project ?? null, workspace: o.workspace ?? null, title: o.title ?? null, eventNumbersInBrief: evNums, brief: o.brief });
+    ev("agent", name, { ...(o.notAfter != null ? {notAfter:o.notAfter} : {}), model: o.model, fallback: o.fallback ?? null, timeout: o.timeout, reuseThread: o.thread ?? null, project: o.project ?? null, workspace: o.workspace ?? null, title: o.title ?? null, eventNumbersInBrief: evNums, brief: o.brief });
     const value = name.startsWith("route-events-") && activeWorld?.classify
       ? activeWorld.classify(o.brief, o) : sc().agentValue?.(name, o, agentN) ?? { report: true, summary: `summary#${agentN}`, questions: [], verified: true, detail: "" };
     return { thread: o.thread ?? { threadId: "thr-" + agentN }, value };

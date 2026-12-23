@@ -84,6 +84,7 @@ test("fail: a pipe to tee cannot hide the exit code; triage agent gets the log a
   const a = r.log.find((l) => l.kind === "agent" && l.name === "triage");
   assert.match(a.brief, /Do NOT rerun/);
   assert.deepEqual(a.model, { instanceId: "claudeAgent", model: "claude-haiku-5-5", options: [{ id: "effort", value: "xhigh" }] });
+  assert.deepEqual(a.fallback, { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "max" }] });
   assert.match(a.brief, /FAIL src\/x.test.ts > adds/);
   assert.deepEqual(r.result.triage.failingTests, ["src/x.test.ts > adds"]);
 });

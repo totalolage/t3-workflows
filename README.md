@@ -171,7 +171,7 @@ Keep durable evidence in notes, such as a release link, coverage gap or handoff.
 
 ### Decisions and evidence
 
-Use [`safeRuntime(T3)`](runtime/lib/runtime-v1.ts) for every registration and agent call. Give one action a stable cause and step name. Use [`note`](runtime/lib/report1.ts) for evidence the reader will need later and `ask` for a decision. A long note stores the complete text in a private file under `workflow-reports` and journals a short reference. Use [`droneAgent`](runtime/lib/drone1.ts) for one mechanical operation with explicit inputs. The helper has no fallback. For example, inside a workflow body with a concrete failed check and a registered project, use
+Use [`safeRuntime(T3)`](runtime/lib/runtime-v1.ts) for every registration and agent call. Give one action a stable cause and step name. Use [`note`](runtime/lib/report1.ts) for evidence the reader will need later and `ask` for a decision. A long note stores the complete text in a private file under `workflow-reports` and journals a short reference. Use [`droneAgent`](runtime/lib/drone1.ts) for one mechanical operation with explicit inputs. It runs on Claude Haiku. If Claude quota refuses the start, or the turn is confirmed to have hit a usage limit, the same brief runs once on Codex Luna as `<step>/fallback`. Any other failure ends the attempt. Write briefs that are safe to repeat and read existing state before a write. For example, inside a workflow body with a concrete failed check and a registered project, use
 
 ```ts
 import { droneAgent } from "./lib/drone1.ts";

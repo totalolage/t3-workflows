@@ -65,7 +65,7 @@ import { closeSync, createReadStream, existsSync, fstatSync, mkdirSync, openSync
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { t3home } from "./lib/worker-v1.ts";
-import { DRONE } from "./lib/drone1.ts";
+import { DRONE_RUN } from "./lib/drone1.ts";
 import { join } from "node:path";
 import { createParser, logTail, masksExit, slug, verdictOf } from "./lib/vas4-pure.ts";
 import { note } from "./lib/report1.ts";
@@ -325,7 +325,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 19,
+    version: 20,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.
@@ -441,7 +441,7 @@ export const validateAtSha = workflow(
         project: p.project ?? join(t3home(), "scratch"),
         title: `Triage: ${label} @ ${p.sha.slice(0, 10)}`,
         // Reading a log tail and listing what failed is mechanical: a small model, never the project default.
-        model: DRONE,
+        ...DRONE_RUN,
         returns: Triage,
         brief: [
           `A validation failed. Read its log and report exactly which tests failed and which errors caused it.`,

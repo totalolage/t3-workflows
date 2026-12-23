@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { budget, initialLedger, guardedAgent, beforeThreadCommand } from "../lib/model-budget-v1.ts";
+import { DRONE_RUN } from "../lib/drone1.ts";
 import { authorize } from "../support/worker/relay.mjs";
 import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -158,13 +159,14 @@ function harness(f, opts={}) {
     agent:{try:(name,options)=>Effect.sync(()=>{
       const a=JSON.parse(journal.get("budget/admit/"+name));
       assert.equal(options.runtimeMode,"auto");
+      assert.ok(!("fallback" in options),"T3 never sees the fallback choice");
       assert.equal(options.environment,f.peer);
       const args=f.admit(a);
       assert.equal(options.brief,args.message);
       f.gate.consume(launch,args);
       turns.push(name);
       if (opts.failFirst && turns.length===1) {
-        f.failTurn(a,args);
+        f.failTurn(a,args,opts.failure);
         return {outcome:"failed",reason:"lost"};
       }
       return {outcome:"done",value:"answer",thread:{threadId:"worker-a",environment:f.peer}};
@@ -626,4 +628,51 @@ test("readiness waits keep the task and restore it before admission without an e
     assert.ok(keys.indexOf("status/3")<keys.indexOf("budget/admit/build"));
     assert.deepEqual(h.turns,["build"]);
   } finally {globalThis.T3=previous;}
+});
+const claudeDrone = f => ({...f.task, ...DRONE_RUN});
+for (const quotaRecovery of [undefined,false]) test("a drone refused by Claude quota runs once on Luna without a question, quotaRecovery "+quotaRecovery, async t => {
+  const f=fixture(t); f.arm();
+  f.write(f.quota,{data:{Claude:{...f.windows,"5h":[3,100300,100000]},Codex:{weekly:f.windows.weekly}}});
+  const h=harness(f);
+  const run=()=>h.agent.try("sort",{...claudeDrone(f),quotaRecovery}).run();
+  assert.equal((await run()).outcome,"done");
+  assert.deepEqual(h.turns,["sort/fallback"]);
+  assert.equal(JSON.parse(h.journal.get("budget/admit/sort/fallback")).model.model,"gpt-6-luna");
+  assert.deepEqual(h.decisions,[]);
+  assert.deepEqual([f.read().blocked,f.read().active],[[],[]]);
+});
+test("a confirmed usage limit during a drone turn moves to Luna once", async t => {
+  const f=fixture(t); f.arm();
+  const h=harness(f,{failFirst:true});
+  assert.equal((await h.agent.try("sort",{...claudeDrone(f),quotaRecovery:false}).run()).outcome,"done");
+  assert.deepEqual(h.turns,["sort","sort/fallback"]);
+  assert.deepEqual(h.decisions,[]);
+  assert.deepEqual(f.read().blocked.map(b=>[b.step,b.provider]),[["sort","claudeAgent"]]);
+  assert.deepEqual(f.read().active,[]);
+  assert.equal(f.read().failedAt.claudeAgent,100000);
+});
+test("an ordinary drone failure never starts a second model", async t => {
+  const f=fixture(t); f.arm();
+  const h=harness(f,{failFirst:true,failure:"provider_error"});
+  assert.equal((await h.agent.try("sort",claudeDrone(f)).run()).outcome,"failed");
+  assert.deepEqual(h.turns,["sort"]);
+});
+test("a limit on both providers asks once about Luna", async t => {
+  const f=fixture(t); f.arm();
+  f.write(f.quota,{data:{Claude:{...f.windows,"5h":[3,100300,100000]},Codex:{weekly:[2,160000,100000]}}});
+  const h=harness(f);
+  await assert.rejects(h.agent.try("sort",claudeDrone(f)).run(),/Stopped at the quota decision/);
+  assert.deepEqual(h.turns,[]);
+  assert.deepEqual(h.decisions,["budget/recovery/sort/fallback"]);
+});
+test("a relay refusal with an unspent permit does not move a drone to Luna", async t => {
+  const f=fixture(t); f.arm();
+  const h=harness(f);
+  const sent=[];
+  h.host.agent.try=name=>Effect.sync(()=>{sent.push(name);return {outcome:"failed",reason:"refused"};});
+  h.host.stop=reason=>Effect.sync(()=>{throw new Stop("stop",reason);});
+  const agent=guardedAgent(h.host,f.gate);
+  assert.equal((await agent.try("sort",claudeDrone(f)).run()).outcome,"failed");
+  assert.deepEqual(sent,["sort"]);
+  assert.deepEqual(h.decisions,[]);
 });

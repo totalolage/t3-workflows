@@ -249,6 +249,8 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       const saved = yield* host.step("budget/readiness/" + i + "/" + name, { returns: Schema.String }, Effect.promise(async () => {
         const check = await gate.startupDelay(options, retryDelay(i), recovery);
         if (check.kind !== "ready" && check.kind !== "quota") return JSON.stringify(check);
+        // Another provider takes over an unsent start, so there is no quota stop to record.
+        if (check.kind === "quota" && options.fallback) return JSON.stringify({kind:"blocked", blocked:"unsent"});
         try {
           const permit = gate.reserve(name, options, recovery, check.kind === "ready");
           if ("blocked" in permit) return JSON.stringify({kind:"blocked", blocked:permit.blocked, problem:quotaDetail(permit.problem)});
@@ -280,7 +282,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       if (record.token !== decision.token || record.step !== name)
         return yield* halt(name,"Model receipt did not match its reservation.");
       const canDispatch = acquired?.token === record.token || (yield* Effect.sync(() => gate.mayRejoin(record)));
-      const { runtimeMode, interactionMode, workspace, notAfter, quotaRecovery, ...task } = options;
+      const { runtimeMode, interactionMode, workspace, notAfter, quotaRecovery, fallback, ...task } = options;
       const opts = record.thread
         ? { ...task, brief: options.brief + marker(record.nonce), thread: { threadId: record.thread, environment: record.peer } }
         : { ...task, brief: options.brief + marker(record.nonce), model: record.model, project: record.project,
@@ -305,7 +307,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       if (result.token !== record.token) return yield* halt(name,"Model receipt did not match its lease.");
       return result.failure ? { blocked: record.token, failure: result.failure } : result;
     });
-  const dispatch = (optional: boolean) => (name: string, options: any) => Effect.gen(function* () {
+  const dispatch = (optional: boolean) => (name: string, options: any): any => Effect.gen(function* () {
     let retry: string | undefined;
     for (let n = 0; ; n++) {
       const step = n ? name + "/quota-resume-" + n : name;
@@ -336,6 +338,12 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
         if (optional) return result.turn;
         if (result.turn.outcome !== "done") return yield* host.stop("Agent failed. Inspect this step and its receipt.");
         return { value: result.turn.value, thread: result.turn.thread };
+      }
+      // Only an unsent start or a confirmed usage limit gets here, never a relay
+      // refusal. The limited thread cannot resume by itself on the worker. Its
+      // quota stop stays in the ledger as evidence until the next disarm.
+      if (options.fallback) {
+        return yield* dispatch(optional)(name + "/fallback", { ...options, model: options.fallback, fallback: undefined });
       }
       if (result.failure && options.quotaRecovery === false)
         return yield* halt(step,"Usage limit during a non-repeatable step. Check its journal and partial work before starting again.");
