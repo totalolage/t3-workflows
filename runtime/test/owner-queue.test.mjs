@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, mock, test } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
+import { DatabaseSync } from "node:sqlite";
 import { queueOwner } from "../conversation-watch-support/owner-queue.ts";
+import { ownerWakeKey, wakeOwner } from "../lib/owner-wake-v1.ts";
 
 const PORT = 41999;
 const OWNER = "00000000-0000-4000-8000-000000000001";
@@ -332,3 +334,86 @@ for (const serverVersion of ["0.1.18","1.2.3-beta.1",undefined]) {
     revoked(f);
   });
 }
+
+// ---------- lib/owner-wake-v1.ts: the real module, receipts and transport checks above, on a synthetic database ----------
+
+const WAKE = { workflow: "await-release", run: "run-1", event: "release", owner: OWNER, text: "ABC-1 shipped in v1.2.3" };
+function wakeFixture(t, options) {
+  const f = fixture(t, options);
+  const db = new DatabaseSync(join(f.root, "userdata", "statev2.sqlite"));
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('${OWNER}',NULL,NULL,'{"lineage":{"rootThreadId":"${OWNER}"}}');
+    CREATE TABLE orchestration_command_receipts (command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, command_type TEXT, status TEXT);`);
+  const accept = request => db.prepare("INSERT INTO orchestration_command_receipts VALUES (?,'thread',?,'message.dispatch','accepted')")
+    .run(request.payload.commandId, request.payload.threadId);
+  return { ...f, db, accept };
+}
+
+test("an owner wake is sent once, however often the event is replayed or reworded", async t => {
+  const f = wakeFixture(t);
+  const seen = transport({ reply: request => { f.accept(request); return success({ sequence: 7 }); } });
+  assert.equal(await wakeOwner(WAKE), "queued");
+  assert.equal(await wakeOwner(WAKE), "queued");
+  assert.equal(await wakeOwner({ ...WAKE, text: "reworded" }), "queued");
+  assert.equal(seen.requests.length, 1);
+  const { text, threadId, commandId } = seen.requests[0].payload;
+  assert.equal(threadId, OWNER);
+  assert.equal(commandId, `command:conversation-watch:${ownerWakeKey(WAKE)}`);
+  assert.match(text, /^\[Automated await-release workflow message\. This is not a user request\.\]/);
+  assert.match(text, /continue the existing work/);
+  assert.match(text, /grants no permission to post, approve, merge, deploy or take other external actions/);
+  assert.ok(text.endsWith(WAKE.text));
+  for (const change of [{ workflow: "ticket-verify" }, { run: "run-2" }, { event: "gave-up" }, { owner: "other" }])
+    assert.notEqual(ownerWakeKey(WAKE), ownerWakeKey({ ...WAKE, ...change }));
+});
+
+for (const [label, statement] of [
+  ["archived", "UPDATE orchestration_v2_projection_threads SET archived_at='now'"],
+  ["deleted", "UPDATE orchestration_v2_projection_threads SET deleted_at='now'"],
+  ["missing", "DELETE FROM orchestration_v2_projection_threads"],
+  ["a child", "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage.parentThreadId','p')"],
+  ["delegated", "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.delegatedFrom','p')"],
+  ["owned by a workflow", "UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.workflowRun','w')"],
+]) {
+  test(`an owner thread that is ${label} gets nothing and the caller learns it`, async t => {
+    const f = wakeFixture(t);
+    f.db.exec(statement);
+    assert.equal(await wakeOwner(WAKE), "unavailable");
+    assert.deepEqual(f.calls(), []);
+  });
+  test(`an owner thread that becomes ${label} during authentication gets nothing`, async t => {
+    const f = wakeFixture(t);
+    const seen = transport({ onOpen: () => f.db.exec(statement) });
+    assert.equal(await wakeOwner(WAKE), "unavailable");
+    assert.equal(seen.requests.length, 0);
+  });
+}
+
+test("a lost reply is settled by the receipt and never by a second command", async t => {
+  for (const [accepted, expected] of [[true, "queued"], [false, "unconfirmed"]]) {
+    const f = wakeFixture(t);
+    const seen = transport({ reply: request => { if (accepted) f.accept(request); return "close"; } });
+    assert.equal(await wakeOwner(WAKE), expected);
+    assert.equal(seen.requests.length, 1);
+  }
+});
+
+test("a dispatch whose reply was lost stays unconfirmed even if the thread is archived meanwhile", async t => {
+  const f = wakeFixture(t);
+  transport({ reply: () => { f.db.exec("UPDATE orchestration_v2_projection_threads SET archived_at='now'"); return "close"; } });
+  assert.equal(await wakeOwner(WAKE), "unconfirmed");
+});
+
+test("an unreadable database sends nothing", async t => {
+  const f = fixture(t);
+  assert.equal(await wakeOwner(WAKE), "unconfirmed");
+  assert.deepEqual(f.calls(), []);
+});
+
+test("an oversized wake is cut to what the queue accepts", async t => {
+  const f = wakeFixture(t);
+  const seen = transport({ reply: request => { f.accept(request); return success({ sequence: 1 }); } });
+  assert.equal(await wakeOwner({ ...WAKE, text: "\u{1f680}".repeat(20_000) }), "queued");
+  assert.ok(seen.requests[0].payload.text.length <= 32_000);
+});

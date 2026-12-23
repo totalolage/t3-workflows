@@ -58,6 +58,9 @@ const pl = (e: WakeEventLike) => (e.payload && typeof e.payload === "object" ? (
 export const versionToken = (name: string) => name.match(/\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?/)?.[0] ?? name.trim();
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// The connector's tag globs: "*" is any run of characters, "/" included, and "?" is one character.
+export const globMatches = (glob: string, name: string) =>
+  new RegExp(`^${escapeRe(glob).replaceAll("\\*", ".*").replaceAll("\\?", ".")}$`).test(name);
 // Does a tag or release name stand for this version? "v1.2.3", "1.2.3", "pkg@1.2.3", "release/1.2.3"; never "1.2.3-rc.1".
 export const tagMatchesVersion = (tag: string, version: string) => {
   const v = version.trim().replace(/^[vV]/, "");

@@ -28,7 +28,7 @@ test("closed admission after delivery retains the complete reply before ack and 
     if(args[0]==="ack") atAck.push(__LOG.filter(l=>l.name.startsWith("pending/")).at(-1)?.value);
   };
   routeExec(world);
-  const result=await runWorkflow(CW,"conversationWatchV20",{
+  const result=await runWorkflow(CW,"conversationWatchV21",{
     connector:"slack",selection:"https://example.slack.com/archives/D1/p1",
     intent:"Report the selected conversation",ownerThread:"owner",until:new Date(now+1800000).toISOString(),
     hours:{days:[1,2,3,4,5],start:"10:05",end:"18:00",timeZone:"UTC"},
@@ -36,7 +36,8 @@ test("closed admission after delivery retains the complete reply before ack and 
   assert.equal(result.error,null,String(result.error));
   assert.match(result.stopped?.reason??"",/Missing local file during the workflow ledger/);
   const note=result.log.find(l=>l.name.startsWith("note/admission-stop/"))?.value;
-  assert.equal(note?.text,result.stopped.reason);
+  assert.ok(note?.text.includes(result.stopped.reason));
+  assert.equal(note.inbox,true);
   assert.equal(note.wake,false);
   assert.deepEqual(atAck,[reply,another].map(w=>({subscription:"sub_1",through:w.through,events:w.events})));
   for(const segment of atAck) assert.ok(result.log.some(l=>l.name.startsWith("pending/") && l.value===segment));
@@ -64,7 +65,7 @@ test("an oversized batch is recoverable in full before advancing a connector cur
     restored = JSON.parse(data);
   };
   routeExec(world);
-  const result=await runWorkflow(CW,"conversationWatchV20",{
+  const result=await runWorkflow(CW,"conversationWatchV21",{
     connector:"slack",selection:"https://example.slack.com/archives/D1/p1",
     intent:"Report the selected conversation",ownerThread:"owner",until:new Date(now+1800000).toISOString(),
   },{now,wakes:[{at:now+60000,wake:reply}]});

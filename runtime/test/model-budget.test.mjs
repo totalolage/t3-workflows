@@ -139,7 +139,7 @@ test("continuations target only the matching run's latest idle worker transcript
 });
 
 function harness(f, opts={}) {
-  const journal=new Map(), turns=[], decisions=[];
+  const journal=new Map(), turns=[],briefs=[], decisions=[];
   const host={
     step:(name,_,action)=>Effect.promise(async()=>{
       if (name.startsWith("budget/readiness/")) opts.enter?.();
@@ -164,7 +164,7 @@ function harness(f, opts={}) {
       const args=f.admit(a);
       assert.equal(options.brief,args.message);
       f.gate.consume(launch,args);
-      turns.push(name);
+      turns.push(name); briefs.push(options.brief);
       if (opts.failFirst && turns.length===1) {
         f.failTurn(a,args,opts.failure);
         return {outcome:"failed",reason:"lost"};
@@ -172,9 +172,9 @@ function harness(f, opts={}) {
       return {outcome:"done",value:"answer",thread:{threadId:"worker-a",environment:f.peer}};
     })},
   };
-  return {host,agent:guardedAgent(host,f.gate,opts.status),journal,turns,decisions};
+  return {host,agent:guardedAgent(host,f.gate,opts.status),journal,turns,briefs,decisions};
 }
-test("a completed receipt can replay, but an interrupted reservation alone can never send",async t=>{
+test("a completed receipt can replay, and an interrupted unspent reservation can never be sent itself",async t=>{
   const f=fixture(t);f.arm();
   const h=harness(f);
   const result=await h.agent("first",f.task).run();
@@ -183,9 +183,10 @@ test("a completed receipt can replay, but an interrupted reservation alone can n
   const a=f.gate.reserve("saved",f.task);
   h.journal.set("budget/readiness/1/saved",JSON.stringify({kind:"reserved",token:a.token}));
   h.journal.set("budget/admit/saved",JSON.stringify(a));
-  await assert.rejects(h.agent.try("saved",f.task).run(),/Interrupted/);
-  assert.deepEqual(h.turns,["first"]);
-  assert.equal(f.read().active[0].token,a.token);
+  assert.equal((await h.agent.try("saved",f.task).run()).outcome,"done");
+  assert.deepEqual(h.turns,["first","saved/admission-retry-1"]);
+  assert.equal(JSON.parse(h.journal.get("budget/finish/saved")).token,a.token);
+  assert.deepEqual(f.read().active,[]);
 });
 test("the guard needs a fresh manual decision for each blocked attempt and never holds the pool while waiting",async t=>{
   const f=fixture(t);f.arm();
@@ -259,7 +260,7 @@ test("disarming and expiring a meeting while its worker is down prevent a delaye
 });
 
 test("no connection wait bypasses an actual quota limit, an unsafe profile or a lost handoff",async t=>{
-  for (const reason of ["low","unsafe","stale permit"]) {
+  for (const reason of ["low","unsafe","spent permit"]) {
     const f=fixture(t);
     f.arm();
     const h=harness(f);
@@ -272,6 +273,7 @@ test("no connection wait bypasses an actual quota limit, an unsafe profile or a 
       const permit=f.gate.reserve("x",f.task);
       h.journal.set("budget/readiness/1/x",JSON.stringify({kind:"reserved",token:permit.token}));
       h.journal.set("budget/admit/x",JSON.stringify(permit));
+      f.gate.consume(launch,f.admit(permit));
       unlinkSync(join(f.root,"workflow-worker/userdata/server-runtime.json"));
     }
     await assert.rejects(h.agent.try("x",f.task).run(),/Stopped|budget closed|Interrupted/);
@@ -646,6 +648,7 @@ test("a confirmed usage limit during a drone turn moves to Luna once", async t =
   const h=harness(f,{failFirst:true});
   assert.equal((await h.agent.try("sort",{...claudeDrone(f),quotaRecovery:false}).run()).outcome,"done");
   assert.deepEqual(h.turns,["sort","sort/fallback"]);
+  assert.deepEqual(h.briefs.map(b=>b.split("Work alone.").length-1),[1,1],"the fallback gets the instruction once");
   assert.deepEqual(h.decisions,[]);
   assert.deepEqual(f.read().blocked.map(b=>[b.step,b.provider]),[["sort","claudeAgent"]]);
   assert.deepEqual(f.read().active,[]);
@@ -673,6 +676,6 @@ test("a relay refusal with an unspent permit does not move a drone to Luna", asy
   h.host.stop=reason=>Effect.sync(()=>{throw new Stop("stop",reason);});
   const agent=guardedAgent(h.host,f.gate);
   assert.equal((await agent.try("sort",claudeDrone(f)).run()).outcome,"failed");
-  assert.deepEqual(sent,["sort"]);
+  assert.deepEqual(sent,["sort","sort/admission-retry-1","sort/admission-retry-2"],"retried on the same model only");
   assert.deepEqual(h.decisions,[]);
 });

@@ -152,13 +152,19 @@ test("reports: a pass is a done note, a fail a failed note, and no thread messag
   assert.equal(n.level, "done");
   assert.equal(n.wake, false);
   assert.equal(n.owner, "owner1");
-  assert.match(n.text, /^lint at [0-9a-f]{12}: PASS/);
+  assert.match(n.text, /^Validation passed: lint at [0-9a-f]{10}\n\n/);
+  assert.equal(n.inbox, false);
   const f = await go({ worktree: dir, sha, command: "exit 4", label: "unit", ownerThread: "owner1" });
   assert.equal((f.world.threads.owner1 ?? []).length, 0);
   const fn = f.log.find((l) => l.kind === "step" && l.name === "note/report").value;
   assert.equal(fn.level, "failed");
   assert.ok(fn.text.length < 8000);
-  assert.match(fn.text, /^unit at [0-9a-f]{12}: FAIL/);
+  assert.match(fn.text, /^Fix the failed validation: unit at [0-9a-f]{10}\n\n/);
+  assert.equal(fn.inbox, false, "the owner thread reads the result");
+  for (const [extra, inbox] of [[{ invoked: true }, false], [{}, true]]) {
+    const alone = await go({ worktree: dir, sha, command: "exit 4", label: "unit", ...extra });
+    assert.equal(alone.log.find((l) => l.name === "note/report").value.inbox, inbox);
+  }
 });
 
 // ---- review round 1 ----

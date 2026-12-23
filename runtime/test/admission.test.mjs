@@ -1,3 +1,4 @@
+import { checkNotes } from "./support/notes.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import { budget, guardedAgent } from "../lib/model-budget-v1.ts";
@@ -8,6 +9,7 @@ Object.assign(globalThis, { Effect, Option, Schema, Duration });
 const parent = "mcp:launch:" + "a".repeat(64);
 const child = "thread:delegated-task:command%3Amcp%3Afixture%3Adelegate-task%3A1";
 const secret = "untrusted private string /private/file";
+const workAlone="\n\nWork alone. Do not start subagents, reviewer threads, delegated tasks or other agents. If a skill or instruction asks for one, do that part yourself in this turn.";
 function scenario(t, opt={}) {
   const f=workerFixture(t);
   f.arm();
@@ -39,7 +41,8 @@ function scenario(t, opt={}) {
     sleep:(name,d)=>persist(name,Effect.sync(()=>{
       assert.ok(opt.wake,"unexpected wait: "+name);
       assert.equal(f.read().active.length,0);
-      assert.equal(f.read().calls.length,0);
+      // A restart after a relay refusal follows one diagnostic call entry per refused reservation.
+      if (!opt.restarts) assert.equal(f.read().calls.length,0);
       waits.push(d.ms);
       assert.ok(waits.length<5,"unbounded wait");
       opt.wake(waits.length,f,drain);
@@ -47,10 +50,13 @@ function scenario(t, opt={}) {
     stop:reason=>Effect.sync(()=>{throw new Stop("stop",reason)}),
     agent:{try:(name,opts)=>persist("agent/"+name,Effect.sync(()=>{
       const a=JSON.parse(journal.get("budget/admit/"+name));
-      assert.equal(opts.brief,f.task.brief+"\n\nWorkflow dispatch "+a.nonce+". Do this task once. Do not monitor, schedule or delegate it.");
-      const args=f.admit(a);
-      if (opt.reject) {
-        busy();
+      assert.equal(opts.brief,f.task.brief+workAlone+"\n\nWorkflow dispatch "+a.nonce+". Do this task once. Do not monitor, schedule or delegate it.");
+      const args={...f.admit(a),message:opts.brief};
+      if (opt.reject && (opt.reject === true || opt.reject-- > 0)) {
+        if (opt.unexplained) return {outcome:"failed",reason:"relay refused"};
+        // The same subagent starts another turn: reuse its rows.
+        if (opt.busied) f.secondary.exec("UPDATE orchestration_v2_projection_runs SET status='running',completed_at=NULL WHERE run_id='busy'");
+        else { busy(); opt.busied = true; }
         assert.throws(()=>gate.consume("t3_thread_launch",args),/unconfirmed work/);
         return {outcome:"failed",reason:"relay refused"};
       }
@@ -65,6 +71,7 @@ function scenario(t, opt={}) {
   };
   const safe=()=>{
     assert.doesNotMatch(JSON.stringify([...journal]),/untrusted private|\/private\/file/);
+    checkNotes(reports.map(value=>({value})));
     for(const n of reports) {
       assert.equal(n.schema,"t3wf/note");
       assert.equal(n.wake,false);
@@ -89,6 +96,7 @@ for (const kind of ["child","notification","reserve race"]) test(kind+" holds be
   assert.equal(h.reports.length,1,"identical holds should not flood Reports");
   const report=h.reports[0];
   assert.equal(report.level,"warn");
+  assert.equal(report.inbox,false);
   for (const id of [kind==="notification"?parent:child,"other-run","fix-one","busy"])
     assert.ok(report.text.includes(id),id);
   assert.match(report.text, /subagent|without user input/i);
@@ -119,7 +127,8 @@ for (const kind of ["unknown","unmatched","unsafe","disarmed","permission","undi
       assert.equal(h.reports.length,1);
       const note=h.reports[0];
       assert.equal(note.level,"failed");
-      assert.equal(note.text,error.message);
+      assert.ok(note.text.includes(error.message));
+      assert.equal(note.inbox,true);
       if(kind==="unknown")assert.ok(note.text.includes(child));
       if(kind==="unmatched")for(const id of [parent,"other-run","fix-one","busy"])assert.ok(note.text.includes(id));
       return true;
@@ -170,20 +179,23 @@ test("a bookkeeping error that names a network failure must not resend a model t
   h.safe();
 });
 
-for (const at of ["budget/readiness/1/", "budget/admit/"]) test("interrupt after " + at + " never resends an unspent reservation", async t => {
-  const h=scenario(t,{afterStep(name){
+for (const at of ["budget/readiness/1/", "budget/admit/"]) test("interrupt after " + at + " retires the unspent reservation and sends once under a new step", async t => {
+  const h=scenario(t,{restarts:true,afterStep(name){
     if (name===at+"new-work") throw Error("synthetic process exit");
   }});
   await assert.rejects(h.run(), /synthetic process exit/);
   const original=h.read();
   assert.equal(original.active.length,1);
   assert.equal(original.active[0].spent,false);
-  for (let i=0;i<2;i++) await assert.rejects(h.run(), /Interrupted model admission/);
-  assert.deepEqual(h.read(),original);
-  assert.deepEqual(h.turns,[]);
-  assert.equal(h.reports.length,1);
-  const receipt=JSON.parse(h.journal.get("budget/admit/new-work"));
+  for (let i=0;i<2;i++) {
+    assert.equal((await h.run()).value,"answer");
+    assert.deepEqual(h.turns,["new-work/admission-retry-1"]);
+    assert.deepEqual(h.read().active,[]);
+    assert.deepEqual(h.reports.map(r=>[r.slug,r.level]),[["admission-refusal/new-work","warn"]]);
+  }
+  const receipt=JSON.parse(h.journal.get("budget/finish/new-work"));
   assert.equal(receipt.token,original.active[0].token);
+  assert.equal(receipt.unspent,true);
   h.safe();
 });
 
@@ -260,22 +272,36 @@ for (const hold of ["offline relay", "a different turn"]) test("a hold separated
   h.safe();
 });
 
-for (const required of [true,false]) test("a refusal after reservation records an unspent permit without a second attempt, required="+required,async t=>{
-  const h=scenario(t,{reject:true,required});
+// A refusal at the relay leaves the permit unspent: no turn reached the
+// worker. The launch restarts once under a new agent step and waits for the
+// activity that caused the refusal. A forwarded launch is never retried.
+for (const required of [true,false]) test("a refusal after reservation restarts admission under a new step without a second turn, required="+required,async t=>{
+  const h=scenario(t,{reject:1,restarts:true,required,wake:(_n,_f,drain)=>drain()});
   for (let i=0;i<2;i++) {
-    if(required) await assert.rejects(h.run(),err=>{
-      assert.match(err.message,/unspent/);
-      assert.equal(err.message,h.reports[0].text);
-      return true;
-    });
-    else assert.deepEqual(await h.run(),{outcome:"failed",reason:"relay refused"});
-    assert.equal(h.reports.length,1);
-    assert.equal(h.reports[0].level,"failed");
-    assert.match(h.reports[0].text,/unspent/);
-    assert.deepEqual(h.turns,[]);
-    assert.deepEqual(h.waits,[]);
+    const result=await h.run();
+    assert.equal(result.value, "answer");
+    assert.deepEqual(h.turns,["new-work/admission-retry-1"]);
+    assert.deepEqual(h.reports.map(r=>[r.slug,r.level]),[["admission-refusal/new-work","warn"],["admission-wait/1/new-work/admission-retry-1","warn"]]);
+    assert.match(h.reports[0].text,/No turn was sent/);
+    assert.deepEqual(h.waits,[60000]);
+    assert.ok(h.reports.every(r=>r.inbox===false),"a retried start needs nobody");
     assert.equal(h.read().active.length,0);
-    assert.equal(h.read().calls.length,1);
+    assert.equal(h.read().calls.length,2);
     h.safe();
   }
+});
+for (const required of [true,false]) test("a relay that keeps refusing ends after two restarts with its reason, required="+required,async t=>{
+  const h=scenario(t,{reject:true,unexplained:true,restarts:true,required});
+  if(required) await assert.rejects(h.run(),err=>{
+    assert.match(err.message,/refused the launch 3 times/);
+    assert.equal(h.reports.at(-1).text.split("\n")[2],err.message);
+    return true;
+  });
+  else assert.deepEqual(await h.run(),{outcome:"failed",reason:"relay refused"});
+  assert.equal(h.reports.at(-1).level,"failed");
+  assert.equal(h.reports.at(-1).inbox,required,"only a stopped run needs a person");
+  assert.deepEqual(h.turns,[]);
+  assert.equal(h.read().active.length,0);
+  assert.equal(h.read().calls.length,3);
+  h.safe();
 });

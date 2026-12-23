@@ -15,15 +15,30 @@ export function deliveryKey({ run, subject, owner, sources }: Delivery) {
   return createHash("sha256").update(JSON.stringify([run, subject, owner, [...sources].sort()])).digest("hex");
 }
 
+// What T3 recorded for a command from owner-queue.ts. Shared with lib/owner-wake-v1.ts.
+export function receiptFor(db: DatabaseSync, key: string, owner: string): "queued" | "unconfirmed" | null {
+  const receipt = db.prepare(`SELECT aggregate_kind, aggregate_id, command_type, status
+    FROM orchestration_command_receipts WHERE command_id = ?`).get("command:conversation-watch:" + key);
+  if (!receipt) return null;
+  return receipt.aggregate_kind === "thread" && receipt.aggregate_id === owner &&
+    receipt.command_type === "message.dispatch" && receipt.status === "accepted" ? "queued" : "unconfirmed";
+}
+
+// Only an open top-level thread that no workflow or delegation owns.
+export const receives = (db: DatabaseSync, owner: string) => !!db.prepare(`SELECT 1 FROM orchestration_v2_projection_threads
+  WHERE thread_id = ? AND archived_at IS NULL AND deleted_at IS NULL
+    AND json_extract(payload_json,'$.lineage.rootThreadId') = thread_id
+    AND json_extract(payload_json,'$.lineage.parentThreadId') IS NULL
+    AND json_extract(payload_json,'$.workflowRun') IS NULL
+    AND json_extract(payload_json,'$.delegatedFrom') IS NULL`).get(owner);
+
 // Use one read snapshot. Never send a fallback to the initial owner of a shared watch.
 function inspect({ run, subject, owner, intent }: Destination, key: string): Result | "ready" {
   const db = new DatabaseSync(join(t3home(), "userdata", "statev2.sqlite"), { readOnly: true, timeout: 2500 });
   try {
     db.exec("BEGIN");
-    const receipt = db.prepare(`SELECT aggregate_kind, aggregate_id, command_type, status
-      FROM orchestration_command_receipts WHERE command_id = ?`).get("command:conversation-watch:" + key);
-    if (receipt) return receipt.aggregate_kind === "thread" && receipt.aggregate_id === owner &&
-      receipt.command_type === "message.dispatch" && receipt.status === "accepted" ? "queued" : "unconfirmed";
+    const receipt = receiptFor(db, key, owner);
+    if (receipt) return receipt;
     const active = db.prepare(`SELECT json_extract(t.value_json,'$.intent') AS intent FROM workflow_runs AS w
       JOIN workflow_store AS l ON l.key = ? AND json_extract(l.value_json,'$.runId') = w.run_id
       JOIN workflow_store AS t ON t.key = ?
@@ -36,13 +51,7 @@ function inspect({ run, subject, owner, intent }: Destination, key: string): Res
         run, "conv:" + subject, "monitor-control/conversation-watch/" + run);
     if (!active || typeof active.intent !== "string" || !active.intent.trim()) return "changed";
     if (active.intent !== intent) return "reworded";
-    const target = db.prepare(`SELECT 1 FROM orchestration_v2_projection_threads
-      WHERE thread_id = ? AND archived_at IS NULL AND deleted_at IS NULL
-        AND json_extract(payload_json,'$.lineage.rootThreadId') = thread_id
-        AND json_extract(payload_json,'$.lineage.parentThreadId') IS NULL
-        AND json_extract(payload_json,'$.workflowRun') IS NULL
-        AND json_extract(payload_json,'$.delegatedFrom') IS NULL`).get(owner);
-    return target ? "ready" : "unavailable";
+    return receives(db, owner) ? "ready" : "unavailable";
   } finally { db.close(); }
 }
 

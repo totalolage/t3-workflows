@@ -36,16 +36,18 @@ test("transport detection distinguishes outages from permanent refusals and quot
   ]) assert.equal(disconnected(reason), false, String(reason));
 });
 
+// Keeps the thrown error, as the connector commands do.
+const thrown = f => Effect.try({ try: f, catch: e => e });
 test("retries are opt-in, bounded in frequency and reset per operation", async () => {
   clock();
   const step = reconnectingSteps(T3);
   assert.deepEqual([1,2,3,4,5,6,1026].map(n=>retryDelay(n) / minute), [1,2,4,8,15,15,15]);
   let reads = 0;
-  const read = Effect.try(() => { if (++reads < 8) throw Error("ECONNRESET"); return "ok"; });
+  const read = thrown(() => { if (++reads < 8) throw Error("ECONNRESET"); return "ok"; });
   assert.equal(await step("read",options,read).run(), "ok");
   assert.deepEqual(sleeps().map(t=>t/minute),[1,2,4,8,15,15,15]);
   let next = 0;
-  assert.deepEqual(await step.try("other",options,Effect.try(() => {
+  assert.deepEqual(await step.try("other",options,thrown(() => {
     if (!next++) throw Error("connection refused");
     return "new";
   })).run(),{outcome:"done",value:"new"});
@@ -94,7 +96,7 @@ test("neither writes nor permanent failures are retried by the connection adapte
   const step = reconnectingSteps(T3);
   for(const [opts,reason] of [[{returns:Schema.String},"ECONNRESET"],[options,"permission denied"]]) {
     let count=0;
-    const action=Effect.try(()=>{count++;throw Error(reason)});
+    const action=thrown(()=>{count++;throw Error(reason)});
     await assert.rejects(step("failure",opts,action).run(),{message:reason});
     const result=await step.try("optional",opts,action).run();
     assert.deepEqual(result,{outcome:"failed",reason});

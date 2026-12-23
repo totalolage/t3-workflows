@@ -49,7 +49,7 @@ For a managed installation, use the normal install command with the server, Work
 python3.15 -B setup.py --install
 ```
 
-New runs use the newest version of each name. Each existing run keeps its original handler, dependencies, waits, approvals and subscription. The installer checks the prior receipt, the journal and the worker interface, stages an immutable directory under `workflows/releases` and publishes one root import file. It checks the stock server's registered versions, triggers and definition revision with a short-lived read-only session, revokes the session and saves the receipt. It leaves settings, budgets and recovery unchanged.
+New runs use the newest version of each name. Each existing run keeps its original handler, dependencies, waits, approvals and subscription. The installer checks the prior receipt, the journal and the worker interface, stages an immutable directory under `workflows/releases` and publishes one root import file. It checks the stock server's registered versions, triggers and definition revision with a short-lived read-only session, revokes the session and saves the receipt. After publishing it asks a busy server again for up to two minutes. It leaves settings, budgets and recovery unchanged.
 
 Run `python3.15 -B setup.py --prune` to remove drained versions. It uses the installed receipt. It keeps releases containing current handlers, open or paused work, unfinished cancellation cleanup, queued messages or a pinned child that a retained parent could still invoke. A durable timer protects its own run's version. An unattributed clock defers cleanup. Pruning keeps the private backup and history. From the installed directory, `node audit/inventory.mjs --json` shows current sources and `node audit/inventory.mjs --loaded --json` includes retained registrations.
 
@@ -167,7 +167,9 @@ Each completed `status/<slug>` is a full `t3wf/status` v1 snapshot. Read the lat
 
 Include `watch` only after confirming the subscription channel. `monitorOnly` joins a pure watch to the subscription row. Enable `controls` only when the workflow honours pause, resume and cancel. Set `cancelStopsRun` when cancellation ends monitoring. The frontend gives native decisions, pauses, errors and terminal state priority, including when a forced stop prevents a final record. An ended run has no controls.
 
-Keep durable evidence in notes, such as a release link, coverage gap or handoff. Preserve notes used for routing, including the original subscriber announcement on a shared conversation. A status change alone should never fill the reports inbox.
+Keep durable evidence in notes, such as a release link, coverage gap or handoff. Preserve notes used for routing, including the original subscriber announcement on a shared conversation. A status change alone should never fill the reports inbox. Every note states `inbox`. Use `true` only when a person has to act or asked for that result, and `false` to keep it in the run's history. Write it with `noteText`: a first line of at most 80 characters that says what happened or what to do, then short details.
+
+When an awaited event lets a waiting thread continue, call [`wakeOwner`](runtime/lib/owner-wake-v1.ts) once inside a named step. If it does not return `queued`, show the note in the inbox instead.
 
 ### Decisions and evidence
 
@@ -175,7 +177,7 @@ Use [`safeRuntime(T3)`](runtime/lib/runtime-v1.ts) for every registration and ag
 
 ```ts
 import { droneAgent } from "./lib/drone1.ts";
-import { note } from "./lib/report1.ts";
+import { note, noteText } from "./lib/report1.ts";
 
 const summarizeFailure = (runId: string, project: string, log: string) =>
   Effect.gen(function* () {
@@ -184,8 +186,8 @@ const summarizeFailure = (runId: string, project: string, log: string) =>
       brief: "Summarize only this failed output. Never run the check again.\n" + log,
       returns: Schema.Struct({ summary: Schema.String }),
     });
-    yield* note({ workflow: "example", runId, step: "outcome" },
-      result.outcome === "done" ? result.value.summary : result.reason,
+    yield* note({ workflow: "example", runId, step: "outcome", inbox: result.outcome !== "done" },
+      result.outcome === "done" ? noteText("Failed check summarized", result.value.summary) : noteText("Read the failed check: no summary was made", result.reason),
       result.outcome === "done" ? "done" : "failed");
   });
 ```

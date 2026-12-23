@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { budget, initialLedger } from "../../lib/model-budget-v1.ts";
 import { digest } from "../../lib/worker-evidence-v1.ts";
 
+const workAlone = "\n\nWork alone. Do not start subagents, reviewer threads, delegated tasks or other agents. If a skill or instruction asks for one, do that part yourself in this turn.";
 export function workerFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "guard-"));
   const peer = "aa123456-1111-2222-3333-123456789abc";
@@ -50,7 +51,9 @@ export function workerFixture(t) {
     primary.prepare("INSERT INTO workflow_steps VALUES(?,?,'completed',?,'step',NULL,NULL,NULL)").run(run,"budget/admit/"+permit.step,JSON.stringify(JSON.stringify(permit)));
     return {
       clientRequestId:"workflow:"+digest(run+"/"+permit.step+"/0"),
-      message:task.brief+"\n\nWorkflow dispatch "+permit.nonce+". Do this task once. Do not monitor, schedule or delegate it.",
+      // guardedAgent adds the no-subagent rule to the brief. A direct reserve() does not.
+      message:[task.brief,task.brief+workAlone].map(b=>b+"\n\nWorkflow dispatch "+permit.nonce+". Do this task once. Do not monitor, schedule or delegate it.")
+        .find((m,i)=>i || digest(m)===permit.digest),
       ...(permit.thread ? {threadId:permit.thread,mode:"queue"} :
         {workflowRun:{runId:run,step:permit.step,environmentId:"primary"}, modelSelection:permit.model, runtimeMode:"auto", projectId:"other-project"}),
     };

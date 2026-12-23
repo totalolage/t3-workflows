@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { checkNotes } from "./notes.mjs";
 
 export function statusTrail(log) {
+  checkNotes(log);
   let last;
   const records = [];
   const keys = new Set();

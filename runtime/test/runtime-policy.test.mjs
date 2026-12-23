@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { stripTypeScriptTypes } from "node:module";
@@ -38,16 +38,20 @@ test("all workflow entry points go through the shared admission and retirement p
   }
 });
 
-test("only Conversation Watch can deliver an event to a subscribed owner", () => {
+test("only the two reviewed gates can wake an owner, for the workflows that need it", () => {
   const sources = Object.keys(inventory(cwd)).map(path => [path, readFileSync(join(cwd, path), "utf8")]);
   const consumers = pattern => sources.filter(([, text]) => pattern.test(text)).map(([file])=>file).sort();
   const sender = "conversation-watch-support/owner-queue.ts";
   const gate = "conversation-watch-support/delivery.ts";
   assert.deepEqual(consumers(/orchestration\.dispatchCommand|type:\s*"message\.dispatch"/), [sender]);
-  assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate]);
-  assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts"]);
+  const ownerWake = "lib/owner-wake-v1.ts";
+  const wakers = ["await-release-v2.ts", "deliver-ticket.ts", "jira-dependency.ts", "ticket-verify.ts"]
+    .filter(file => existsSync(join(cwd, file))); // the last three belong to the private overlay
+  assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate, ownerWake]);
+  assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ownerWake]);
+  assert.deepEqual(consumers(/from ["'][^"']*owner-wake-v1\.ts["']/), wakers);
   const entries = JSON.parse(run("audit/inventory.mjs","--json"));
-  assert.deepEqual(Object.keys(entries).filter(k=>entries[k].dependencies.includes(sender)), ["conversation-watch-v2.ts"]);
+  assert.deepEqual(Object.keys(entries).filter(k=>entries[k].dependencies.includes(sender)).sort(), [...wakers, "conversation-watch-v2.ts"].sort());
   const watch = readFileSync(join(cwd, "conversation-watch-v2.ts"), "utf8");
   assert.doesNotMatch(watch,/\bask\s*\(|T3\.start\s*\(|\bagent\s*\(/);
   assert.match(watch,/yield\* droneAgent\(/);

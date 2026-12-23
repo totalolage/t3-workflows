@@ -3,6 +3,7 @@
 // Time is simulated: sleep and wait move the clock, Date.now() reads it. Built on the reviewer's probe harness.
 import cp from "node:child_process";
 import { isOpen } from "../../lib/hours.ts";
+import { checkNotes } from "./notes.mjs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 
 export class Stop extends Error {
@@ -37,7 +38,11 @@ export const Effect = {
   sync: (f) => mk(async () => f()),
   succeed: (v) => mk(async () => v),
   suspend: (f) => mk(async () => runE(f())),
-  try: (f) => mk(async () => (typeof f === "function" ? f() : f.try())),
+  // As in the server's Effect: without `catch` the thrown text is hidden.
+  try: (f) => mk(async () => {
+    try { return typeof f === "function" ? f() : f.try(); }
+    catch (cause) { throw typeof f === "function" ? new Error("An error occurred in Effect.try", { cause }) : f.catch(cause); }
+  }),
   promise: (f) => mk(async () => f()),
   tryPromise: ({ try: t, catch: c }) => mk(async () => { try { return await t(); } catch (e) { throw c(e); } }),
   map: (e, f) => mk(async () => f(await runE(e))),
@@ -75,10 +80,19 @@ export function install({ liveRegistry = false } = {}) {
     (activeWorld.deliveries ??= []).push(d);
     return activeWorld.delivery?.(d) ?? "queued";
   };
+  // Owner wake-ups a scenario caused. `world.ownerWake` can answer "unavailable" or "unconfirmed".
+  globalThis.__wakeOwner = o => {
+    (activeWorld.wakes ??= []).push(o);
+    return activeWorld.ownerWake?.(o) ?? "queued";
+  };
   budgetMock ??= registerHooks({ resolve(specifier, context, next) {
     if (specifier === "./conversation-watch-support/delivery.ts") return {
       shortCircuit: true,
       url: "data:text/javascript,export const deliverMatch=d=>globalThis.__deliverConversation(d)",
+    };
+    if (specifier.endsWith("/owner-wake-v1.ts")) return {
+      shortCircuit: true,
+      url: "data:text/javascript,export const wakeOwner=async o=>globalThis.__wakeOwner(o)",
     };
     if (!liveRegistry && specifier.endsWith("/retirement-registry.ts")) return {
       shortCircuit: true,
@@ -225,7 +239,9 @@ export function makeWorld(opts = {}) {
       if (c === "show") {
         const s = state(rest[0]);
         if (!s) throw new Error("no such subscription " + rest[0]);
-        return JSON.stringify({ subscription: { id: s.id, state: s.state, wakeTarget: s.wakeTarget } });
+        return JSON.stringify({ subscription: { id: s.id, state: s.state, wakeTarget: s.wakeTarget,
+          // the baseline the Jira connector reads on its first poll
+          ...(s.connector === "jira" ? { cursor: s.cursor ?? JSON.stringify({ v: 2, values: { fixVersions: JSON.stringify(opts.fixVersions ?? []) } }) } : {}) } });
       }
       if (c === "retarget") {
         const s = state(rest[0]);
@@ -280,7 +296,7 @@ export function routeExec(world) {
   activeWorld = world;
   cp.execFile = (cmd, args, _opts, cb) => {
     if (!world.inspectReplay && cmd === "/usr/bin/sqlite3" && args[0] === "-readonly" &&
-        args.at(-1)?.startsWith("SELECT EXISTS(SELECT 1 FROM workflow_steps WHERE run_id=")) {
+        args.at(-1)?.startsWith("SELECT EXISTS(SELECT 1 FROM workflow_steps ")) {
       return queueMicrotask(() => cb(null, "0", ""));
     }
     if (cmd === "/usr/bin/sqlite3" && world.calls && args.at(-1)?.startsWith("SELECT 1 FROM workflow_runs")) return queueMicrotask(() => cb(null, "1", ""));
@@ -315,6 +331,7 @@ export async function runWorkflow(modPath, exportName, payload, scenario, runId 
     try { await runE(wf.opts.onEnd(payload, { id: runId })); globalThis.__LOG.push({ kind: "onEnd", name: "ran" }); }
     catch (e) { globalThis.__LOG.push({ kind: "onEnd", name: "threw " + e.message }); }
   }
+  checkNotes(globalThis.__LOG);
   return { result, stopped, error, log: globalThis.__LOG, opts: wf.opts };
 }
 

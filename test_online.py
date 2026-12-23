@@ -9,6 +9,8 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -380,6 +382,13 @@ class OnlineInstall(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed during update"):
                     REGISTRY(self.home, {**self.server, **change})
             self.assertEqual(run.call_count, 1)
+        failed = subprocess.CompletedProcess([], 1, stdout=b"")
+        for answer in (dict(return_value=failed), dict(side_effect=subprocess.TimeoutExpired("node", 65))):
+            with patch.object(online.subprocess, "run", **answer), self.assertRaises(online.RegistryUnavailable):
+                REGISTRY(self.home, self.server)
+        broken = subprocess.CompletedProcess([], 0, stdout=json.dumps({**state, "problem": True}).encode())
+        with patch.object(online.subprocess, "run", return_value=broken), self.assertRaisesRegex(ValueError, "definition problem"):
+            REGISTRY(self.home, self.server)
 
     def test_root_control_is_published_for_the_launcher(self):
         old, new = self.earlier_control()
@@ -624,6 +633,45 @@ class OnlineInstall(unittest.TestCase):
         first, next_pair = pair(1), pair(2)
         self.assertEqual(first["sample.ts"]["requires"], ["child@1"])
         self.assertNotEqual(first["sample.ts"]["digest"], next_pair["sample.ts"]["digest"])
+
+    def test_slow_registry_answer_is_asked_again_only_while_publishing(self):
+        self.release(2)
+        busy = online.RegistryUnavailable("Could not read the stock T3 registry")
+        with (patch.object(online, "registry", side_effect=busy) as read,
+              self.assertRaises(online.RegistryUnavailable)):
+            self.install()
+        self.assertEqual(read.call_count, 1)
+        self.assertFalse(self.marker.exists())
+        late = []
+        def slow(root, server):
+            if (self.live / online.ENTRY).exists() and len(late) < 2:
+                late.append(True)
+                raise busy
+            return self.snapshot(root, server)
+        with patch.object(online, "registry", slow), patch.object(online, "time") as clock:
+            clock.monotonic.side_effect = time.monotonic
+            self.install()
+        self.assertEqual([c.args for c in clock.sleep.call_args_list], [(2,), (2,)])
+        self.assert_verified(1,2)
+
+    def test_registry_that_stays_silent_ends_the_install_and_can_resume(self):
+        self.release(2)
+        clock = [0.0]
+        def silent(root, server):
+            if (self.live / online.ENTRY).exists():
+                raise online.RegistryUnavailable("Could not read the stock T3 registry")
+            return self.snapshot(root, server)
+        def wait(seconds):
+            clock[0] += seconds
+        with (patch.object(online, "registry", silent),
+              patch.object(online, "time", SimpleNamespace(sleep=wait, monotonic=lambda: clock[0])),
+              self.assertRaises(online.RegistryUnavailable)):
+            self.install()
+        self.assertEqual(clock[0], 120)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.initial, self.receipt.read_bytes())
+        self.install()
+        self.assert_verified(1,2)
 
     def test_unknown_postcondition_preserves_new_run_and_refuses_a_second_switch(self):
         self.release(2)

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { carriesFix, classify, matchingTag, planSubscription, tagMatchesVersion, versionToken } from "../lib/v2g-release.ts";
+import { carriesFix, classify, globMatches, matchingTag, planSubscription, tagMatchesVersion, versionToken } from "../lib/v2g-release.ts";
 
 const ev = (type: string, payload: Record<string, unknown>) => ({ number: 1, type, payload });
 
@@ -86,4 +86,9 @@ test("carriesFix: behind and identical contain the sha; ahead and diverged do no
   assert.equal(carriesFix("ahead"), false);
   assert.equal(carriesFix("diverged"), false);
   assert.equal(carriesFix(""), false);
+});
+
+test("globMatches follows the connector: * is any run, ? is one character, the rest is literal", () => {
+  for (const [glob, name] of [["*", "release/1.2"], ["v11.7?.?", "v11.74.0"], ["release/*", "release/4/x"]]) assert.equal(globMatches(glob, name), true, glob);
+  for (const [glob, name] of [["v1.*", "v11.0"], ["v11.7?.?", "v11.7.0"], ["v1", "v1.0"]]) assert.equal(globMatches(glob, name), false, glob);
 });

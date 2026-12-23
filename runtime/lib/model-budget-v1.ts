@@ -239,8 +239,11 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
   // The relay requires one durable budget/admit/<step> receipt. Prepare
   // inside the numbered step so a temporary refusal can sleep in workflow
   // context without consuming the one receipt or changing the action name.
-  const halt = (name:string, reason:string) => Effect.gen(function* () {
-    yield* admissionNote(host,"admission-stop/" + name,reason,"failed");
+  // The stop ends the run and nothing restarts it, so a person has to. Their own answer to the quota question needs no reminder.
+  const halt = (name:string, reason:string, inbox:boolean) => Effect.gen(function* () {
+    yield* admissionNote(host,"admission-stop/" + name,
+      noteText(inbox ? "Check a stopped workflow: its agent step could not run" : "Workflow stopped at the quota question",
+        reason, "Step " + name),"failed",inbox);
     return yield* host.stop(reason);
   });
   const attempt = (name: string, options: any, i: number, recovery?: string) =>
@@ -248,7 +251,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       let acquired: Admission | undefined;
       const saved = yield* host.step("budget/readiness/" + i + "/" + name, { returns: Schema.String }, Effect.promise(async () => {
         const check = await gate.startupDelay(options, retryDelay(i), recovery);
-        if (check.kind !== "ready" && check.kind !== "quota") return JSON.stringify(check);
+        if (check.kind !== "ready" && check.kind !== "quota") return JSON.stringify(timed(check));
         // Another provider takes over an unsent start, so there is no quota stop to record.
         if (check.kind === "quota" && options.fallback) return JSON.stringify({kind:"blocked", blocked:"unsent"});
         try {
@@ -258,16 +261,16 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
           return JSON.stringify({ kind:"reserved", token:permit.token });
         } catch (error) {
           if (error instanceof ExpiredBeforeDispatch) return JSON.stringify({ kind:"expired" });
-          return JSON.stringify(await gate.startupDelay(options,retryDelay(i),recovery,{error}));
+          return JSON.stringify(timed(await gate.startupDelay(options,retryDelay(i),recovery,{error})));
         }
       }));
       const decision = JSON.parse(saved);
-      if (decision.kind === "wait") return {delay:decision.delay, detail:detail(decision), peer:!!decision.thread};
+      if (decision.kind === "wait") return {delay:decision.delay, detail:detail(decision), peer:!!decision.thread, timed:!!decision.timed};
       if (i > 1 && status) yield* status.restore();
       if (decision.kind === "expired") return { expired:true };
       if (decision.kind === "blocked") return decision;
-      if (decision.kind === "stop") return yield* halt(name,"Stopped before model dispatch. " + detail(decision));
-      if (decision.kind !== "reserved" || !decision.token) return yield* halt(name,"Incomplete model admission.");
+      if (decision.kind === "stop") return yield* halt(name,"Stopped before model dispatch. " + detail(decision),true);
+      if (decision.kind !== "reserved" || !decision.token) return yield* halt(name,"Incomplete model admission.",true);
       // Reconstruct a missing receipt for inspection only. A replay never
       // acquires an unsent permit or calls reserve() a second time.
       const admission = yield* host.step("budget/admit/" + name, { returns: Schema.String }, Effect.sync(() => {
@@ -278,9 +281,9 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
         return JSON.stringify({ problem:"Interrupted model admission. Inspect the reservation before recovery." });
       }));
       const record = JSON.parse(admission);
-      if (record.problem) return yield* halt(name,record.problem);
+      if (record.problem) return yield* halt(name,record.problem,true);
       if (record.token !== decision.token || record.step !== name)
-        return yield* halt(name,"Model receipt did not match its reservation.");
+        return yield* halt(name,"Model receipt did not match its reservation.",true);
       const canDispatch = acquired?.token === record.token || (yield* Effect.sync(() => gate.mayRejoin(record)));
       const { runtimeMode, interactionMode, workspace, notAfter, quotaRecovery, fallback, ...task } = options;
       const opts = record.thread
@@ -288,41 +291,89 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
         : { ...task, brief: options.brief + marker(record.nonce), model: record.model, project: record.project,
             environment: record.peer, title: options.title?.trim() || "Workflow " + name, runtimeMode: "auto", ...(workspace && {workspace}), ...(interactionMode && {interactionMode}) };
       const turn = canDispatch ? yield* host.agent.try(name, opts) : undefined;
-      const receipt = yield* host.step("budget/finish/" + name, { returns: Schema.String }, Effect.sync(() => {
-        if (!turn) return JSON.stringify({ problem:"Interrupted model admission. Inspect the turn and lease before recovery." });
+      const receipt = yield* host.step("budget/finish/" + name, { returns: Schema.String }, Effect.promise(async () => {
+        const held = () => gate.ledger().active.find(p => p.token === record.token);
+        if (!turn) {
+          // The run resumed without its turn. An unspent permit that finish()
+          // removes was never forwarded and never can be. Any other state
+          // proves nothing and stops for inspection.
+          try {
+            if (held()?.spent === false && !gate.finish(record.token, false) && !held())
+              return JSON.stringify({ token: record.token, unspent: true, retry: true, interrupted: true,
+                turn: { outcome: "failed", reason: "The run was interrupted before the launch was sent." } });
+          } catch { /* No retry without evidence. */ }
+          return JSON.stringify({ problem:"Interrupted model admission. Inspect the turn and lease before recovery." });
+        }
         try {
-          // A last-moment refusal by the live relay can leave the permit
-          // unspent. Capture the observation before finish retires it. Do
-          // not infer a cause from later worker state or retry the request.
-          const unspent = turn.outcome !== "done" &&
-            gate.ledger().active.some(p => p.token === record.token && p.spent === false);
-          const failure = gate.finish(record.token, turn.outcome === "done");
-          return JSON.stringify({ token: record.token, turn, failure, unspent });
+          // A last-moment refusal by the live relay leaves the permit
+          // unspent. finish() removes a failed permit without a quota failure
+          // only if it is still unspent under the ledger lock. A permit spent
+          // after this first read stays in the ledger as uncertain. So a
+          // permit gone after finish was never forwarded and never can be.
+          const failed = turn.outcome !== "done";
+          const before = failed && held()?.spent === false;
+          const failure = gate.finish(record.token, !failed);
+          const unspent = before && !failure && !held();
+          return JSON.stringify({ token: record.token, turn, failure, unspent, ...(unspent && { retry: true, hold: await relayHold(gate, options) }) });
         } catch {
           return JSON.stringify({ problem:"Cannot verify the model receipt. Inspect the turn and lease before recovery." });
         }
       }));
       const result = JSON.parse(receipt);
-      if (result.problem) return yield* halt(name,result.problem);
-      if (result.token !== record.token) return yield* halt(name,"Model receipt did not match its lease.");
+      if (result.problem) return yield* halt(name,result.problem,true);
+      if (result.token !== record.token) return yield* halt(name,"Model receipt did not match its lease.",true);
       return result.failure ? { blocked: record.token, failure: result.failure } : result;
     });
-  const dispatch = (optional: boolean) => (name: string, options: any): any => Effect.gen(function* () {
+  const dispatch = (optional: boolean) => (name: string, input: any): any => Effect.gen(function* () {
+    // Added here, before reservation, so the permit digest covers it and the
+    // relay's shared code stays as installed. An invalid brief stays invalid.
+    const options = typeof input.brief === "string" && input.brief.trim()
+      ? { ...input, brief: input.brief + workAlone } : input;
     let retry: string | undefined;
     for (let n = 0; ; n++) {
-      const step = n ? name + "/quota-resume-" + n : name;
-      let result;
+      const base = n ? name + "/quota-resume-" + n : name;
+      let result: any, step = base;
       const reported = new Set<string>();
-      for (let i = 1; ; i++) {
-        result = yield* attempt(step, options, i, retry);
-        if (!result.delay) break;
-        if (result.peer && !reported.has(result.detail)) {
-          reported.add(result.detail);
-          yield* admissionNote(host,"admission-wait/" + i + "/" + step,
-            "Waiting before dispatch. " + result.detail,"warn");
+      // Totals count finished sleeps from journaled decisions only, so a replay
+      // reaches the same note at the same place. Decisions and receipts of the
+      // previous guard lack `timed` and `retry` and keep their old outcome.
+      let waited = 0, noted = false, refusals = 0, told = false;
+      for (let k = 0; ; k++) {
+        step = k ? base + "/admission-retry-" + k : base;
+        for (let i = 1; ; i++) {
+          result = yield* attempt(step, options, i, retry);
+          if (!result.delay) break;
+          if (result.peer && !reported.has(result.detail)) {
+            reported.add(result.detail);
+            yield* admissionNote(host,"admission-wait/" + i + "/" + step,
+              noteText("Waiting for other worker activity to finish", result.detail),"warn",false);
+          }
+          if (!noted && waited >= HOLD_NOTICE_MS) {
+            noted = true;
+            yield* admissionNote(host,"admission-hold/" + base,
+              noteText("An agent step has waited over " + Math.round(waited / 60_000) + " minutes to start",
+                (options.title || name).slice(0, 130),
+                "Last reason: " + String(result.detail).replaceAll("\n", "; "),
+                "The run keeps waiting until it can start or its deadline passes. Check node support/worker/control.mjs inspect."),"warn",false);
+          }
+          if (status) yield* status.hold(result.peer ? "Waiting for related worker activity to finish" : "Waiting for a worker to be ready");
+          yield* host.sleep("budget/offline/" + i + "/" + step, Duration.millis(result.delay));
+          if (result.timed) waited += result.delay;
         }
-        if (status) yield* status.hold(result.peer ? "Waiting for related worker activity to finish" : "Waiting for a worker to be ready");
-        yield* host.sleep("budget/offline/" + i + "/" + step, Duration.millis(result.delay));
+        const explained = !!(result.hold || result.interrupted);
+        if (!result.expired && !result.blocked && result.retry && (explained || refusals < RELAY_RETRIES)) {
+          if (!explained) refusals++;
+          if (!explained || !told) yield* admissionNote(host,"admission-refusal/" + step,
+            noteText("An agent step did not start, trying again",
+              (result.interrupted ? "The run was interrupted before the launch was sent."
+                : "The worker relay refused the launch before forwarding it." + (result.hold ? " " + result.hold : "")) +
+              " No turn was sent. Admission restarts as " + base + "/admission-retry-" + (k + 1) + "."),"warn",false);
+          if (explained) told = true;
+          // The refused permit already used up an approved quota recovery.
+          retry = undefined;
+          continue;
+        }
+        break;
       }
       if (result.expired) {
         const reason = "Work expired before dispatch. No new turn was sent.";
@@ -331,9 +382,12 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       }
       if (!result.blocked) {
         if (result.unspent) {
-          const reason = "The agent step failed with an unspent workflow permit. Inspect the relay and step before retrying.";
-          if (!optional) return yield* halt(step,reason);
-          yield* admissionNote(host,"admission-refusal/" + step,reason,"failed");
+          const reason = result.retry ? "The worker relay refused the launch " + (refusals + 1) +
+            " times without a known cause. No turn was sent. Inspect the worker and relay before retrying."
+            : "The agent step failed with an unspent workflow permit. Inspect the relay and step before retrying.";
+          if (!optional) return yield* halt(step,reason,true);
+          yield* admissionNote(host,"admission-refusal/" + step,
+            noteText("An agent step was refused before it started", reason, "Step " + step),"failed",false);
         }
         if (optional) return result.turn;
         if (result.turn.outcome !== "done") return yield* host.stop("Agent failed. Inspect this step and its receipt.");
@@ -343,10 +397,10 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       // refusal. The limited thread cannot resume by itself on the worker. Its
       // quota stop stays in the ledger as evidence until the next disarm.
       if (options.fallback) {
-        return yield* dispatch(optional)(name + "/fallback", { ...options, model: options.fallback, fallback: undefined });
+        return yield* dispatch(optional)(name + "/fallback", { ...input, model: input.fallback, fallback: undefined });
       }
       if (result.failure && options.quotaRecovery === false)
-        return yield* halt(step,"Usage limit during a non-repeatable step. Check its journal and partial work before starting again.");
+        return yield* halt(step,"Usage limit during a non-repeatable step. Check its journal and partial work before starting again.",true);
       const quotaReason = result.failure
         ? "The worker reported a usage limit. Reset " + (result.failure.reset || "unknown") +
           ". Check the original agent and any external changes first. Retrying repeats the step."
@@ -357,13 +411,34 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
         choices: ["Keep stopped", "I verified it is safe to resume once"],
       });
       if (Option.isNone(answer) || answer.value.choice !== "I verified it is safe to resume once")
-        return yield* halt(step,"Stopped at the quota decision. No new dispatch. " + quotaReason);
+        return yield* halt(step,"Stopped at the quota decision. No new dispatch. " + quotaReason,false);
       retry = result.blocked;
     }
   });
   return Object.assign(dispatch(false), { try: dispatch(true) });
 }
 
+// Host-only settings. Keep them below guardedAgent: the installer pins all code
+// above it to the running relay.
+// One passive note when admission has waited this long for the same task.
+export const HOLD_NOTICE_MS = 30 * 60_000;
+// A launch the relay refused before forwarding it reached no worker. Retry it
+// under a new agent step: the relay accepts budget/admit/<step> only once.
+// Worker activity that explains a refusal is a hold and does not count.
+const RELAY_RETRIES = 2;
+// Marks a wait that counts toward the long-hold note.
+const timed = (check: any) => check.kind === "wait" ? { ...check, timed: true } : check;
+// The relay only answers that it refused. Ask the admission check that already
+// diagnoses this refusal at reservation. A thread means verified activity.
+async function relayHold(gate: ReturnType<typeof budget>, options: any) {
+  try {
+    const error = Error("Worker has unconfirmed work or automatic recovery. Inspect it before changing admission.");
+    const check = await gate.startupDelay(options, retryDelay(1), undefined, { error });
+    if (check.kind === "wait" && check.thread) return detail(check).replaceAll("\n", " ");
+  } catch { /* unexplained */ }
+}
+
 // Only workflow entry points instantiate the presentation layer.
 import { detail, quotaDetail } from "./admission-v1.ts";
-import { admissionNote } from "./report1.ts";
+import { admissionNote, noteText } from "./report1.ts";
+import { workAlone } from "./work-alone.ts";

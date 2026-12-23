@@ -74,11 +74,19 @@ def identity(root):
     return s
 
 
+class RegistryUnavailable(ValueError):
+    """T3 did not answer in time. This says nothing about the registrations."""
+
+
 def registry(root, server):
     require(identity(root) == server, "T3 changed during update")
-    result = subprocess.run(["node", str(HERE / "registry.mjs"), str(root), str(server["pid"]), str(server["port"])],
-                            env={**os.environ, "T3CODE_HOME": str(root)}, capture_output=True, timeout=65)
-    require(result.returncode == 0, "Could not read the stock T3 registry")
+    try:
+        result = subprocess.run(["node", str(HERE / "registry.mjs"), str(root), str(server["pid"]), str(server["port"])],
+                                env={**os.environ, "T3CODE_HOME": str(root)}, capture_output=True, timeout=65)
+    except subprocess.TimeoutExpired:
+        result = None
+    if result is None or result.returncode != 0:
+        raise RegistryUnavailable("Could not read the stock T3 registry")
     state = json.loads(result.stdout)
     require(state.get("enabled") is True and state.get("problem") is False,
             "T3 reported a workflow definition problem")
@@ -93,9 +101,16 @@ def confirmed(root, server, entries, *, previous=None, publishing=False):
     """Compare the live registry, including triggers. A CLI write is never a receipt."""
     names = labels(entries.values())
     triggers = sorted(t for row in entries.values() for t in row["triggers"])
-    deadline = time.monotonic() + 40
+    deadline = time.monotonic() + (120 if publishing else 40)
     while True:
-        state = registry(root, server)
+        try:
+            state = registry(root, server)
+        except RegistryUnavailable:
+            # A busy computer can delay the answer. The files are in place, so ask again.
+            if not publishing or time.monotonic() >= deadline:
+                raise
+            time.sleep(2)
+            continue
         if (state["names"] == names and state["triggered"] == triggers
                 and (previous is None or state["revision"] > previous)):
             return state["revision"]

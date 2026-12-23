@@ -7,7 +7,7 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 //
 // Reports (~/.t3/workflow-reports-spec.md), classified:
 //   report  note, level done on pass and failed on fail or precondition. Journaled as `note/report` (lib/report1.ts),
-//           never sent to a thread. Callers that need the result read the run result or their `invoke` value.
+//           never sent to a thread. In the inbox only when a standalone run did not pass. Callers that need the result read the run result or their `invoke` value.
 //   There are no asks and no wakes, so a run sends no thread message on any path.
 //
 // Payload (ValidateAtShaPayload):
@@ -20,6 +20,7 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 //   ownerThread? string   T3 thread that owns the run (tagged `owner:<thread>`). Since version 16 it gets no message:
 //                         the result is a note (below) and callers read the run result
 //   project?     string   T3 project id or folder for the failure-triage agent (default is the registered scratch project)
+//   invoked?     boolean  the calling workflow reads the result, so a failure stays out of the inbox
 //   timeoutMinutes? number  diagnostic threshold only (default 180). Elapsed time never stops or fails the check: past
 //                         this many minutes the supervisor samples its progress (see `progress`). The name is kept so
 //                         callers that still pass it (pr-drive passed 360) keep working; callers should omit it.
@@ -68,7 +69,7 @@ import { t3home } from "./lib/worker-v1.ts";
 import { DRONE_RUN } from "./lib/drone1.ts";
 import { join } from "node:path";
 import { createParser, logTail, masksExit, slug, verdictOf } from "./lib/vas4-pure.ts";
-import { note } from "./lib/report1.ts";
+import { note, noteText } from "./lib/report1.ts";
 
 const { workflow, step, tracking, title, tags, within, stop } = safeRuntime(T3);
 const NAME = "validate-at-sha";
@@ -80,6 +81,7 @@ export const ValidateAtShaPayload = Schema.Struct({
   command: Schema.String,
   label: Schema.optional(Schema.String),
   ownerThread: Schema.optional(Schema.String),
+  invoked: Schema.optional(Schema.Boolean),
   project: Schema.optional(Schema.String),
   timeoutMinutes: Schema.optional(Schema.Number),
 });
@@ -325,7 +327,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 20,
+    version: 21,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.
@@ -468,20 +470,19 @@ export const validateAtSha = workflow(
 
     {
       const counts = (c: typeof ran.tests, what: string) => (c ? `${what} ${c.passed}/${c.total} passed, ${c.failed} failed, ${c.skipped} skipped` : `${what}: no summary in log`);
-      const lines = [
-        `${label} at ${p.sha.slice(0, 12)}: ${result.verdict.toUpperCase()}`,
-        ...result.reasons.map((r) => `- ${r}`),
-        `HEAD ${ran.head.slice(0, 12)}, clean ${ran.clean}${ran.cleanAfter === false ? " (dirty after the run)" : ""}, exit ${ran.exitCode ?? "none"}`,
-        `${counts(ran.tests, "tests")}; ${counts(ran.tasks, "tasks")}`,
-        ...(ran.progress ? [`ran ${ran.progress.elapsedMinutes} min, past the ${ran.progress.thresholdMinutes} min diagnostic threshold (not a failure); longest stretch with no output or CPU: ${ran.progress.longestQuietMinutes} min`] : []),
-        ...(ran.leftoversStopped ? [`processes the check left running after it ended were stopped`] : []),
-        ...(ran.logPath ? [`log: ${ran.logPath}`] : []),
-        ...(triage ? [`triage: ${triage.summary ?? ""}`, ...(triage.failingTests ?? []).slice(0, 20).map((x) => `  failing: ${x}`), ...(triage.errors ?? []).slice(0, 10).map((x) => `  error: ${x}`)] : []),
-        ...(triageError ? [`triage failed: ${triageError}`] : []),
-      ];
-      // The server truncates step results over 8,000 JSON characters; keep the note well under that.
-      const text = lines.join("\n");
-      yield* note({ workflow: NAME, runId: run.id, step: "report", ...(p.ownerThread ? { thread: p.ownerThread } : {}) }, text.length > 6000 ? `${text.slice(0, 5990)}\n…` : text, result.verdict === "pass" ? "done" : "failed");
+      const at = `${label} at ${p.sha.slice(0, 10)}`;
+      // Triage is agent output and stays in its own step. pr-drive and an owner thread read the run's result themselves.
+      const standalone = !p.invoked && !p.ownerThread;
+      yield* note({ workflow: NAME, runId: run.id, step: "report", ...(p.ownerThread ? { thread: p.ownerThread } : {}), inbox: result.verdict !== "pass" && standalone }, noteText(
+        result.verdict === "pass" ? `Validation passed: ${at}` : result.verdict === "fail" ? `Fix the failed validation: ${at}` : `Check the unconfirmed validation: ${at}`,
+        ...result.reasons.map((r) => `- ${r.slice(0, 500)}`),
+        `- HEAD ${ran.head.slice(0, 12)}, clean ${ran.clean}${ran.cleanAfter === false ? " (dirty after the run)" : ""}, exit ${ran.exitCode ?? "none"}`,
+        `- ${counts(ran.tests, "tests")}; ${counts(ran.tasks, "tasks")}`,
+        ran.progress && `- ran ${ran.progress.elapsedMinutes} min, past the ${ran.progress.thresholdMinutes} min diagnostic threshold (not a failure); longest stretch with no output or CPU: ${ran.progress.longestQuietMinutes} min`,
+        ran.leftoversStopped && "- processes the check left running after it ended were stopped",
+        triageError && "- the failure triage did not finish",
+        ran.logPath && `\nLog: ${ran.logPath}`,
+      ), result.verdict === "pass" ? "done" : "failed");
     }
     const passed = ran.verdict === "pass";
     const unconfirmed = ran.verdict === "precondition" ||
