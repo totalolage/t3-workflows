@@ -1,0 +1,36 @@
+runtime/audit/WORKFLOWS.md
+  h_7a529c697c9be7 3-4,7
+runtime/audit/runtime.json
+  h_7a529c697c9be7 2,4,10,19,42
+runtime/await-release-v2.ts
+  h_7a529c697c9be7 449
+runtime/conversation-watch-v2.ts
+  h_7a529c697c9be7 123,637-638
+runtime/lib/exangelos.ts
+  h_7a529c697c9be7 3-4
+runtime/lib/operation-exec-v2.ts
+  h_7a529c697c9be7 1-5,8-12,17,28-35,45-48
+runtime/subscription-control.ts
+  h_7a529c697c9be7 270
+runtime/test/await-release.test.mjs
+  h_7a529c697c9be7 21,48,63
+runtime/test/flows.test.mjs
+  h_7a529c697c9be7 1,69,71,80,93,108,121,131,141,159,166,182,196,207,218,227,243,253,267,274,293,303,309,330,341,352,370,382,392,408,415,424,438,447,454,462,465,477,503,510,518,529,543,549,555,565,571,576,584,596,615,628,640,653,661,674,682,689,703,711,736,754,762,784,797,802,813,827,837,849,872,949,985,1009,1012,1130,1160,1194,1233,1298,1385,1399,1424,1434,1462,1524,1532,1552,1565,1581,1604,1639,1663,1689,1710,1726,1736,1767,1789,1799,1820,1846,1869-1874,1894,1906,1920,1931,1948,1958-1959,1989,2011-2014
+runtime/test/pending-batch.test.mjs
+  h_7a529c697c9be7 31,67
+runtime/test/reconnect.test.mjs
+  h_7a529c697c9be7 264-293
+sources.json
+  h_7a529c697c9be7 2,5-6,8,14,23,46,54,58,64,67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5ae1875658f84f2f7ae962ca33ec5a98c7de749b",
+  "prompts": {},
+  "humans": {
+    "h_7a529c697c9be7": {
+      "author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
