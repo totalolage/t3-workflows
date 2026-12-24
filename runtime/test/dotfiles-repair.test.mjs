@@ -21,8 +21,8 @@ test("only meaningful changes and repairs surface", async () => {
   T3.step = (name, opts, effect) => step(name, opts,
     name === "reconcile" ? Effect.succeed(result) : effect);
   await import("../dotfiles-repair.ts");
-  assert.deepEqual([...versions.keys()], [9]);
-  const body = versions.get(9);
+  assert.deepEqual([...versions.keys()], [10]);
+  const body = versions.get(10);
   async function check(value, kind) {
     globalThis.__LOG = [];
     result = value;

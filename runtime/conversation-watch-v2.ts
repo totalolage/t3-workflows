@@ -7,7 +7,7 @@ import { droneAgent } from "./lib/drone1.ts";
 import { acknowledge, persistBatch } from "./lib/pending-v1.ts";
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
-// Conversation-watch v19. Exangelos supplies events and T3 classifies their excerpts.
+// Exangelos supplies events and T3 classifies their excerpts.
 // Records its situation in plain words (lib/status1.ts), only from results already journaled. A person's pause is not a
 // status: the subscription shows it. The announce note stays: topic tooling reads it.
 // Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch with no resume, renew or replacement until a
@@ -46,6 +46,7 @@ const { workflow, tracking, wait, sleep, title, tags, stop, skip, store } = safe
 const RETRY = { times: 4, schedule: Schedule.exponential("10 seconds") };
 const NAME = "conversation-watch";
 const MAX_WAKES = 2000;
+const UNSORTED = "These new messages could not be sorted. Check whether any of them concerns this thread and ignore the rest.";
 
 const HoursSchema = Schema.Struct({
   days: Schema.Array(Schema.Number), // 0 = Sunday
@@ -94,7 +95,7 @@ const routes = (id: string) => Effect.gen(function* () {
 // Older parents reference this name. Keep the name closed to new requests while
 // their original, version-pinned handlers drain on online installations.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 10, payload: Schema.Struct({}),
+  version: 11, payload: Schema.Struct({}),
 }, Effect.fn(function* () {
   const status = createStatus("Conversation watch");
   yield* status("done", "Incoming messages no longer create reminders");
@@ -203,6 +204,15 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   let current = sub.id;
   let recoveries = 0;
   let warned = "";
+  // An interrupted subscription continues where it stopped, so its messages only arrive late. A replacement reports
+  // nothing older than itself: only a person can find those. Ask once until a message arrives (see absorb).
+  let replacedTold = false;
+  const replacedNote = (name: string) => {
+    const first = !replacedTold;
+    replacedTold = true;
+    return gapNote(name, noteText(`Check ${aboutOf(p)} yourself: messages may have been missed`, link, "",
+    `The subscription ended and was replaced by ${current}, which cannot report earlier messages. The watch continues.`), first);
+  };
   const handled = new Map<string, number>();
   let batch: Array<Excerpt & { source: string }> = [];
   let retireNo = 0;
@@ -268,14 +278,18 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       status, project: p.project ?? scratchProject(), title: `Classify ${service(p.connector)} updates`, brief, returns: TopicResult,
     });
     recent = [...recent, ...batch.map(event => event.summary.slice(0, 800))].slice(-12);
-    if (result.outcome !== "done") {
-      // Nothing sorts this batch again, so a match in it reaches nobody. Say so once per watch.
+    const unsorted = result.outcome !== "done";
+    if (unsorted && !shared) {
+      // Nothing sorts this batch again and no thread is subscribed. Say so once per watch.
       yield* gapNote(`classifier-failed-${name}`, noteText(`Check ${aboutOf(p)} yourself: new messages were not sorted`, link, "",
         "The new messages could not be classified. The original batch is in the journal."), !unsortedTold);
       unsortedTold = true;
       return false;
     }
-    const matches = resolveMatches(batch, result.value.matches, topics.length);
+    // Nothing sorts a failed batch again, so every subscribed thread gets its messages and decides for itself.
+    const matches = unsorted
+      ? topics.flatMap((_, topic) => batch.map((e, event) => ({ topic, event, summary: e.summary.replaceAll("\0", " ").toWellFormed(), uncertain: false })))
+      : resolveMatches(batch, result.value.matches, topics.length);
     let delivered = false;
     for (const [index, topic] of topics.entries()) {
       const updates = new Map<string, string>();
@@ -301,7 +315,8 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
         continue;
       }
       let part = 0;
-      for (const { sources, text } of deliveryParts(updates)) {
+      for (const { sources, text: messages } of deliveryParts(updates)) {
+        const text = (unsorted ? UNSORTED + "\n\n" : "") + messages;
         const suffix = ++part === 1 ? "" : `-part-${part}`;
         const slug = `topic-deliver-${name}-${index}${suffix}`;
         const outcome = yield* queueMatch(slug, {
@@ -348,6 +363,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       batch = batch.concat(kept);
       if (kept.length) yield* situation("working", "Collecting new messages");
       recoveries = 0;
+      replacedTold = false;
       if (t.ack) yield* persistBatch(at, wake.subscription, t.through, t.fresh);
       if (t.ack) yield* acknowledge(at, wake.subscription, p.until,
         step(`ack-${at}`, { reconnect: true, returns: Schema.Void, retry: RETRY }, ack(wake.subscription, t.through)),
@@ -445,7 +461,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       recoveries++;
       current = health.value.id;
       warned = "";
-      if (!isCancelled(action)) yield* gapNote(`recovered-${i}`, noteText(missing, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`), false);
+      if (!isCancelled(action)) yield* replacedNote(`recovered-${i}`);
     }
     if (isCancelled(action)) {
       // A person (or a session) cancelled this watch: record it so no path of this run subscribes again, say so once,
@@ -501,9 +517,11 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     }
     if (health.outcome === "done" && action === "recovered") {
       recoveries++;
+      const replaced = health.value.id !== current;
       current = health.value.id;
       warned = "";
-      yield* gapNote(`recovered-${i}`, noteText(missing, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`), false);
+      if (replaced) yield* replacedNote(`recovered-${i}`);
+      else yield* gapNote(`recovered-${i}`, noteText(missing, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`), false);
       continue;
     }
     const outage = action.startsWith("outage:");
@@ -536,6 +554,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV23 = workflow(NAME, {
-  version: 23, payload: Payload, onEnd,
+export const conversationWatchV24 = workflow(NAME, {
+  version: 24, payload: Payload, onEnd,
 }, body);

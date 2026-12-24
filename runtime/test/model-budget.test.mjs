@@ -667,6 +667,32 @@ test("fallbackUnsentOnly: a usage limit in the middle asks and never starts the 
   await assert.rejects(h.agent.try("fix",{...claudeDrone(f),fallbackUnsentOnly:true}).run(),/Stopped at the quota decision/);
   assert.deepEqual([h.turns,h.decisions],[["fix"],["budget/recovery/fix"]]);
 });
+for (const refusal of ["quota","relay, then quota"]) for (const last of ["Keep stopped","resume"])
+test(`fallbackUnsentOnly: a turn resumed after a limit and refused by ${refusal} asks again, then ${last}`, async t => {
+  const f=fixture(t); f.arm();
+  let asked=0, at=100000;
+  const later=left=>{f.tick(2); at+=2; f.write(f.quota,{data:{Claude:{weekly:[80,160000,at],"5h":[left,100600,at]},Codex:{weekly:[80,160000,at]}}});};
+  const bodies=[];
+  const h=harness(f,{failFirst:true,answer:data=>{
+    bodies.push(data.data.body);
+    if (asked++) {later(70); return data.choices[last==="resume" ? 1 : 0];}
+    later(refusal==="quota" ? 3 : 70);
+    return data.choices[1];
+  }});
+  const send=h.host.agent.try;
+  h.host.agent.try=(name,options)=>refusal!=="quota" && name==="fix/quota-resume-1"
+    ? Effect.sync(()=>{h.turns.push(name+" refused"); later(3); return {outcome:"failed",reason:"refused"};}) : send(name,options);
+  const run=guardedAgent(h.host,f.gate).try("fix",{...claudeDrone(f),fallbackUnsentOnly:true}).run();
+  const [turns,again]=refusal==="quota" ? [["fix"],"fix/quota-resume-1"]
+    : [["fix","fix/quota-resume-1 refused"],"fix/quota-resume-1/admission-retry-1"];
+  if (last==="resume") {
+    assert.equal((await run).outcome,"done");
+    turns.push("fix/quota-resume-2");
+    assert.equal(JSON.parse(h.journal.get("budget/admit/fix/quota-resume-2")).model.instanceId,"claudeAgent","still the first model");
+  } else await assert.rejects(run,/Stopped at the quota decision/);
+  assert.deepEqual([h.turns,h.decisions],[turns,["budget/recovery/fix","budget/recovery/"+again]]);
+  assert.match(bodies[1],/^Low, expired or stale Claude/);
+});
 test("an ordinary drone failure never starts a second model", async t => {
   const f=fixture(t); f.arm();
   const h=harness(f,{failFirst:true,failure:"provider_error"});

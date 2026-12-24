@@ -332,6 +332,9 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
     let retry: string | undefined;
     for (let n = 0; ; n++) {
       const base = n ? name + "/quota-resume-" + n : name;
+      // n counts the resumes a person approved after a quota stop. With fallbackUnsentOnly that stop was a limit in the
+      // middle of the work, so from then on no start may move to the other model, which does not know what is done.
+      const task = n && options.fallbackUnsentOnly ? { ...options, fallback: undefined } : options;
       let result: any, step = base;
       const reported = new Set<string>();
       // Totals count finished sleeps from journaled decisions only, so a replay
@@ -341,7 +344,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       for (let k = 0; ; k++) {
         step = k ? base + "/admission-retry-" + k : base;
         for (let i = 1; ; i++) {
-          result = yield* attempt(step, options, i, retry);
+          result = yield* attempt(step, task, i, retry);
           if (!result.delay) break;
           if (result.peer && !reported.has(result.detail)) {
             reported.add(result.detail);
@@ -398,7 +401,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       // quota stop stays in the ledger as evidence until the next disarm.
       // With fallbackUnsentOnly a limit in the middle of the work asks instead: the other model would start over without
       // knowing what is already done.
-      if (options.fallback && !(result.failure && options.fallbackUnsentOnly)) {
+      if (task.fallback && !(result.failure && options.fallbackUnsentOnly)) {
         return yield* dispatch(optional)(name + "/fallback", { ...input, model: input.fallback, fallback: undefined });
       }
       if (result.failure && options.quotaRecovery === false)
