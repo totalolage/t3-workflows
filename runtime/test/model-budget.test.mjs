@@ -159,7 +159,7 @@ function harness(f, opts={}) {
     agent:{try:(name,options)=>Effect.sync(()=>{
       const a=JSON.parse(journal.get("budget/admit/"+name));
       assert.equal(options.runtimeMode,"auto");
-      assert.ok(!("fallback" in options),"T3 never sees the fallback choice");
+      assert.ok(!("fallback" in options || "fallbackUnsentOnly" in options),"T3 never sees the fallback choice");
       assert.equal(options.environment,f.peer);
       const args=f.admit(a);
       assert.equal(options.brief,args.message);
@@ -653,6 +653,19 @@ test("a confirmed usage limit during a drone turn moves to Luna once", async t =
   assert.deepEqual(f.read().blocked.map(b=>[b.step,b.provider]),[["sort","claudeAgent"]]);
   assert.deepEqual(f.read().active,[]);
   assert.equal(f.read().failedAt.claudeAgent,100000);
+});
+test("fallbackUnsentOnly: a start that quota refuses moves to the fallback", async t => {
+  const f=fixture(t); f.arm();
+  f.write(f.quota,{data:{Claude:{...f.windows,"5h":[3,100300,100000]},Codex:{weekly:f.windows.weekly}}});
+  const h=harness(f);
+  assert.equal((await h.agent.try("fix",{...claudeDrone(f),fallbackUnsentOnly:true}).run()).outcome,"done");
+  assert.deepEqual([h.turns,h.decisions],[["fix/fallback"],[]]);
+});
+test("fallbackUnsentOnly: a usage limit in the middle asks and never starts the fallback", async t => {
+  const f=fixture(t); f.arm();
+  const h=harness(f,{failFirst:true});
+  await assert.rejects(h.agent.try("fix",{...claudeDrone(f),fallbackUnsentOnly:true}).run(),/Stopped at the quota decision/);
+  assert.deepEqual([h.turns,h.decisions],[["fix"],["budget/recovery/fix"]]);
 });
 test("an ordinary drone failure never starts a second model", async t => {
   const f=fixture(t); f.arm();

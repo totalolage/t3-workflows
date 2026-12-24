@@ -285,7 +285,7 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       if (record.token !== decision.token || record.step !== name)
         return yield* halt(name,"Model receipt did not match its reservation.",true);
       const canDispatch = acquired?.token === record.token || (yield* Effect.sync(() => gate.mayRejoin(record)));
-      const { runtimeMode, interactionMode, workspace, notAfter, quotaRecovery, fallback, ...task } = options;
+      const { runtimeMode, interactionMode, workspace, notAfter, quotaRecovery, fallback, fallbackUnsentOnly, ...task } = options;
       const opts = record.thread
         ? { ...task, brief: options.brief + marker(record.nonce), thread: { threadId: record.thread, environment: record.peer } }
         : { ...task, brief: options.brief + marker(record.nonce), model: record.model, project: record.project,
@@ -396,7 +396,9 @@ export function guardedAgent(host: typeof T3, gate = budget(t3home()), status?: 
       // Only an unsent start or a confirmed usage limit gets here, never a relay
       // refusal. The limited thread cannot resume by itself on the worker. Its
       // quota stop stays in the ledger as evidence until the next disarm.
-      if (options.fallback) {
+      // With fallbackUnsentOnly a limit in the middle of the work asks instead: the other model would start over without
+      // knowing what is already done.
+      if (options.fallback && !(result.failure && options.fallbackUnsentOnly)) {
         return yield* dispatch(optional)(name + "/fallback", { ...input, model: input.fallback, fallback: undefined });
       }
       if (result.failure && options.quotaRecovery === false)
