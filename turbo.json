@@ -20,6 +20,7 @@
       "dependsOn": [
         "test:admission",
         "test:admission-retry",
+        "test:agent-limits",
         "test:await-release",
         "test:conversation-context",
         "test:conversation-delivery",
@@ -69,6 +70,15 @@
       "inputs": [
         "runtime/**",
         ".test/previous/**"
+      ]
+    },
+    "test:agent-limits": {
+      "inputs": [
+        "runtime/test/agent-limits.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
       ]
     },
     "test:await-release": {

@@ -98,6 +98,10 @@ export function install({ liveRegistry = false } = {}) {
       shortCircuit: true,
       url: "data:text/javascript,export const registry=()=>new Set()",
     };
+    if (specifier.endsWith("/agent-limits-v1.ts")) return {
+      shortCircuit: true,
+      url: "data:text/javascript,export const limitedAgent=host=>host.agent",
+    };
     if (specifier.endsWith("/model-budget-v1.ts")) return {
       shortCircuit: true,
       url: "data:text/javascript,export const guardedAgent=host=>host.agent,beforeThreadCommand=()=>{}",

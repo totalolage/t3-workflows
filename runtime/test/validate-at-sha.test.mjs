@@ -463,6 +463,9 @@ test("V15 the triage agent has no time limit", async () => {
   const a = r.log.find((l) => l.kind === "agent" && l.name === "triage");
   assert.ok(a);
   assert.equal(a.timeout, undefined);
+  // It may start for half an hour. After that the result goes out without it.
+  assert.equal(a.notAfter, r.log.find((l) => l.name === "triage-deadline").value);
+  assert.ok(a.notAfter >= 1_800_000_000_000 + 30 * 60_000);
   assert.equal(a.project, join(HOME, ".t3", "scratch"));
   assert.equal(a.model.instanceId, "claudeAgent");
 });

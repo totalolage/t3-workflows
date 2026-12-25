@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { beforeEach, mock, test } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
-import { queueOwner } from "../conversation-watch-support/owner-queue.ts";
+import { openTicketThread, queueOwner, settleThread } from "../conversation-watch-support/owner-queue.ts";
 import { ownerWakeKey, wakeOwner } from "../lib/owner-wake-v1.ts";
 
 const PORT = 41999;
@@ -129,6 +129,79 @@ test("queues exactly one fixed command and revokes the session", async t => {
     assert.deepEqual(seen.urls, [`ws://127.0.0.1:${PORT}/ws?orchestrationProtocol=2&wsTicket=TICKET%2FSECRET`]);
     assert.equal(seen.closed, 1);
   }
+});
+
+test("settles one thread as it stood and revokes the session", async t => {
+  const f = fixture(t);
+  const seen = transport();
+  assert.equal(await settleThread(OWNER, "run:1"), undefined);
+  const { commandId, ...payload } = seen.requests[0].payload;
+  assert.deepEqual([seen.requests.length, payload], [1, { type: "thread.settle", threadId: OWNER, expectedLatestRunId: "run:1" }]);
+  assert.match(commandId, /^command:agent-limits:[0-9a-f-]{36}$/);
+  revoked(f);
+  const silent = error => error.message === "Thread could not be settled" && error.cause === undefined;
+  transport({ reply: () => ({ _tag: "Exit", exit: { _tag: "Failure", cause: "SYNTHETIC" } }) });
+  await assert.rejects(settleThread(OWNER, "run:1"), silent);
+  for (const args of [["-x", "run:1"], [OWNER, ""], [OWNER, undefined]]) await assert.rejects(settleThread(...args), silent);
+});
+
+const TICKET = { ticket: "ABC-12", project: OWNER, title: "ABC-12: Synthetic", text: TEXT, model: { instanceId: "provider", model: "model", options: [{ id: "effort", value: "medium" }] } };
+const launched = request => success({ threadId: request.payload.threadId, projection: {}, resumed: false });
+const unopened = promise => assert.rejects(promise, error => error.message === "The ticket's thread was not confirmed" && error.cause === undefined);
+
+test("opens a ticket's thread with one fixed request, and every repeat is the same request", async t => {
+  const f = fixture(t);
+  const seen = transport({ reply: launched });
+  let checks = 0;
+  // Whatever else a caller adds, such as a group or another server, is not sent.
+  await openTicketThread({ ...TICKET, group: "Workflows", environment: "other", threadId: "x" }, () => { checks++; });
+  assert.deepEqual(seen.requests, [{
+    _tag: "Request", id: "1", tag: "orchestration.launchThread", headers: [],
+    payload: {
+      commandId: "command:workflow-ticket:ABC-12", threadId: "workflow-ticket:ABC-12", projectId: OWNER, title: "ABC-12: Synthetic", generateTitle: false,
+      modelSelection: TICKET.model, runtimeMode: "full-access", interactionMode: "default", workspaceStrategy: { type: "root" }, creationSource: "server",
+      initialMessage: { messageId: "message:workflow-ticket:ABC-12", text: TEXT, attachments: [] },
+    },
+  }]);
+  revoked(f);
+  await openTicketThread(TICKET, () => { checks++; });
+  assert.deepEqual(seen.requests[1], seen.requests[0]);
+  // Another title or text still names the same thread.
+  await openTicketThread({ ...TICKET, title: "ABC-12: Renamed", text: "Other" }, () => { checks++; });
+  const ids = ({ payload }) => [payload.commandId, payload.threadId, payload.initialMessage.messageId];
+  assert.deepEqual(ids(seen.requests[2]), ids(seen.requests[0]));
+  assert.equal(checks, 3);
+});
+
+test("a ticket's thread counts as opened only when T3 names that thread", async t => {
+  fixture(t);
+  for (const reply of [
+    () => success({ sequence: 7 }), () => success({ threadId: "another" }), () => success(null),
+    () => ({ _tag: "Exit", exit: { _tag: "Failure", cause: "SYNTHETIC" } }), () => ({ _tag: "Defect" }), () => "close",
+  ]) {
+    transport({ reply });
+    await unopened(openTicketThread(TICKET, () => {}));
+  }
+  // And a launch reply does not confirm a queued message.
+  transport({ reply: () => success({ threadId: OWNER }) });
+  await failed(queueOwner(OWNER, ID, TEXT));
+});
+
+test("no ticket thread is opened once it is not needed, or for unsafe input", async t => {
+  const f = fixture(t);
+  const seen = transport({ reply: launched });
+  await unopened(openTicketThread(TICKET, () => { throw Error("SYNTHETIC"); }));
+  assert.equal(seen.requests.length, 0);
+  revoked(f);
+  const calls = f.calls().length;
+  for (const wrong of [
+    ...["", "abc-12", "ABC-0", "ABC-12\n", "ABC-12'", "ABC", null].map(ticket => ({ ticket, title: `${ticket}: Synthetic` })),
+    ...["", "project", `${OWNER} `, null].map(project => ({ project })),
+    ...["Synthetic", "ABC-123: Synthetic", "ABC-12: a\nb", "ABC-12: " + "a".repeat(200), null].map(title => ({ title })),
+    ...["", "/logout", "$skill", "a\0b", "\ud800", "a".repeat(32_001), null].map(text => ({ text })),
+    ...[undefined, {}, { ...TICKET.model, model: "" }, { ...TICKET.model, options: undefined }].map(model => ({ model })),
+  ]) await unopened(openTicketThread({ ...TICKET, ...wrong }, () => {}));
+  assert.equal(f.calls().length, calls);
 });
 
 test("a replay sends identical identifiers", async t => {

@@ -5,6 +5,7 @@
   "scripts": {
     "test:admission": "cd runtime && node --test --test-reporter=spec test/admission.test.mjs",
     "test:admission-retry": "cd runtime && node --test --test-reporter=spec test/admission-retry.test.mjs",
+    "test:agent-limits": "cd runtime && node --test --test-reporter=spec test/agent-limits.test.mjs",
     "test:await-release": "cd runtime && node --test --test-reporter=spec test/await-release.test.mjs",
     "test:conversation-context": "cd runtime && node --test --test-reporter=spec test/conversation-context.test.mjs",
     "test:conversation-delivery": "cd runtime && node --test --test-reporter=spec test/conversation-delivery.test.mjs",

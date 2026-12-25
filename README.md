@@ -11,11 +11,11 @@ Reusable T3 workflow definitions for macOS. This package is opt-in. Stow ignores
 | `conversation-watch` | Explicit Slack or Teams watch with a topic and optional owner | One read-only Drone turn per batch of new messages. Matches go to each subscribed owner in bounded batches. Empty waits, notices, outages and deadlines cannot initiate discovery. |
 | `await-release` | Explicit GitHub tag, branch, release or Jira watch | Never. Code verifies the requested evidence. The owner thread is woken once with the release or the end of the watch, and the follow-up brief. |
 | `operation-watch` and `operation-check` | Five-minute local inventory and due checks | Never. Code measures progress of specific operations. A possible stall is visible on the check. |
-| `validate-at-sha` | Trusted caller provides a command, worktree and commit | One analysis of an actual failed validation. Checks run under a lock and reattach on replay. A check that did not pass wakes the owner thread once. |
+| `validate-at-sha` | Trusted caller provides a command, worktree and commit | One analysis of an actual failed validation, by an agent on this server that has half an hour to start. Checks run under a lock and reattach on replay. A check that did not pass wakes the owner thread once. |
 | `dotfiles-repair` | Manual, with an explicit store opt-in | Never. Checks the dotfiles subagents installer and repairs local links when safe. |
 | `subscription-control` | A signed-in local panel submits a specific revision and target | Never. A bounded local request applies a user-selected Exangelos change. |
 
-Reports and status records remain passive. Two event-driven deliveries can wake an owner thread: a [conversation match](runtime/conversation-watch-support/delivery.ts) and an [awaited result](runtime/lib/owner-wake-v1.ts). The core rule is **zero agent polling**. Never launch a model to see whether work happened, check quota, retry a failed lookup, or read a missed conversation. Use Exangelos events or explicit deterministic checks. Keep work policies, account identifiers, saved connector data and project defaults outside this package.
+Reports and status records remain passive. Two event-driven deliveries can wake an owner thread: a [conversation match](runtime/conversation-watch-support/delivery.ts) and an [awaited result](runtime/lib/owner-wake-v1.ts). An overlay can also [open the one thread that owns a ticket](runtime/conversation-watch-support/owner-queue.ts) after a person approved that work. Its IDs follow from the ticket, so a repeat never opens a second one. The core rule is **zero agent polling**. Never launch a model to see whether work happened, check quota, retry a failed lookup, or read a missed conversation. Use Exangelos events or explicit deterministic checks. Keep work policies, account identifiers, saved connector data and project defaults outside this package.
 
 ### Conversation matches
 
@@ -85,7 +85,12 @@ The engine and model controls are separate. A migrated installation also retains
 
 1. Leave model admission closed. Check the retirement hold before starting work. A fresh installation has an empty registry. With a hold, current runs skip and retired IDs cannot run again. For a one-time migration, verify terminal states, cleanup, leases and connector state with the original reviewed retirement release. Only that release’s `accept-retirement` command, run from its verified runtime or retained backup with the same primary home, can release the hold. Never edit the registry or manufacture a receipt.
 2. Run `check` again. `arm` is an explicit separate decision. A fresh setup never arms itself. Ordinary thread recovery settings stay unchanged.
-3. `disarm` closes new dispatches and revokes pending quota approvals. It does not cancel an in-flight turn. `inspect` shows the recent reservation count, pending decisions and outstanding leases. After a failed or uncertain send, inspect the associated run and external effects. For a terminal parent with an idle worker, `release <lease>` can clear that specific reservation while disarmed. A later `arm` repeats preflight.
+3. `disarm` covers only the agent steps that need a permit. It closes their new dispatches and revokes pending quota approvals. It does not cancel an in-flight turn. `inspect` shows the recent reservation count, pending decisions and outstanding leases. After a failed or uncertain send, inspect the associated run and external effects. For a terminal parent with an idle worker, `release <lease>` can clear that specific reservation while disarmed. A later `arm` repeats preflight.
+
+`disarm` does not cover the failure analysis in [validate-at-sha](runtime/validate-at-sha.ts), its agent step `triage`. That step runs on the main server without a permit.
+
+- To keep it from starting, turn Workflows off on the main server under Settings → Labs → Workflows. This holds every workflow on that server. New runs are refused. Open runs wait and go on when Workflows is on again.
+- To stop an analysis that already runs, cancel its run with `t3 workflow cancel <run>` while Workflows is still on. This also ends the agent's turn. Turning Workflows off does not. The turn then works on to its end, and if it meets a usage limit, T3 can resume it at the reset even though Workflows is off.
 
 The worker disables automatic quota recovery, fallback and idle compaction. The loopback relay admits only the exact first request for a journaled permit, including the workflow, step, brief, provider, project and worker. The permit is spent before forwarding. Native retries, structured-output corrections and ambiguous sends cannot spend it twice. This protects the workflow dispatch path. An agent's tools and user-provided shell commands remain trusted. Never put model CLIs, nested agents or scheduling into a validation command or a brief.
 
@@ -119,6 +124,8 @@ A quota stop can present a Desktop question. Check partial work, then choose to 
 ## Laptop sleep and reconnects
 
 A powered-off machine cannot receive events. When T3 restarts, the journal retains finished work and pending waits. Exangelos supplies retained events. A missing interval is a coverage gap, and the absence of an event proves nothing about that interval.
+
+Use [`limitedAgent`](runtime/lib/agent-limits-v1.ts) for an agent on this T3 server. A new thread has to name its model. It handles a usage limit inside the run: it settles the limited threads, sleeps until the reset and continues the thread that did the work. Every result has a `receipt` that tells whether the turn was never sent, was sent with an unknown outcome, or finished, and in which thread. `validate-at-sha` uses it for its failure analysis. T3 starts a failed step once more by itself, so move only steps that are safe to start twice.
 
 Use [the reconnect helper](runtime/lib/reconnect-v1.ts) through `safeRuntime(T3).step` for a read or a request whose ownership and previous result can be checked on every attempt. For example, inside a workflow body with an existing lookup Effect, use
 

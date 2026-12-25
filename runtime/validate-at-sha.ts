@@ -67,12 +67,13 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { t3home } from "./lib/worker-v1.ts";
 import { DRONE_RUN } from "./lib/drone1.ts";
+import { limitedAgent } from "./lib/agent-limits-v1.ts";
 import { join } from "node:path";
 import { createParser, logTail, masksExit, slug, verdictOf } from "./lib/vas4-pure.ts";
 import { note, noteText } from "./lib/report1.ts";
 import { wakeOwner } from "./lib/owner-wake-v1.ts";
 
-const { workflow, step, tracking, title, tags, within, stop } = safeRuntime(T3);
+const { workflow, step, title, tags, within, stop } = safeRuntime(T3);
 const NAME = "validate-at-sha";
 const POOL = "validate-at-sha";
 
@@ -152,6 +153,7 @@ export const ValidateAtShaResult = Schema.Struct({
 // run's pool place back early; it checks HEAD and cleanliness under that lock, starts the diagnostic clock then, and writes
 // exit.json only after the check's whole process group is gone. This step only polls files: a replayed step
 // reattaches to the job recorded in job.json and never starts a second supervisor.
+const TRIAGE_WAIT_MS = 30 * 60_000;
 const SUPERVISOR = fileURLToPath(new URL("./lib/vas-supervisor.mjs", import.meta.url));
 const ROOT = join(t3home(), "validate-at-sha");
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; } };
@@ -328,7 +330,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 24,
+    version: 25,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.
@@ -394,7 +396,6 @@ export const validateAtSha = workflow(
 
     // The label may be a command or contain a private path. Keep it in the detailed report.
     const status = createStatus("Validation");
-    const { agent } = tracking(status);
     yield* status("waiting", "Waiting for a validation slot");
     const ran = yield* within(
       POOL,
@@ -455,8 +456,12 @@ export const validateAtSha = workflow(
     if (ran.verdict === "fail" && ran.logPath && confirmedFailure) {
       const tail = yield* step("log-tail", { returns: Schema.String }, Effect.sync(() => existsSync(ran.logPath!) ? logTail(readTail(ran.logPath!, 120_000), 60_000) : "(no log)"));
       yield* status("working", "Investigating validation failures");
-      const t = yield* agent.try("triage", {
-        // Transient validation worktrees are not registered projects on the linked worker.
+      // The result is known already, so it waits at most this long for the triage to start.
+      const notAfter = yield* step("triage-deadline", { returns: Schema.Number }, Effect.sync(() => Date.now() + TRIAGE_WAIT_MS));
+      // It runs on this server. It only reads, so a second start by T3 does no harm.
+      const t = yield* limitedAgent(T3, run, status).try("triage", {
+        notAfter,
+        // Transient validation worktrees are not registered projects.
         project: p.project ?? join(t3home(), "scratch"),
         title: `Triage: ${label} @ ${p.sha.slice(0, 10)}`,
         // Reading a log tail and listing what failed is mechanical: a small model, never the project default.
