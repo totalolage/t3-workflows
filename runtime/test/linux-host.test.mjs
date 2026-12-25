@@ -248,12 +248,13 @@ function sharedTree(t) {
   put("lib/a.ts", "export const a = 1;\n");
   put("lib/nested/b.ts", "export const b = 2;\n");
   put("support/worker/run.mjs", "export {};\n");
+  put("conversation-watch-support/c.ts", "export {};\n");
   put("support/other.py", "print('unowned')\n");
   put("sample-alert-inbox.ts", "repo owned\n");
   put("sample-alert-inbox-lib/x.ts", "repo owned\n");
   put(".issue-pool-1/state.json", "{}\n");
   const baseline = {};
-  for (const path of ["lib/a.ts", "lib/nested/b.ts", "support/worker/run.mjs"])
+  for (const path of ["lib/a.ts", "lib/nested/b.ts", "support/worker/run.mjs", "conversation-watch-support/c.ts"])
     baseline[path] = createHash("sha256").update(readFileSync(join(root, path))).digest("hex");
   put("audit/runtime.json", JSON.stringify(baseline, null, 2) + "\n");
   return { root, put, baseline };

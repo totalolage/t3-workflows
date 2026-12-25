@@ -4,6 +4,7 @@ directories are touched."""
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -57,6 +58,7 @@ class Home(unittest.TestCase):
             "lib/runtime-v1.ts": "export const runtime = 1;\n",
             "lib/nested/helper.ts": "export const helper = 1;\n",
             "support/worker/control.mjs": "export {};\n",
+            "conversation-watch-support/sender.ts": "export {};\n",
             "support/dotfiles-repair.py": "print('package only')\n",
             "package-workflow.ts": "full package only\n",
             "audit/inventory.mjs": "",
@@ -135,11 +137,11 @@ class RuntimeInstall(Home):
         receipt = self.receipt()
         self.assertEqual(receipt["mode"], "runtime")
         self.assertEqual(sorted(receipt["files"]), [
-            "audit/check.mjs", "audit/runtime.json", "lib/nested/helper.ts", "lib/runtime-v1.ts",
+            "audit/check.mjs", "audit/runtime.json", "conversation-watch-support/sender.ts", "lib/nested/helper.ts", "lib/runtime-v1.ts",
             "support/worker/control.mjs"])
         self.assertTrue((self.safety / receipt["previous"]).is_dir())
         audit = json.loads((self.live / "audit/runtime.json").read_text())
-        self.assertEqual(sorted(audit), ["lib/nested/helper.ts", "lib/runtime-v1.ts", "support/worker/control.mjs"])
+        self.assertEqual(sorted(audit), ["conversation-watch-support/sender.ts", "lib/nested/helper.ts", "lib/runtime-v1.ts", "support/worker/control.mjs"])
         self.assertFalse((self.live / "package-workflow.ts").exists())
         self.assertFalse((self.live / "support/dotfiles-repair.py").exists())
         self.assertFalse((self.live / "audit/inventory.mjs").exists())
@@ -151,6 +153,30 @@ class RuntimeInstall(Home):
         self.assertEqual(stat.S_IMODE((self.safety / "installed.json").stat().st_mode), 0o600)
         self.assertEqual(pkg.config(self.data / "settings.json"),
                          {"workflowsEnabled": False, "autoResumeLimitedThreads": True})
+
+    def test_every_installed_module_finds_its_imports(self):
+        files = pkg.source_files(HERE / "runtime")
+        chosen, _ = pkg.runtime_selection(files)
+        for path, file in chosen.items():
+            for spec in re.findall(r"""(?:from|import\()\s*["'](\.[^"']+)["']""", file.read_text()):
+                target = os.path.normpath(os.path.join(os.path.dirname(path), spec))
+                self.assertIn(target, chosen, f"{path} imports {spec}")
+
+    def test_update_adds_a_folder_an_earlier_release_did_not_have(self):
+        with patch.object(pkg, "RUNTIME_SCOPES", ("lib", "support/worker")):
+            files, _ = pkg.select(self.package)
+            check = self.runtime / "audit/check.mjs"
+            new = check.read_text()
+            check.write_text(new.replace(", 'conversation-watch-support'", ""))
+            self.seal()
+            self.install()
+        self.assertFalse((self.live / "conversation-watch-support").exists())
+        check.write_text(new)
+        self.seal()
+        self.install()
+        self.assertIn("conversation-watch-support/sender.ts", self.receipt()["files"])
+        self.assertEqual(self.check().returncode, 0)
+        self.assert_owned_untouched()
 
     def test_idempotent_upgrade_backs_up_only_runtime_subtrees(self):
         self.install()

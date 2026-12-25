@@ -23,7 +23,7 @@ GENERATED = {"audit/runtime.json", "audit/WORKFLOWS.md"}
 TEST_OUTPUT = {"node_modules", ".turbo", ".test"}  # ignored folders of test.sh at the package root
 # A runtime-only installation owns exactly these paths in the workflow directory.
 # It leaves every other top-level workflow file and directory to its owner.
-RUNTIME_SCOPES = ("lib", "support/worker")
+RUNTIME_SCOPES = ("lib", "support/worker", "conversation-watch-support")  # lib imports the last one
 RUNTIME_FILES = ("audit/check.mjs", "audit/runtime.json")
 LOOPBACK_ORIGIN = re.compile(r"http://127\.0\.0\.1:\d+")
 
