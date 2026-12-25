@@ -36,7 +36,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ armed })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null };
   w.arm(true);
   const iso = () => new Date(w.now).toISOString();
-  w.thread = (id, step, path = "", parent) => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, workflowRun: { runId: "run", step }, ...(parent && { lineage: { parentThreadId: parent, rootThreadId: parent } }) }));
+  w.thread = (id, step, path = "", parent, kind = "subagent") => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, ...(step && { workflowRun: { runId: "run", step } }), ...(parent && { lineage: { parentThreadId: parent, rootThreadId: parent, relationshipToParent: kind } }) }));
   w.turn = (thread, x, provider = "codex") => {
     const n = db.prepare("SELECT count(*) n FROM orchestration_v2_projection_runs WHERE thread_id=?").get(thread).n + 1, id = `${thread}:${n}`, started = iso();
     w.now += x.take ?? 100;
@@ -176,6 +176,39 @@ for (const continued of [false, true])
     assert.equal(w.sleeps.filter(([name]) => name.startsWith("limits/look/")).length, 2);
     assert.ok(w.settled.includes("spent"));
   });
+
+test("a fork of the step's thread is left alone", async t => {
+  const fork = turn => ({ hold: x => { x.thread("fork", "", "", "t1", "fork"); x.turn("fork", { ...turn, take: 0 }); } });
+  const first = crash("transport_error", MIN);
+  for (const turn of [{ status: "running" }, limit(HOUR)]) {
+    const w = await scene(t, { job: [first], "job/continue-1": [{ ...first, ...fork(turn) }] });
+    assert.deepEqual([w.result.outcome, w.names.length, w.settled], ["done", 3, ["t1"]]);
+    assert.ok(!w.sleeps.some(([name]) => name.startsWith("limits/look/")));
+    const direct = await scene(t, { job: [fork(turn)] });
+    assert.deepEqual([direct.result.outcome, direct.settled], ["done", ["t1"]]);
+  }
+});
+
+test("a subagent that hangs does not hold the step back for good", async t => {
+  const w = await scene(t, { job: [{ ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } }] });
+  assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1"]]);
+  assert.ok(w.sent[1].at - w.sent[0].at >= 6 * HOUR && w.sent[1].at - w.sent[0].at < 7 * HOUR);
+});
+
+test("a limited subagent of a continued thread is settled, whatever step it is filed under", async t => {
+  const w = await scene(t, { job: [crash("transport_error", MIN)], "job/continue-1": [{ ...crash("transport_error", MIN), hold: x => { x.thread("spent", "", "", "t1"); x.turn("spent", limit(HOUR, 0)); } }] });
+  assert.deepEqual([w.result.outcome, w.settled.includes("spent")], ["done", true]);
+});
+
+test("a turn that the thread got during the check is not taken for the step's own", async t => {
+  let world;
+  const w = await scene(t, { job: [crash("transport_error", MIN)] }, { before: (_, x) => { world = x; },
+    options: { recheck: () => lazy(async () => { world.turn("t1", { take: 0 }); return ""; }), cuts: 1 } });
+  assert.equal(w.result.outcome, "done");
+  world.db.prepare("DELETE FROM orchestration_v2_projection_runs WHERE run_id='t1:3'").run();
+  world.db.prepare("UPDATE workflow_steps SET status='failed' WHERE name='job/continue-1'").run();
+  assert.equal(turnReceipt(w.root, { run: "run", step: "job/continue-1", thread: "t1" }).state, "unsent");
+});
 
 test("a usage limit settles both threads, waits for the reset and continues the one that worked", async t => {
   const w = await scene(t, { job: [limit(2 * HOUR, 5 * MIN), { ...limit(2 * HOUR), path: "/other" }] });
