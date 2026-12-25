@@ -48,6 +48,7 @@ const providerOf = (root: string, thread: string) => read(root, db =>
 const rowsOf = (root: string, run: string) => read(root, db => db.prepare("SELECT name, kind, status, thread_id AS thread, result_json AS result, ended_at AS ended FROM workflow_steps WHERE run_id=?").all(run) as any[]);
 // Whether agents may start: the switch that the worker's `arm` and `disarm` set. One that was never set counts as off.
 const armed = (root: string) => existsSync(join(root, SWITCH)) && JSON.parse(readFileSync(join(root, SWITCH), "utf8")).armed === true;
+const runOver = (root: string, run: string) => read(root, db => !!(db.prepare("SELECT ended_at AS at FROM workflow_runs WHERE run_id=?").get(run) as any)?.at);
 const json = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; } };
 
 // Whether a reading that still counts shows too little quota: the newest one of a window whose reset has not passed. One
@@ -155,15 +156,18 @@ async function look(on: Live, asked: Asked, result: string, settle = true): Prom
 }
 
 // When T3's own second start gets through, the first thread is still set to resume at the reset, next to it. So that thread is
-// settled while the step still runs. This only reads one row until a second start happens.
+// settled while the step still runs. This only reads one row until a second start happens. It ends with a cancelled run, whose
+// cleanup T3 holds back until every step under way is over. No look follows then, so it settles first, with a few tries at most.
 async function watch(on: Live, asked: Asked, over: () => boolean) {
-  for (; !over(); await on.pause(WATCH)) {
+  for (let left = LOOKS; !over() && left; await on.pause(WATCH)) {
+    let ended = false;
     try {
+      ended = runOver(on.root, asked.run);
       const tries = read(on.root, db => (db.prepare("SELECT attempts FROM workflow_steps WHERE run_id=? AND name=?").get(asked.run, asked.step) as any)?.attempts);
-      if (!(tries > 1)) continue;
+      if (!ended && !(tries > 1)) continue;
       await settleAll(on, asked);
       return;
-    } catch { /* The look after the step settles what is left. */ }
+    } catch { if (ended) left--; /* The look after the step settles what is left. */ }
   }
 }
 

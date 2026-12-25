@@ -83,9 +83,9 @@ const sc = (t0, wakes, extra = {}) => ({ now: t0, wakes: wakes.map(([ms, w]) => 
 test("an ownerless watch keeps the single canonical tag step", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ subjectOf: () => "slack:abc123" });
-  const r = await run(CW, "conversationWatchV27", { ...SOLO, until: new Date(t0 + 1000).toISOString() }, sc(t0, []), world);
+  const r = await run(CW, "conversationWatchV29", { ...SOLO, until: new Date(t0 + 1000).toISOString() }, sc(t0, []), world);
   assert.equal(r.error, null);
-  assert.equal(r.opts.version, 27);
+  assert.equal(r.opts.version, 29);
   assert.deepEqual(tagSets(r), [["conversation-watch", "slack", "conv:slack:abc123"]]);
   assert.ok(r.log.findIndex((l) => l.name === "subscribe") < r.log.findIndex((l) => l.kind === "tags"));
 });
@@ -94,7 +94,7 @@ test("F7 wakes buffered overnight are summarised once, in one batch", async () =
   const t0 = at("2026-12-07T05:00:00Z"); // Mon 06:00 Prague, window opens 09:00
   for (const [payload, owner] of [[SLACK, "owner1"], [SOLO, null]]) {
     const world = makeWorld({ threads: { owner1: [] } });
-    const r = await run(CW, "conversationWatchV27", { ...payload, hours: HOURS, until: new Date(t0 + 24 * 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new")], [30 * 60e3, wake(2, "message.new")], [2 * 3600e3, wake(3, "message.new")]]), world);
+    const r = await run(CW, "conversationWatchV29", { ...payload, hours: HOURS, until: new Date(t0 + 24 * 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new")], [30 * 60e3, wake(2, "message.new")], [2 * 3600e3, wake(3, "message.new")]]), world);
     assert.equal(r.error, null);
     assert.deepEqual(r.log.filter((l) => l.kind === "agent").map((l) => l.eventNumbersInBrief), [[1, 2, 3]]);
     assert.equal(reports(world, owner).length, 1);
@@ -106,7 +106,7 @@ test("a request goes to its owner once without starting a question or reminder",
   const t0 = at("2026-12-07T10:00:00Z");
   for (const payload of [SLACK, SOLO]) {
     const world = makeWorld();
-    const result = await run(CW, "conversationWatchV27", { ...payload, until: new Date(t0 + 2 * 86400e3).toISOString() },
+    const result = await run(CW, "conversationWatchV29", { ...payload, until: new Date(t0 + 2 * 86400e3).toISOString() },
       sc(t0, [[1, wake(1, "message.new", { summary: "Casey asks you to review the change" })]]), world);
     assert.equal(result.error, null);
     assert.deepEqual(names(result, "ask"), []);
@@ -121,7 +121,7 @@ test("a request goes to its owner once without starting a question or reminder",
 test("F6 Slack: deadline summarises only buffered events", async () => {
   const t0 = at("2026-12-07T05:00:00Z"); // window closed; the run ends at 07:00 before it opens
   const world = makeWorld({ threads: { owner1: [] } });
-  const r = await run(CW, "conversationWatchV27", { ...SOLO, hours: HOURS, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new")]]), world);
+  const r = await run(CW, "conversationWatchV29", { ...SOLO, hours: HOURS, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new")]]), world);
   assert.deepEqual(r.stopped, { kind: "stop", reason: "until passed" });
   const final = r.log.find((l) => l.name === "pending-events");
   assert.ok(final, "buffered events delivered");
@@ -135,7 +135,7 @@ test("F6 quiet deadlines never launch readers", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   for (const connector of ["slack", "teams"]) for (const payload of [SLACK, SOLO]) {
     const world = makeWorld({ threads: { owner1: [] } });
-    const r = await run(CW, "conversationWatchV27", { ...payload, connector, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, []), world);
+    const r = await run(CW, "conversationWatchV29", { ...payload, connector, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, []), world);
     assert.equal(r.error, null);
     assert.equal(r.stopped.reason, "until passed");
     assert.deepEqual(names(r, "agent"), []);
@@ -145,7 +145,7 @@ test("F6 quiet deadlines never launch readers", async () => {
 test("F6 Slack: the wake limit ends without a reader", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
-  const r = await run(CW, "conversationWatchV27", SLACK, sc(t0, []), world);
+  const r = await run(CW, "conversationWatchV29", SLACK, sc(t0, []), world);
   assert.deepEqual(r.stopped, { kind: "stop", reason: "wake limit" });
   assert.deepEqual(names(r, "agent"), []);
   const [note, ...more] = inboxNotes(r);
@@ -158,7 +158,7 @@ test("F9 Teams: one guarded read-only turn with bounded context, no final check"
   const world = makeWorld({ threads: { owner1: [] } });
   const r = await run(
     CW,
-    "conversationWatchV27",
+    "conversationWatchV29",
     { ...SOLO, connector: "teams", selection: "scope-teams1", until: new Date(t0 + 3600e3).toISOString() },
     sc(t0, [[1, wake(1, "message.reply")]]),
     world,
@@ -177,7 +177,7 @@ test("F10 a hand-sent wake never retires a legacy subscription, a real one does 
   const payload = { ...SLACK, replaces: ["sub_legacy"], until: new Date(t0 + 3 * 3600e3).toISOString() };
   const w1 = makeWorld({ threads: { owner1: [] } });
   w1.subs.push(...legacy(["sub_legacy"]));
-  const r1 = await run(CW, "conversationWatchV27", payload, sc(t0, [[1, manual(1, "message.new")]]), w1);
+  const r1 = await run(CW, "conversationWatchV29", payload, sc(t0, [[1, manual(1, "message.new")]]), w1);
   assert.deepEqual(names(r1, "agent"), []);
   assert.deepEqual(w1.deliveries ?? [], []);
   assert.deepEqual(reports(w1), []);
@@ -186,7 +186,7 @@ test("F10 a hand-sent wake never retires a legacy subscription, a real one does 
 
   const w2 = makeWorld({ threads: { owner1: [] } });
   w2.subs.push(...legacy(["sub_legacy"]));
-  const r2 = await run(CW, "conversationWatchV27", payload, sc(t0, [[1, wake(1, "message.new")]]), w2);
+  const r2 = await run(CW, "conversationWatchV29", payload, sc(t0, [[1, wake(1, "message.new")]]), w2);
   const step = r2.log.find((l) => l.kind === "step" && l.name === "retire-legacy-1");
   assert.deepEqual(step.value, [{ id: "sub_legacy", state: "Cancelled", cancelled: true, note: "" }]);
   const order = w2.calls.filter((c) => /exangelos (show|retarget|cancel) sub_legacy/.test(c)).map((c) => c.split(" ")[1]);
@@ -202,7 +202,7 @@ test("F10 the start notice alone never retires; nor does a real wake the agent j
   world.classify = () => ({ verified: false, matches: [] });
   const r = await run(
     CW,
-    "conversationWatchV27",
+    "conversationWatchV29",
     { ...SLACK, replaces: ["sub_legacy"], until: new Date(t0 + 3600e3).toISOString() },
     sc(t0, [[1, wake(1, "message.new")]]),
     world,
@@ -216,7 +216,7 @@ test("F10 the start notice alone never retires; nor does a real wake the agent j
 test("conversation notes neither read nor wake the owner", async () => {
   const now = at("2026-12-07T10:00:00Z");
   const world = makeWorld();
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(now + 3600000).toISOString() }, sc(now, [[1, wake(1, "message.new")]]), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(now + 3600000).toISOString() }, sc(now, [[1, wake(1, "message.new")]]), world);
   assert.equal(r.error, null);
   const note = r.log.find(l => l.name === "note/topic-deliver-2-0").value;
   assert.equal(note.owner, "owner1");
@@ -228,7 +228,7 @@ test("conversation notes neither read nor wake the owner", async () => {
 test("F8 Exangelos refusing a near-duplicate that another live run owns: this run skips and has nothing to cancel", async () => {
   const world = makeWorld({ threads: { owner1: [] }, refuseSubscribe: () => similarRefusal("sub_0") });
   world.subs.push({ id: "sub_0", connector: "slack", subject: "slack:abc123", wakeTarget: { harness: "t3-workflow", sessionId: "run-A/conversation-watch/wake-run-A" }, state: { _tag: "Active" } });
-  const r = await run(CW, "conversationWatchV27", SLACK, sc(at("2026-12-07T10:00:00Z"), []), world, "run-B");
+  const r = await run(CW, "conversationWatchV29", SLACK, sc(at("2026-12-07T10:00:00Z"), []), world, "run-B");
   assert.equal(r.stopped.kind, "skip");
   assert.match(r.stopped.reason, /run run-A already watches/);
   assert.deepEqual(tagSets(r), [["conversation-watch", "slack", "owner:owner1"]]);
@@ -239,7 +239,7 @@ test("F8 Exangelos refusing a near-duplicate that another live run owns: this ru
 test("F8 a refusal naming some other subscription (a legacy watch not in `replaces`) is an error, not a skip", async () => {
   const world = makeWorld({ threads: { owner1: [] }, refuseSubscribe: () => similarRefusal("sub_9") });
   world.subs.push({ id: "sub_9", connector: "slack", subject: "slack:abc123", wakeTarget: { harness: "t3", sessionId: "thread-1" }, state: { _tag: "Active" } });
-  const r = await run(CW, "conversationWatchV27", SLACK, sc(at("2026-12-07T10:00:00Z"), []), world, "run-B");
+  const r = await run(CW, "conversationWatchV29", SLACK, sc(at("2026-12-07T10:00:00Z"), []), world, "run-B");
   assert.match(r.error, /exangelos subscribe .* failed: .*sub_9/);
 });
 
@@ -248,7 +248,7 @@ test("F8 identity is the canonical subject: a link run and a scope-id run for on
   const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:abc123", runStatus: { "run-A": "running" } }); // link and scope id resolve alike
   world.subs.push({ id: "sub_0", connector: "slack", subject: "slack:abc123", wakeTarget: { harness: "t3-workflow", sessionId: "run-A/conversation-watch/wake-run-A" }, state: { _tag: "Active" } });
   const store = new Map([["conversation-watch/lease/slack:abc123", { runId: "run-A" }]]); // run-A holds the conversation
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, selection: "scope-abc123" }, sc(t0, [], { store }), world, "run-B");
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, selection: "scope-abc123" }, sc(t0, [], { store }), world, "run-B");
   assert.deepEqual(r.stopped, { kind: "skip", reason: "run run-A already watches slack:abc123" });
   assert.ok(world.calls.includes("t3 workflow show run-A --json"), "the holder is looked up by id");
   assert.deepEqual(store.get("conversation-watch/lease/slack:abc123"), { runId: "run-A" }, "the winner keeps its lease");
@@ -264,7 +264,7 @@ test("F8 identity is the canonical subject: a link run and a scope-id run for on
 
 test("F8 the subject is read from the subscription list when subscribe prints only an id", async () => {
   const world = makeWorld({ threads: { owner1: [] }, subscribeOutputHasSubject: false, subjectOf: () => "slack:fromlist" });
-  const r = await run(CW, "conversationWatchV27", SLACK, sc(at("2026-12-07T10:00:00Z"), [], { until: new Date(at("2026-12-07T10:00:00Z") + 1000).toISOString() }), world);
+  const r = await run(CW, "conversationWatchV29", SLACK, sc(at("2026-12-07T10:00:00Z"), [], { until: new Date(at("2026-12-07T10:00:00Z") + 1000).toISOString() }), world);
   assert.deepEqual(tagSets(r).at(-1), ["conversation-watch", "slack", "conv:slack:fromlist", "owner:owner1"]);
 });
 
@@ -505,7 +505,7 @@ test("R2-3 a paused notice with bare events does not hide the real event that fo
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
   const notice = { subscription: "sub_1", source: "exangelos", reason: "Paused", events: [{ number: 1, type: "message.new" }], through: 1 };
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, notice], [2, wake(1, "message.new", { summary: "the real one" })]]), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, notice], [2, wake(1, "message.new", { summary: "the real one" })]]), world);
   const summaries = r.log.filter((l) => l.kind === "agent");
   assert.equal(summaries.length, 1);
   assert.deepEqual(summaries[0].eventNumbersInBrief, [1]);
@@ -516,7 +516,7 @@ test("R2-3 a paused notice with bare events does not hide the real event that fo
 test("R2-3 a hand-sent event with a high number does not hide a real event below it", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, manual(20, "message.new")], [2, wake(1, "message.new")]]), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, manual(20, "message.new")], [2, wake(1, "message.new")]]), world);
   const summaries = r.log.filter((l) => l.kind === "agent");
   const all = summaries.flatMap((s) => s.eventNumbersInBrief).sort((a, b) => a - b);
   assert.deepEqual(all, [1], "the manual event never enters the summary");
@@ -530,19 +530,19 @@ test("R2-4 two runs for one conversation: exactly one holds the lease, whatever 
   const subjectOf = () => "slack:same";
   // the newer run reaches the lease first (the older run was slow to subscribe): it wins, the older run skips
   const wNew = makeWorld({ threads: { owner1: [] }, subjectOf });
-  const rNew = await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), wNew, "run-NEW");
+  const rNew = await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), wNew, "run-NEW");
   assert.equal(rNew.stopped.reason, "until passed");
   assert.ok(names(rNew, "step").includes("note/announce"));
   // while run-NEW is live, the older run finds it and skips without announcing
   store.set("conversation-watch/lease/slack:same", { runId: "run-NEW" });
   const wOld = makeWorld({ threads: { owner1: [] }, subjectOf, runStatus: { "run-NEW": "waiting", "run-OLD": "running" } });
-  const rOld = await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), wOld, "run-OLD");
+  const rOld = await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), wOld, "run-OLD");
   assert.deepEqual(rOld.stopped, { kind: "skip", reason: "run run-NEW already watches slack:same" });
   assert.equal(wOld.sendCount, 0);
   assert.ok(wOld.calls.some((c) => c.startsWith("exangelos cancel sub_1")), "the loser cancels its own subscription");
   // both can never lose: the holder's own claim succeeds again on a replay
   const wAgain = makeWorld({ threads: { owner1: [] }, subjectOf, runStatus: { "run-NEW": "waiting" } });
-  const rAgain = await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), wAgain, "run-NEW");
+  const rAgain = await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), wAgain, "run-NEW");
   assert.ok(!rAgain.stopped || rAgain.stopped.kind !== "skip");
 });
 
@@ -552,18 +552,18 @@ test("R2-4 a holder that is no longer live loses the lease; an ending run frees 
   const subjectOf = () => "slack:same";
   const until = new Date(t0 + 1000).toISOString();
   const w1 = makeWorld({ threads: { owner1: [] }, subjectOf, runStatus: { "run-DEAD": "cancelled" } });
-  const r1 = await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), w1, "run-B");
+  const r1 = await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), w1, "run-B");
   assert.ok(r1.stopped.kind === "stop", "run-B took the lease over and watched");
   assert.equal(store.has("conversation-watch/lease/slack:same"), false, "and freed it when it ended");
   // a holder missing from the run list altogether is dead too
   store.set("conversation-watch/lease/slack:same", { runId: "run-GONE" });
   const w2 = makeWorld({ threads: { owner1: [] }, subjectOf }); // `t3 workflow show` says: not found
-  const r2 = await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), w2, "run-C");
+  const r2 = await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), w2, "run-C");
   assert.equal(r2.stopped.kind, "stop");
   // a skipped run frees nothing that belongs to somebody else
   store.set("conversation-watch/lease/slack:same", { runId: "run-LIVE" });
   const w3 = makeWorld({ threads: { owner1: [] }, subjectOf, runStatus: { "run-LIVE": "paused" } });
-  await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), w3, "run-D");
+  await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), w3, "run-D");
   assert.deepEqual(store.get("conversation-watch/lease/slack:same"), { runId: "run-LIVE" });
 });
 
@@ -571,7 +571,7 @@ test("R2-4 a holder lookup that fails for any reason but 'not found' fails the s
   const t0 = at("2026-12-07T10:00:00Z");
   const store = new Map([["conversation-watch/lease/slack:same", { runId: "run-LIVE" }]]);
   const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:same", runShowError: "database is locked" });
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
   assert.match(r.error, /cannot read run run-LIVE: .*database is locked/);
   assert.deepEqual(store.get("conversation-watch/lease/slack:same"), { runId: "run-LIVE" }, "the lease stays with the holder");
   assert.equal(world.sendCount, 0, "nothing announced");
@@ -583,7 +583,7 @@ test("R2-4 the lookup does not depend on a list of runs, so any number of other 
   const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:same", runStatus: { "run-LIVE": "waiting" } });
   // a run list saturated with 600 newer skipped runs, none of them the holder
   const crowd = Array.from({ length: 600 }, (_, n) => ({ id: `run-skipped-${n}`, status: "skipped" }));
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store, runs: () => crowd }), world, "run-D");
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store, runs: () => crowd }), world, "run-D");
   assert.equal(r.stopped.kind, "skip");
   assert.deepEqual(store.get("conversation-watch/lease/slack:same"), { runId: "run-LIVE" });
   assert.equal(world.sendCount, 0);
@@ -615,7 +615,7 @@ test("R2-5 conversation-watch tells the owner once when a legacy subscription co
   w.subs.push(...legacy(["sub_legacy"]));
   const orig = w.exec;
   w.exec = (cmd, args) => (cmd === "exangelos" && args[0] === "cancel" ? (w.calls.push(["exangelos", ...args].join(" ")), "") : orig(cmd, args)); // cancel silently does nothing
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, replaces: ["sub_legacy"], until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new")], [60e3, wake(2, "message.new")]]), w);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, replaces: ["sub_legacy"], until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new")], [60e3, wake(2, "message.new")]]), w);
   assert.equal(r.error, null);
   assert.equal(r.log.filter((l) => l.kind === "step" && l.name.startsWith("retire-legacy-")).length, 2, "retried after the next real delivery");
   assert.equal(reports(w).filter(n => n.slug.startsWith("retire-note")).length, 1, "one note");
@@ -627,7 +627,7 @@ test("R2-6 the window drain takes every buffered wake, however many (no fixed ca
   const world = makeWorld({ threads: { owner1: [] } });
   const wakes = [[1, wake(1, "message.new")]];
   for (let n = 2; n <= 5100; n++) wakes.push([n, wake(n, "message.new")]);
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, hours: HOURS, until: new Date(t0 + 24 * 3600e3).toISOString() }, sc(t0, wakes), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, hours: HOURS, until: new Date(t0 + 24 * 3600e3).toISOString() }, sc(t0, wakes), world);
   const summaries = r.log.filter((l) => l.kind === "agent");
   assert.equal(summaries.length, 1, "one summary");
   assert.equal(summaries[0].eventNumbersInBrief.length, 5100);
@@ -676,7 +676,7 @@ test("R4-1 a wake that names another subscription is neither processed nor ackno
 test("R4-1 a wake that names another subscription is not summarised or acknowledged (conversation-watch)", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new", { summary: "foreign" }, "sub_other")], [2, wake(1, "message.new", { summary: "mine" }, "sub_1")]]), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "message.new", { summary: "foreign" }, "sub_other")], [2, wake(1, "message.new", { summary: "mine" }, "sub_1")]]), world);
   const summaries = r.log.filter((l) => l.kind === "agent");
   assert.equal(summaries.length, 1);
   assert.match(summaries[0].brief, /mine/);
@@ -690,7 +690,7 @@ test("R4-2 only the CLI's 'Workflow run <id> was not found.' means the holder is
   for (const message of [long, "T3 server endpoint was not found", "Workflow run run-OTHER was not found.", "database is locked", "Could not establish whether Workflow run run-LIVE was not found.", "Workflow run run-LIVE was not found. Retry later.", "Error: Workflow run run-LIVE was not found."]) {
     const store = new Map([["conversation-watch/lease/slack:same", { runId: "run-LIVE" }]]);
     const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:same", runShowError: message });
-    const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
+    const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
     assert.match(r.error, /cannot read run run-LIVE/, message);
     assert.deepEqual(store.get("conversation-watch/lease/slack:same"), { runId: "run-LIVE" }, `${message}: the live holder keeps the lease`);
     assert.equal(world.sendCount, 0, `${message}: nothing announced`);
@@ -698,7 +698,7 @@ test("R4-2 only the CLI's 'Workflow run <id> was not found.' means the holder is
   // the real message for the queried run does take the lease over
   const store = new Map([["conversation-watch/lease/slack:same", { runId: "run-GONE" }]]);
   const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:same", runShowError: "Workflow run run-GONE was not found." });
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
   assert.equal(r.stopped.kind, "stop");
 });
 
@@ -723,7 +723,7 @@ test("R7-1 a holder lookup that was killed, timed out, hit the output cap, mixed
   for (const [label, shape] of Object.entries(LOOKUPS)) {
     const store = new Map([["conversation-watch/lease/slack:same", { runId: "run-LIVE" }]]);
     const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:same", runShowError: shape });
-    const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
+    const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-D");
     assert.match(r.error ?? "", /cannot read run run-LIVE/, label);
     assert.deepEqual(store.get("conversation-watch/lease/slack:same"), { runId: "run-LIVE" }, `${label}: the live holder keeps the lease`);
     assert.equal(world.sendCount, 0, `${label}: nothing announced`);
@@ -741,7 +741,7 @@ test("R7-1 a lookup that succeeds but is not a record of the queried run fails t
   for (const [label, raw] of Object.entries(answers)) {
     const store = new Map([["conversation-watch/lease/slack:same", { runId: "run-LIVE" }]]);
     const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:same", runStatus: { "run-LIVE": "waiting" }, runShowRaw: raw });
-    const r = await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), world, "run-D");
+    const r = await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), world, "run-D");
     assert.match(r.error ?? "", /cannot read run run-LIVE/, label);
     assert.deepEqual(store.get("conversation-watch/lease/slack:same"), { runId: "run-LIVE" }, `${label}: the live holder keeps the lease`);
     assert.equal(world.sendCount, 0, label);
@@ -749,7 +749,7 @@ test("R7-1 a lookup that succeeds but is not a record of the queried run fails t
   // the real CLI ends its sentence with a newline and exits 1
   const store = new Map([["conversation-watch/lease/slack:same", { runId: "run-GONE" }]]);
   const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:same", runShowError: { stdout: "", stderr: "Workflow run run-GONE was not found.\n", exit: 1 } });
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until }, sc(t0, [], { store }), world, "run-D");
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until }, sc(t0, [], { store }), world, "run-D");
   assert.equal(r.stopped.kind, "stop", "the dead holder lost the lease");
 });
 
@@ -771,7 +771,7 @@ test("R7-2 a refusal that is not a SimilarSubscriptions answer fails the subscri
     const world = makeWorld({ threads: { owner1: [] }, refuseSubscribe: () => refusal });
     world.subs.push(other);
     // the intent names sub_0 as well: Node's error message echoes the command line, intent included
-    const r = await run(CW, "conversationWatchV27", { ...SLACK, intent: "same chat as sub_0" }, sc(at("2026-12-07T10:00:00Z"), []), world, "run-B");
+    const r = await run(CW, "conversationWatchV29", { ...SLACK, intent: "same chat as sub_0" }, sc(at("2026-12-07T10:00:00Z"), []), world, "run-B");
     assert.equal(r.stopped, null, `${label}: no skip`);
     assert.match(r.error ?? "", /exangelos subscribe .* failed/, label);
     assert.equal(world.sendCount, 0, label);
@@ -800,7 +800,7 @@ test("V4 subscribes pull-only, claims the lease and only then retargets to the r
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:abc123" });
   const store = new Map();
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-A");
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store }), world, "run-A");
   const sub = world.calls.find((c) => c.startsWith("exangelos subscribe"));
   assert.match(sub, /--pull-only/);
   assert.doesNotMatch(sub, /--target/);
@@ -814,7 +814,7 @@ test("V4 a run that loses the lease never retargets and cancels its pull-only su
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] }, subjectOf: () => "slack:abc123", runStatus: { "run-A": "running" } });
   const store = new Map([["conversation-watch/lease/slack:abc123", { runId: "run-A" }]]);
-  const r = await run(CW, "conversationWatchV27", SLACK, sc(t0, [], { store }), world, "run-B");
+  const r = await run(CW, "conversationWatchV29", SLACK, sc(t0, [], { store }), world, "run-B");
   assert.deepEqual(r.stopped, { kind: "skip", reason: "run run-A already watches slack:abc123" });
   assert.ok(!world.calls.some((c) => c.startsWith("exangelos retarget")), "no wake target is ever set");
   assert.equal(world.subs.find((s) => s.id === "sub_1").state._tag, "Cancelled", "onEnd cancels the marked pull-only subscription");
@@ -824,7 +824,7 @@ test("V4 a retried subscribe reuses this run's marked pull-only subscription ins
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
   world.subs.push({ id: "sub_7", connector: "slack", subject: "slack:mine", wakeTarget: null, intent: "i (workflow conversation-watch) [conversation-watch run-A]", state: { _tag: "Active" } });
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store: new Map() }), world, "run-A");
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 1000).toISOString() }, sc(t0, [], { store: new Map() }), world, "run-A");
   assert.ok(!world.calls.some((c) => c.startsWith("exangelos subscribe")), "nothing new subscribed");
   assert.ok(world.calls.includes("exangelos retarget sub_7 --target t3-workflow:run-A/conversation-watch/wake-run-A"));
   assert.deepEqual(tagSets(r).at(-1), ["conversation-watch", "slack", "conv:slack:mine", "owner:owner1"]);
@@ -836,7 +836,7 @@ test("V4 a pull-only watcher in its own gap does not block: subscribe next to it
   world.subs.push({ id: "sub_9", connector: "slack", subject: "slack:abc123", wakeTarget: null, intent: "[ticket-verify run-T slot 1]", state: { _tag: "Active" } });
   world.refuseSubscribe = (_c, args) => (args.includes("--similar-ok") && args[args.indexOf("--similar-ok") + 1].split(",").includes("sub_9") ? null : similarRefusal("sub_9"));
   const store = new Map([["conversation-watch/lease/slack:abc123", { runId: "run-T" }]]);
-  const r = await run(CW, "conversationWatchV27", SLACK, sc(t0, [], { store }), world, "run-B");
+  const r = await run(CW, "conversationWatchV29", SLACK, sc(t0, [], { store }), world, "run-B");
   assert.deepEqual(r.stopped, { kind: "skip", reason: "run run-T already watches slack:abc123" }, "the lease holder keeps the conversation");
   assert.ok(world.calls.some((c) => c.startsWith("exangelos subscribe") && c.includes("--similar-ok sub_9")));
   assert.ok(!world.calls.some((c) => c.startsWith("exangelos retarget")));
@@ -859,7 +859,7 @@ async function recover(state, { wakes = [], hook = () => {}, store = new Map(), 
     return out;
   };
   const now = at("2026-12-07T10:00:00Z");
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(now + 3600000).toISOString(), ...payload }, sc(now, wakes, { store }), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(now + 3600000).toISOString(), ...payload }, sc(now, wakes, { store }), world);
   assert.equal(r.error, null);
   return { world, r };
 }
@@ -960,7 +960,7 @@ test("a quiet Teams outage starting after upkeep is journaled at the deadline", 
     }
     return exec(cmd, args);
   };
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, connector: "teams", until: new Date(beginning + 3600000).toISOString() }, sc(beginning, []), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, connector: "teams", until: new Date(beginning + 3600000).toISOString() }, sc(beginning, []), world);
   assert.equal(r.error, null);
   assert.equal(r.stopped.reason, "until passed");
   assert.equal(coverageNotes(r).filter(m => m.includes("Coverage impaired")).length, 1);
@@ -982,7 +982,7 @@ for (const payload of [SLACK, SOLO]) test(`a backlog or an unreadable subscripti
       if (cmd === "exangelos" && ["list", "show"].includes(args[0]) && Date.now() >= end) change(world.subs[0]);
       return exec(cmd, args);
     };
-    const r = await run(CW, "conversationWatchV27", { ...payload, until: new Date(end).toISOString() }, sc(start, []), world);
+    const r = await run(CW, "conversationWatchV29", { ...payload, until: new Date(end).toISOString() }, sc(start, []), world);
     assert.equal(r.stopped.reason, "until passed");
     asksToCheck(r, slug + (payload.ownerThread ? "-0" : ""));
   }
@@ -1016,7 +1016,7 @@ test("terminal Teams failure with cleared observation warns once and never rearm
       return exec(cmd, args);
     };
     const notice = { subscription: "sub_1", source: "exangelos", connector: "teams", reason: "ended", events: [] };
-    const r = await run(CW, "conversationWatchV27", { ...SLACK, connector: "teams", until: new Date(end).toISOString() },
+    const r = await run(CW, "conversationWatchV29", { ...SLACK, connector: "teams", until: new Date(end).toISOString() },
       sc(start, [[end - start - 10000, notice]]), world);
     assert.equal(r.error, null);
     assert.equal(r.stopped.reason, "until passed");
@@ -1169,7 +1169,7 @@ for (const { label, secret, value } of credentialCases) {
     const summary = "Casey asks you to rotate " + label + " " + value + " via 1Password.";
     const clean = "https://example.slack.com/archives/C12345678/p123?thread_ts=1700000000.000001&cid=C12345678";
     world.classify = () => ({ matches: [{topic:"T1", event:1, summary, uncertain:false}] });
-    const result = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 3600000).toISOString() },
+    const result = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 3600000).toISOString() },
       sc(t0, [[1, wake(1,"message.new",{payload:{permalink:clean+"&secret=hidden"}})]]), world);
     assert.equal(result.error, null);
     for (const text of [world.deliveries[0].summary, ...reportTexts(world)]) {
@@ -1204,7 +1204,7 @@ const topicRun = async (connector, extra = {}) => {
     return { verified: true, matches: final || current.includes("lunch") ? [] :
       indirect ? [match("T2", "Vault ready")] : [match("T1", "Builder update"), match("T2", "Vault update"), match("T2", "Vault update"), match("owner1", "invalid")] };
   };
-  const result = await run(CW, "conversationWatchV27", {
+  const result = await run(CW, "conversationWatchV29", {
     ...SLACK, readOnly: false, connector, intent: "Dashboard Builder only", until: new Date(t0 + 300000).toISOString(),
   }, sc(t0, wakes, { store }), world);
   assert.equal(result.error, null);
@@ -1256,7 +1256,7 @@ test("same source in multiple batches, later details and a real edit have distin
     [240000,wake(4, "message.new", {summary:"Other message",payload:{permalink:link.replace(/56$/,"57")}})],
     [300000,wake(5, "message.new", {summary:"Other message again",payload:{permalink:link.replace(/56$/,"57")+"?cid=C0123456789"}})],
   ];
-  const r = await run(CW,"conversationWatchV27",{...SLACK,until:new Date(start+3600000).toISOString()},sc(start,wakes),world);
+  const r = await run(CW,"conversationWatchV29",{...SLACK,until:new Date(start+3600000).toISOString()},sc(start,wakes),world);
   assert.equal(r.error,null);
   assert.deepEqual(world.deliveries.map(d=>d.summary.split("\n")[0]), ["update Initial","update Correction","update Other message"]);
   assert.deepEqual(names(r,"ask"),[]);
@@ -1281,7 +1281,7 @@ test("sorting waits at most half an hour, and not past the end of the watch", as
   const t0 = at("2026-12-07T10:00:00Z"), HALF = 30 * 60_000;
   const watched = async (minutes, from) => {
     const world = makeWorld(); world.classify = () => ({ __fail: "The time for this step passed before it could start." });
-    const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + minutes * 60_000).toISOString() }, sc(t0, [[from, wake(1, "message.new", { summary: "Vault is ready" })]]), world);
+    const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + minutes * 60_000).toISOString() }, sc(t0, [[from, wake(1, "message.new", { summary: "Vault is ready" })]]), world);
     assert.equal(r.error, null);
     return { world, sorted: r.log.filter(l => l.kind === "agent"), clock: name => r.log.find(l => l.name === name) };
   };
@@ -1300,7 +1300,7 @@ test("unsorted messages that no thread received ask a person, with the messages"
   const world=makeWorld();
   world.classify=()=>({ __fail:"unavailable" });
   world.delivery=()=>"unavailable";
-  const r=await run(CW,"conversationWatchV27",{...SLACK,until:new Date(t0+3600000).toISOString()},
+  const r=await run(CW,"conversationWatchV29",{...SLACK,until:new Date(t0+3600000).toISOString()},
     sc(t0,[[1,wake(1,"message.new",{summary:"Vault is ready"})]]),world);
   assert.equal(r.error,null);
   const [note,...more]=inboxNotes(r);
@@ -1311,7 +1311,7 @@ test("unsorted messages that no thread received ask a person, with the messages"
 test("an ownerless watch has no thread to send unsorted messages to, so it asks a person once",async()=>{
   const t0 = at("2026-12-07T10:00:00Z");
   const world=makeWorld();
-  const r=await run(CW,"conversationWatchV27",{...SOLO,until:new Date(t0+3600000).toISOString()},
+  const r=await run(CW,"conversationWatchV29",{...SOLO,until:new Date(t0+3600000).toISOString()},
     sc(t0,[[1,wake(1,"message.new")],[60000,wake(2,"message.new")]],{agentValue:()=>({ __fail:"unavailable" })}),world);
   assert.equal(r.error,null);
   assert.deepEqual(r.log.filter(l=>l.name.startsWith("note/classifier-failed-")).map(l=>l.value.inbox),[true,false]);
@@ -1330,7 +1330,7 @@ test("a failed delivery never falls back to another owner or repeats the send",a
   const t0 = at("2026-12-07T10:00:00Z");
   const world=makeWorld();
   world.delivery=()=>"unconfirmed";
-  const r=await run(CW,"conversationWatchV27",{...SLACK,until:new Date(t0+3600000).toISOString()},
+  const r=await run(CW,"conversationWatchV29",{...SLACK,until:new Date(t0+3600000).toISOString()},
     sc(t0,[[1,wake(1,"message.new")],[2,wake(2,"message.new")]]),world);
   assert.equal(r.error,null);
   assert.deepEqual(world.deliveries.map(d=>d.owner),["owner1"]);
@@ -1343,7 +1343,7 @@ test("a failed delivery never falls back to another owner or repeats the send",a
 
 test("ownerless summaries pin Haiku with xhigh effort in a fresh thread per batch", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
-  const result = await run(CW, "conversationWatchV27", { ...SOLO, until: new Date(t0 + 300000).toISOString() },
+  const result = await run(CW, "conversationWatchV29", { ...SOLO, until: new Date(t0 + 300000).toISOString() },
     sc(t0, [[1, wake(1, "message.new")], [60000, wake(2, "message.new")]]), makeWorld());
   assert.equal(result.error, null);
   const reads = result.log.filter(l => l.kind === "agent");
@@ -1358,7 +1358,7 @@ test("ownerless summaries pin Haiku with xhigh effort in a fresh thread per batc
 test("shared topic routing uses one visible T3 turn per event batch with no reader prompt", async () => {
   for (const connector of ["slack", "teams"]) {
     const { result } = await topicRun(connector);
-    assert.equal(result.opts.version, 27);
+    assert.equal(result.opts.version, 29);
     const calls = result.log.filter(x => x.kind === "agent");
     assert.equal(calls.length, 3);
     for (const { name, brief, model, eventNumbersInBrief } of calls) {
@@ -1383,7 +1383,7 @@ test("an owned watch ignores unattributed events without advancing the cursor", 
   const world = makeWorld({ threads: { owner1: [] } });
   const event = wake(9, "message.new");
   delete event.source;
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(now + 3600000).toISOString() }, sc(now, [[1,event]]), world);
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(now + 3600000).toISOString() }, sc(now, [[1,event]]), world);
   assert.equal(r.error, null);
   assert.deepEqual(names(r, "agent"), []);
   assert.ok(!world.calls.some(c => c.startsWith("exangelos ack")));
@@ -1393,7 +1393,7 @@ test("an owned watch ignores unattributed events without advancing the cursor", 
 test("an ownerless summary uses auto mode with bounded read-only context", async () => {
   const now = at("2026-12-07T10:00:00Z");
   const calls = [];
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, ownerThread: undefined, until: new Date(now + 3600000).toISOString() },
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, ownerThread: undefined, until: new Date(now + 3600000).toISOString() },
     sc(now, [[1, wake(1, "message.new")]], { agentValue: (_, opts) => { calls.push(opts); } }), makeWorld());
   assert.equal(r.error, null);
   assert.equal(calls.length, 1);
@@ -1421,7 +1421,7 @@ test("v15 filters foreign, unattributed and empty wakes, projects excerpts, and 
       [6, concrete],
       [60000, manual(100, "message.new", { summary: "Manual excerpt" })],
     ], { agentValue: (_, opts) => { options.push(opts); } });
-    const r = await run(CW, "conversationWatchV27", { ...SLACK, ownerThread: undefined, until: new Date(now + 180000).toISOString() }, scenario, world);
+    const r = await run(CW, "conversationWatchV29", { ...SLACK, ownerThread: undefined, until: new Date(now + 180000).toISOString() }, scenario, world);
     assert.equal(r.error, null);
     assert.deepEqual(options.map(o => o.project), ["/fixture/t3-home/scratch"]);
     assert.ok(options.every(o => o.runtimeMode === "auto" && o.thread === undefined));
@@ -1463,7 +1463,7 @@ test("v15 replay reuses pending evidence, cursor acknowledgement, classifier res
     const world = makeWorld();
     const module = CW + "?test=receipt-replay";
     const payload = { ...SLACK, ownerThread: undefined, until: new Date(now + 180000).toISOString() };
-    const first = await run(module, "conversationWatchV27", payload, sc(now, [[1, wake(1, "message.new")]]), world);
+    const first = await run(module, "conversationWatchV29", payload, sc(now, [[1, wake(1, "message.new")]]), world);
     assert.equal(first.error, null);
     const noteSteps = [...journal.keys()].filter(k => k.startsWith("step/note/deliver-"));
     assert.equal(noteSteps.length, 1);
@@ -1471,7 +1471,7 @@ test("v15 replay reuses pending evidence, cursor acknowledgement, classifier res
     assert.equal(note.wake, false);
     const commandCount = world.calls.filter(c => c.startsWith("exangelos ack")).length;
     assert.equal(commandCount, 1);
-    const replay = await runWorkflow(module, "conversationWatchV27", payload, sc(now, []));
+    const replay = await runWorkflow(module, "conversationWatchV29", payload, sc(now, []));
     assert.equal(world.sendCount, 0);
     assert.equal(replay.error, null);
     assert.equal(replay.stopped.reason, first.stopped.reason);
@@ -1491,7 +1491,7 @@ test("a legacy thread target must be verifiably silent before cancellation", asy
   const exec = w.exec;
   w.exec = (cmd, args) => args[0]==="retarget" && args[1]==="sub_legacy" ? "{}" : exec(cmd,args);
   const payload = { ...SLACK, replaces: ["sub_legacy"], until: new Date(t0 + 3 * 3600e3).toISOString() };
-  const result = await run(CW,"conversationWatchV27",payload,sc(t0,[[1,wake(1,"message.new")]]),w);
+  const result = await run(CW,"conversationWatchV29",payload,sc(t0,[[1,wake(1,"message.new")]]),w);
   assert.equal(result.error,null);
   assert.equal(w.calls.some(c=>c.startsWith("exangelos cancel sub_legacy")),false);
   assert.equal(w.sendCount,0);
@@ -1504,7 +1504,7 @@ test("conversation-watch drains the whole pre-cutoff batch exactly once after a 
   const world = makeWorld({ threads: { owner1: [] } });
   world.classify = () => ({ matches: [] });
   const second = wake(2,"message.new",{occurredAt:"2026-12-07T06:30:00+01:00"});
-  const r = await run(CW, "conversationWatchV27", {...SLACK, hours:HOURS, until},
+  const r = await run(CW, "conversationWatchV29", {...SLACK, hours:HOURS, until},
     sc(t0, [[1,wake(1,"message.new")],[1800e3,second],[1810e3,second]]),world);
   assert.equal(r.error,null);
   assert.deepEqual(r.log.filter(l=>l.kind==="agent").map(l=>l.eventNumbersInBrief),[[1,2]]);
@@ -1520,7 +1520,7 @@ test("conversation-watch keeps pre-cutoff events drained after the window sleep 
   const early = n => wake(n, "message.new", {occurredAt:"2026-12-07T05:30:00Z"});
   const mixed = { ...early(2), events:[early(2).events[0],wake(3,"message.new").events[0],
     wake(4,"message.new",{occurredAt:"2026-12-07T06:10:00Z"}).events[0]], through:4 };
-  const r = await run(CW, "conversationWatchV27", {...SLACK, hours:HOURS, until},
+  const r = await run(CW, "conversationWatchV29", {...SLACK, hours:HOURS, until},
     sc(t0, [[1,wake(1,"message.new")],[1800e3,mixed],[2000e3,early(5)]]), world);
   assert.equal(r.error,null);
   assert.deepEqual(r.log.filter(l=>l.kind==="agent").map(l=>l.eventNumbersInBrief),[[1,2]]);
@@ -1543,7 +1543,7 @@ for (const [name, payload] of [["owned", SLACK], ["ownerless", SOLO]]) {
     world.classify = pause;
     const early = wake(2,"message.new",{occurredAt:"2026-12-07T10:30:00Z"});
     const mixed = { ...early, through:3, events:[...early.events, ...wake(3,"message.new",{occurredAt:until}).events] };
-    const r = await run(CW,"conversationWatchV27",{...payload,until},
+    const r = await run(CW,"conversationWatchV29",{...payload,until},
       sc(start,[[1,wake(1,"message.new")],[1800e3,mixed],[1900e3,early],[2000e3,manual(4,"message.new")]],{agentValue:pause}),world);
     assert.equal(r.error,null);
     assert.equal(r.stopped?.reason,"until passed");
@@ -1578,7 +1578,7 @@ for (const [name, payload] of [["owned", SLACK], ["ownerless", SOLO]]) for (cons
       return exec(cmd,args);
     };
     const early=wake(2,"message.new",{occurredAt:"2026-12-07T10:05:00Z"});
-    const r=await run(CW,"conversationWatchV27",{...payload,until},
+    const r=await run(CW,"conversationWatchV29",{...payload,until},
       sc(start,[[1,wake(1,"message.new")],[300e3,early]],{agentValue:read}),world);
     assert.ok(failures>0);
     assert.equal(r.error,null);
@@ -1628,7 +1628,7 @@ for(const release of [false,true]) {
     world.classify=()=>({matches:[]});
     const wakes=[[300000,wake(1,release?"workflow.started":"message.new",{occurredAt:"2026-12-07T10:05:00Z"})]];
     if(release) wakes.push([301000,wake(2,"tag.created",{occurredAt:"2026-12-07T10:05:01Z",summary:"v1.2",payload:{tag:"v1.2",ref:"v1.2",name:"v1.2"}})]);
-    const r=await run(release?AR:CW,release?"awaitReleaseV17":"conversationWatchV27",
+    const r=await run(release?AR:CW,release?"awaitReleaseV17":"conversationWatchV29",
       release?offlineRepo:{...SLACK,until:offlineEnd},sc(offlineStart,wakes),world);
     assert.ok(down);
     assert.equal(r.error,null);
@@ -1649,7 +1649,7 @@ for(const [name, payload] of [["owned", SLACK], ["ownerless", SOLO]]) {
         Object.assign(w.subs[0],{state:{_tag:"Paused",reason:{_tag:"BacklogCount"}},ackedThrough:1,lastNumber:3});
       return exec(cmd,args);
     };
-    const r=await run(CW,"conversationWatchV27",
+    const r=await run(CW,"conversationWatchV29",
       {...payload,until:offlineEnd},sc(offlineStart,[]),w);
     assert.equal(r.error,null);
     assert.ok(coverageNotes(r).some(text=>/sub_1.*backlog/i.test(text)));
@@ -1665,7 +1665,7 @@ for(const [name, payload] of [["owned", SLACK], ["ownerless", SOLO]]) {
       return exec(cmd,args);
     };
     const scenario=sc(offlineStart,[]);
-    const r=await run(CW,"conversationWatchV27",
+    const r=await run(CW,"conversationWatchV29",
       {...payload,until:offlineEnd},scenario,w);
     assert.equal(r.error,null);
     assert.equal(r.stopped?.reason,"until passed");
@@ -1809,8 +1809,8 @@ test("status: quiet watches record one waiting status across hourly waits", asyn
   const t0 = at("2026-12-07T10:00:00Z");
   const until = new Date(t0 + 48 * 3600e3).toISOString();
   for (const [mod, exp, payload, about, now, ended, connector] of [
-    [CW, "conversationWatchV27", SLACK, "Slack conversation", "Waiting for new messages", "Watch period ended", "slack"],
-    [CW, "conversationWatchV27", { ...SOLO, label: "Sample chat" }, "Sample chat", "Waiting for new messages", "Watch period ended", "slack"],
+    [CW, "conversationWatchV29", SLACK, "Slack conversation", "Waiting for new messages", "Watch period ended", "slack"],
+    [CW, "conversationWatchV29", { ...SOLO, label: "Sample chat" }, "Sample chat", "Waiting for new messages", "Watch period ended", "slack"],
     [AR, "awaitReleaseV17", REPO, "o/r v1.*", "Waiting for a matching release", "Watch period ended, no release found", "github-repo"],
     [AR, "awaitReleaseV17", { ...REPO, pattern: undefined, sha: "a".repeat(40) }, "o/r", "Waiting for a release with the fix", "Watch period ended, no release found", "github-repo"],
     [AR, "awaitReleaseV17", { ...REPO, pattern: undefined, branches: ["release/*"] }, "o/r release/*", "Waiting for a matching branch", "Watch period ended, no release found", "github-repo"],
@@ -1836,7 +1836,7 @@ test("status: quiet watches record one waiting status across hourly waits", asyn
 
 test("status: later waits return to the same waiting status and watch after messages", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, until: new Date(t0 + 8 * 3600e3).toISOString() },
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, until: new Date(t0 + 8 * 3600e3).toISOString() },
     sc(t0, [[1, wake(1, "message.new")], [3 * 3600e3, wake(2, "message.new")]]), makeWorld({ threads: { owner1: [] } }));
   const batch = [["working", "Collecting new messages"], ["working", "Sorting new messages"], ["waiting", "Waiting for new messages"]];
   assert.deepEqual(saidBy(r), [["working", "Starting the conversation watch"], ["waiting", "Waiting for new messages"], ...batch, ...batch,
@@ -1869,7 +1869,7 @@ for (const mode of ["reopens", "unsubscribed", "reworded", "expired"]) {
     };
     store.entries = function() { disable(); return get(); };
     store[Symbol.iterator] = store.entries;
-    const r = await run(CW,"conversationWatchV27",{...SLACK,hours:HOURS,until:new Date(until).toISOString()},scenario,world);
+    const r = await run(CW,"conversationWatchV29",{...SLACK,hours:HOURS,until:new Date(until).toISOString()},scenario,world);
     assert.equal(r.error,null);
     assert.equal(names(r,"agent").length,1);
     assert.equal(world.calls.filter(c=>c.startsWith("exangelos ack")).length,1);
@@ -1899,7 +1899,7 @@ test("a topic edited while authenticating keeps every matched part in Reports wi
     store.set("conversation-watch/topics/run-A/owner1", {enabled:true, intent:"new criteria"});
     return "reworded";
   };
-  const result = await run(CW,"conversationWatchV27",{...SLACK,until:new Date(start+300000).toISOString()},
+  const result = await run(CW,"conversationWatchV29",{...SLACK,until:new Date(start+300000).toISOString()},
     sc(start,[[1,w]],{store}),world);
   assert.equal(result.error,null);
   assert.equal(attempts,1);
@@ -1948,7 +1948,7 @@ for (const crosses of [false,true]) test("a large batch is delivered once across
       if (crosses && times.length===1) scenario.now+=3*60000;
       return "queued";
     };
-    const first = await run(mod,"conversationWatchV27",payload,scenario,world);
+    const first = await run(mod,"conversationWatchV29",payload,scenario,world);
     assert.ok(times[0]<start+120000);
     if (crosses) assert.ok(times.slice(1).every(t=>t===open));
     assert.equal(names(first,"sleep").filter(n=>n.startsWith("delivery-window")).length,crosses ? 1 : 0);
@@ -1962,7 +1962,7 @@ for (const crosses of [false,true]) test("a large batch is delivered once across
     assert.equal(reports(world).length,deliveries.length);
     assert.equal(new Set(reports(world).map(n=>n.slug)).size,deliveries.length);
     const keys = [...journal.keys()];
-    const replay = await runWorkflow(mod,"conversationWatchV27",payload,sc(start+24*3600000,[]));
+    const replay = await runWorkflow(mod,"conversationWatchV29",payload,sc(start+24*3600000,[]));
     assert.equal(replay.error,null);
     assert.deepEqual([...journal.keys()],keys);
     assert.deepEqual(world.deliveries,deliveries);
@@ -1973,7 +1973,7 @@ for (const crosses of [false,true]) test("a large batch is delivered once across
 test("status: an outside-hours cutoff preserves the report without an owner wake", async () => {
   const t0 = at("2026-12-07T05:00:00Z");
   const world = makeWorld();
-  const r = await run(CW, "conversationWatchV27", { ...SLACK, hours:HOURS, until:new Date(t0+3600000).toISOString() },
+  const r = await run(CW, "conversationWatchV29", { ...SLACK, hours:HOURS, until:new Date(t0+3600000).toISOString() },
     sc(t0, [[1,wake(1,"message.new")]]), world);
   assert.deepEqual(names(r,"ask"),[]);
   assert.equal(world.deliveries,undefined);
@@ -1985,7 +1985,7 @@ test("status: a run that finds another watcher claims no subscription", async ()
   const world = makeWorld({ runStatus: { "run-live": "running" } });
   const store = new Map([["conversation-watch/lease/slack:shared", { runId: "run-live" }]]);
   world.subjectOf = () => "slack:shared";
-  const r = await run(CW, "conversationWatchV27", SLACK, sc(at("2026-12-07T10:00:00Z"), [], { store }), world, "run-B");
+  const r = await run(CW, "conversationWatchV29", SLACK, sc(at("2026-12-07T10:00:00Z"), [], { store }), world, "run-B");
   assert.equal(r.stopped.kind, "skip");
   assert.deepEqual(saidBy(r), [["working", "Starting the conversation watch"], ["done", "Already watched by another run"]]);
   assert.ok(checkStatus(r).every((v) => !v.watch));
@@ -2023,7 +2023,7 @@ test("status: only a release checked for the commit says the fix is included", a
 test("status: an outage, its recovery and the gap it leaves are reported once", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   for (const [mod, exp, payload, down, goal, ended] of [
-    [CW, "conversationWatchV27", SLACK, "Waiting for Slack access to recover", "Waiting for new messages", "Watch ended; messages may be missing"],
+    [CW, "conversationWatchV29", SLACK, "Waiting for Slack access to recover", "Waiting for new messages", "Watch ended; messages may be missing"],
     [AR, "awaitReleaseV17", REPO, "Waiting for GitHub access to recover", "Waiting for a matching release", "Watch ended; releases may be missing"],
   ]) {
     const w = makeWorld({ threads: { owner1: [] } });
@@ -2055,8 +2055,8 @@ test("status: a full replay requests the same steps in order and keeps every rec
     const until = new Date(t0 + 12 * 3600e3).toISOString();
     const messages = () => [[1, wake(1, "message.new")], [6 * 3600e3, wake(2, "message.new")]];
     for (const [mod, exp, payload, wakes] of [
-      [CW, "conversationWatchV27", { ...SLACK, hours: HOURS, until }, messages],
-      [CW, "conversationWatchV27", { ...SOLO, until }, messages],
+      [CW, "conversationWatchV29", { ...SLACK, hours: HOURS, until }, messages],
+      [CW, "conversationWatchV29", { ...SOLO, until }, messages],
       [AR, "awaitReleaseV17", { ...REPO, until }, () => [[5 * 3600e3, wake(1, "tag.created", { payload: { name: "v1.2.3" } })]]],
       [AR, "awaitReleaseV17", { ...PLAN, until }, () => [[1, planned(1, { toString: "1.2.3" })]]],
     ]) {
@@ -2088,7 +2088,7 @@ test("a later Slack detail record cannot resend an uncertain delivery mixed with
   const world = makeWorld();
   world.delivery = () => "unconfirmed";
   const payload = {messageTs:"1700000000.123456"};
-  const r = await run(CW,"conversationWatchV27",{...SLACK,until:new Date(t0+3600000).toISOString()},
+  const r = await run(CW,"conversationWatchV29",{...SLACK,until:new Date(t0+3600000).toISOString()},
     sc(t0,[[1,wake(1,"message.new",{payload})],
       [60000,wake(2,"message.new",{payload:{...payload,delivery:"details"}})],
       [60001,wake(3,"message.new")]]),world);

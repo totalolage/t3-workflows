@@ -472,7 +472,7 @@ test("one approved quota resume can wait for the worker and still honors disarm"
       waited=true;
       assert.equal(f.read().blocked.length,1);
       assert.equal(f.read().calls.length,1);
-      if(disarm) f.gate.setArmed(false);
+      if(disarm) { f.gate.setArmed(false); assert.deepEqual(f.read().blocked,[]); }
       f.write(runtime,saved);
       f.tick(60); f.windows.weekly[2]+=60; f.publish();
     }});
