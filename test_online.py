@@ -104,18 +104,25 @@ class OnlineInstall(unittest.TestCase):
         self.server = {**self.server, "serverVersion": version}
         save(self.data / "server-runtime.json", self.server)
 
-    def earlier_control(self):
-        """Rebuild the original pinned launcher fixture."""
+    def earlier_control(self, copy=0):
+        """Rebuild one of the pinned earlier launchers: 0 is the original, 1 the last one without the full stop."""
         file = self.live / online.CONTROL
         current = file.read_bytes()
-        start = current.index(b"  // Desktop updates independently.")
-        end = current.index(b"  const providers={};", start)
-        old = current[:start] + (
+        def cut(source, first, last, put=b""):
+            start = source.index(first)
+            return source[:start] + put + source[source.index(last, start):]
+        old = cut(current, b"import { execFile }", b"import { serve }")
+        old = cut(old, b"// The full stop:", b"export async function control(")
+        old = cut(old, b"  const disarm=", b'  if(action==="disarm"')
+        for new, before in ((b", rows, workerHome, workerProcessExists }", b", rows }"), (b"inspect, stop [--now],", b"inspect,"), (b"root=t3home(),on={})", b"root=t3home())"),
+                            (b"    disarm();\n", b"    if(existsSync(file)) gate.setArmed(false);\n")):
+            self.assertEqual(old.count(new), 1)
+            old = old.replace(new, before)
+        if not copy: old = cut(old, b"  // Desktop updates independently.", b"  const providers={};",
             b'  const versionInfo=read(join(root,"userdata/server-runtime.json"));\n'
             b'  if(versionInfo.serverVersion!==version || versionInfo.host!=="127.0.0.1" || identity(root)===link.environment)\n'
-            b'    throw Error("Incompatible main T3 runtime");\n'
-        ) + current[end:]
-        self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE)
+            b'    throw Error("Incompatible main T3 runtime");\n')
+        self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE[copy])
         self.assertEqual(hashlib.sha256(current).hexdigest(), online.CONTROL_AFTER)
         file.write_bytes(old)
         save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
@@ -411,6 +418,16 @@ class OnlineInstall(unittest.TestCase):
             self.install()
         self.assertEqual(setup.config(self.receipt), receipt)
         self.assertFalse(self.marker.exists())
+
+    def test_the_last_control_gets_the_full_stop(self):
+        old, new = self.earlier_control(1)
+        self.assertNotIn(b"fullStop", old)
+        self.release(2)
+        self.install()
+        self.assert_verified(1,2)
+        self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
+        # The two earlier copies cannot follow each other any more.
+        self.assertFalse(online.compatible_control(*online.CONTROL_BEFORE))
 
     def test_control_exception_is_one_exact_transition(self):
         old, new = self.earlier_control()

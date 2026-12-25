@@ -5,7 +5,7 @@ import type { StatusReporter } from "./status1.ts";
 //
 // T3 starts a failed agent step once more by itself, in the same thread when the step continues one and in a new thread
 // with the same brief otherwise. An agent that changes something outside its worktree has to look for earlier work first.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { settleThread } from "../conversation-watch-support/owner-queue.ts";
@@ -34,6 +34,7 @@ type Thread = { id: string; path: string; live: boolean; turns: Turn[] };
 export type Asked = { run: string; step: string; thread?: string; after?: number }; // after: the turns the thread had before
 
 const OVER = "('completed','failed','cancelled','interrupted','rolled_back','superseded')";
+const SWITCH = "workflow-safety/budget.json";
 const open = (root: string) => new DatabaseSync(join(root, "userdata", "statev2.sqlite"), { readOnly: true, timeout: 2500 });
 const read = <A>(root: string, use: (db: DatabaseSync) => A): A => {
   const db = open(root);
@@ -45,6 +46,8 @@ const providerOf = (root: string, thread: string) => read(root, db =>
   String((db.prepare("SELECT provider_instance_id AS p FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1").get(thread) as any)?.p ?? ""));
 
 const rowsOf = (root: string, run: string) => read(root, db => db.prepare("SELECT name, kind, status, thread_id AS thread, result_json AS result, ended_at AS ended FROM workflow_steps WHERE run_id=?").all(run) as any[]);
+// Whether agents may start: the switch that the worker's `arm` and `disarm` set. One that was never set counts as off.
+const armed = (root: string) => existsSync(join(root, SWITCH)) && JSON.parse(readFileSync(join(root, SWITCH), "utf8")).armed === true;
 const json = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; } };
 
 // Whether a reading that still counts shows too little quota: the newest one of a window whose reset has not passed. One
@@ -124,7 +127,7 @@ export function turnReceipt(root: string, { run, step, thread }: { run: string; 
 }
 
 const Look = Schema.Struct({ receipt: Receipt, reset: Schema.NullOr(Schema.Number), others: Schema.Array(Schema.String) });
-const Ready = Schema.Struct({ kind: Schema.String, after: Schema.Number });
+const Ready = Schema.Struct({ kind: Schema.String, after: Schema.Number, at: Schema.Number });
 const NO_RESET = 60 * 60_000; // a limit whose end the provider does not tell is tried again after this long
 const WATCH = 5_000; // as often as T3 looks for threads to resume
 const LOOKS = 5; // how often a look that failed is repeated
@@ -184,6 +187,8 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
     // Without one, T3 takes its own fallback once the project's default is used up, and nothing here has checked that one.
     if (!options.thread?.threadId && !options.model) return yield* host.stop("An agent step in a new thread needs a model.");
     const late = (at: number) => Number.isFinite(notAfter) && at >= notAfter;
+    // The wait before look `i`, which ends when the time for this step does.
+    const pause = (i: number, at: number) => Duration.millis(Number.isFinite(notAfter) ? Math.min(retryDelay(i), Math.max(1000, notAfter - at)) : retryDelay(i));
     let thread: string = options.thread?.threadId ?? "", brief = task, step = name, stops = 0, limits = 0, since = 0, after = 0;
     let receipt: Receipt = { state: "unsent", end: "", thread, turn: "", path: "", startedAt: "", endedAt: "", error: "" };
     // A model that takes over but never gets the task does not undo what the first one was sent.
@@ -195,23 +200,28 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
       for (let i = 1; ; i++) {
         // Read-only, so what goes wrong here only delays the start.
         const tried = yield* host.step.try(`limits/ready/${i}/${step}`, { returns: Ready }, attempt(async () => {
-          const at = { kind: "wait", after: thread ? turnsBefore(on.root, thread) : 0 };
-          if (late(on.now())) return { ...at, kind: "late" };
+          const at = { kind: "wait", after: thread ? turnsBefore(on.root, thread) : 0, at: on.now() };
+          if (late(at.at)) return { ...at, kind: "late" };
+          if (!armed(on.root)) return { ...at, kind: "off" };
           if (!on.network()) return at;
           const provider = ({ codex: "Codex", claudeAgent: "Claude" } as Record<string, string>)[thread ? providerOf(on.root, thread) : options.model.instanceId];
           if (provider && low(on.root, provider, on.now() / 1000, since)) return { ...at, kind: "low" };
           return { ...at, kind: (await on.load()).ready ? "ready" : "wait" };
         }));
-        const gate = tried.outcome === "done" ? tried.value : { kind: late(yield* host.step(`limits/time/${i}/ready/${step}`, { returns: Schema.Number }, Effect.sync(on.now))) ? "late" : "wait", after: 0 };
+        let gate = tried.outcome === "done" ? tried.value : undefined;
+        if (!gate) {
+          const at = yield* host.step(`limits/time/${i}/ready/${step}`, { returns: Schema.Number }, Effect.sync(on.now));
+          gate = { kind: late(at) ? "late" : "wait", after: 0, at };
+        }
         after = gate.after;
         if (gate.kind === "ready") break;
         const instead = gate.kind === "low" && fallback && (n === 1 || !fallbackUnsentOnly);
         if (held && status && (instead || gate.kind === "late")) yield* status.restore();
         if (gate.kind === "late") return failed("The time for this step passed before it could start.", { expired: true });
         if (instead) return yield* other();
-        if (status) yield* status.hold(gate.kind === "low" ? "Waiting for the model's quota" : "Waiting until an agent can start");
+        if (status) yield* status.hold(gate.kind === "off" ? "Waiting because new agents are switched off" : gate.kind === "low" ? "Waiting for the model's quota" : "Waiting until an agent can start");
         held = true;
-        yield* host.sleep(`limits/hold/${i}/${step}`, Duration.millis(retryDelay(i)));
+        yield* host.sleep(`limits/hold/${i}/${step}`, pause(i, gate.at));
       }
       if (held && status) yield* status.restore();
       const asked = { run: run.id, step, thread, after }, opened = !thread;
@@ -231,7 +241,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         if (r.outcome === "done") seen = r.value;
         // A result is not held back by a second thread that still runs. T3 may also continue a thread by itself after a restart.
         if (r.outcome === "done" && (done || seen!.receipt.state !== "unknown")) break;
-        const expired = late(yield* host.step(`limits/time/${i}/${step}`, { returns: Schema.Number }, Effect.sync(on.now)));
+        const at = yield* host.step(`limits/time/${i}/${step}`, { returns: Schema.Number }, Effect.sync(on.now)), expired = late(at);
         if (r.outcome !== "done" && (++broken >= LOOKS || expired)) {
           // A thread may still be set to resume, so nothing is sent again. What is known of it is told all the same.
           const only = yield* host.step.try(`limits/seen/${step}`, { returns: Look }, attempt(() => look(on, asked, result, false)));
@@ -241,7 +251,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         if (expired) break;
         if (status) yield* status.hold("Waiting for the agent's last turn to end");
         paused = true;
-        yield* host.sleep(`limits/look/${i}/${step}`, Duration.millis(retryDelay(i)));
+        yield* host.sleep(`limits/look/${i}/${step}`, pause(i, at));
       }
       if (status && paused) yield* status.restore();
       if (done) {
@@ -269,14 +279,27 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         if (status) yield* status.restore();
       } else {
         if (++stops > cuts) return failed(String(turn.reason ?? "The agent's turn was cut off."), receipt.thread ? { thread: { threadId: receipt.thread } } : {});
-        yield* host.sleep(`limits/cut/${step}`, Duration.millis(retryDelay(stops)));
+        const at = yield* host.step(`limits/time/cut/${step}`, { returns: Schema.Number }, Effect.sync(on.now));
+        yield* host.sleep(`limits/cut/${step}`, pause(stops, at));
       }
       if (seen.receipt.state === "finished") { thread = receipt.thread; brief = again(task, end, seen.others); }
     }
   });
-  const must = (name: string, options: any) => Effect.gen(function* () {
+  // T3 leaves the threads of a step open. They are put away once its work is over, and a later turn opens one again.
+  const tidy = (name: string, options: any) => Effect.gen(function* () {
     const r = yield* start(name, options);
+    if (r.receipt.state === "finished") yield* host.step.try(`limits/settle/${name}`, { returns: Schema.Null }, attempt(async () => {
+      const steps = rowsOf(on.root, run.id).filter(x => x.kind === "agent" && x.name.startsWith(name) && /^(\/fallback|\/continue-\d+)*$/.test(x.name.slice(name.length)));
+      const ids = new Set([r.receipt.thread, ...steps.flatMap(x => threadsOf(on.root, { run: run.id, step: x.name }).map(t => t.id))]);
+      const threads = [...ids].flatMap(thread => threadsOf(on.root, { run: run.id, step: name, thread }));
+      for (const t of threads) if (!t.live && last(t)) await on.settle(t.id, last(t)!.id).catch(() => {});
+      return null;
+    }));
+    return r;
+  });
+  const must = (name: string, options: any) => Effect.gen(function* () {
+    const r = yield* tidy(name, options);
     return r.outcome === "done" ? { value: r.value, thread: r.thread, receipt: r.receipt } : yield* host.stop("Agent failed. Inspect this step and its receipt.");
   });
-  return Object.assign(must, { try: start });
+  return Object.assign(must, { try: tidy });
 }

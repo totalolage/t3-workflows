@@ -43,7 +43,11 @@ test("only the two reviewed gates can wake an owner and only an approved offer c
   const consumers = pattern => sources.filter(([, text]) => pattern.test(text)).map(([file])=>file).sort();
   const sender = "conversation-watch-support/owner-queue.ts";
   const gate = "conversation-watch-support/delivery.ts";
-  assert.deepEqual(consumers(/orchestration\.dispatchCommand|type:\s*"message\.dispatch"/), [sender]);
+  assert.deepEqual(consumers(/orchestration\.dispatchCommand|type:\s*"message\.dispatch"/), [sender, "support/worker/control.mjs"]);
+  // The full stop sends commands too. It can only end work, and only a person at a terminal runs it.
+  const control = readFileSync(join(cwd, "support/worker/control.mjs"), "utf8");
+  assert.deepEqual([...control.matchAll(/\btype:\s*"([^"]+)"/g)].map(m => m[1]), ["thread.stop", "run.interrupt", "queued-run.cancel", "thread.metadata.update"]);
+  assert.deepEqual(consumers(/(from|import\()\s*["'][^"']*\/control\.mjs/), []);
   const ownerWake = "lib/owner-wake-v1.ts";
   // The private overlay's one launch: the thread that owns a ticket whose offer was approved.
   const ticketOwner = ["lib/ja7-owner.ts"].filter(file => existsSync(join(cwd, file)));
@@ -56,11 +60,14 @@ test("only the two reviewed gates can wake an owner and only an approved offer c
   assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate, "lib/agent-limits-v1.ts", ...ticketOwner, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*owner-wake-v1\.ts["']/), wakers);
+  // Their agents run on this server without a permit. Each step must be safe to start twice.
+  const limited = ["conversation-watch-v2.ts", "deliver-ticket.ts", "meeting-prep.ts", "validate-at-sha.ts"]
+    .filter(file => existsSync(join(cwd, file))); // two belong to the private overlay
   const entries = JSON.parse(run("audit/inventory.mjs","--json"));
-  assert.deepEqual(Object.keys(entries).filter(k=>entries[k].dependencies.includes(sender)).sort(), [...wakers, ...offers, "conversation-watch-v2.ts"].sort());
-  // The steps that run on this server without a permit. Each must be safe to start twice.
-  assert.deepEqual(consumers(/from ["'][^"']*agent-limits-v1\.ts["']/), ["validate-at-sha.ts"]);
+  assert.deepEqual(Object.keys(entries).filter(k=>entries[k].dependencies.includes(sender)).sort(), [...new Set([...wakers, ...offers, ...limited])].sort());
+  assert.deepEqual(consumers(/from ["'][^"']*agent-limits-v1\.ts["']/), limited);
   const watch = readFileSync(join(cwd, "conversation-watch-v2.ts"), "utf8");
   assert.doesNotMatch(watch,/\bask\s*\(|T3\.start\s*\(|\bagent\s*\(/);
-  assert.match(watch,/yield\* droneAgent\(/);
+  assert.equal(watch.match(/\blimitedAgent\(/g)?.length, 1);
+  assert.match(watch,/yield\* limitedAgent\(T3, run, status\)\.try\(/);
 });

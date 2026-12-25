@@ -3,7 +3,8 @@
 import { acceptsWake, segmentAtCutoff, excerpts, scratchProject, topicText, type Excerpt } from "./conversation-watch-support/events.ts";
 import { classificationBrief, deliveryParts, resolveMatches } from "./conversation-watch-support/context.ts";
 import { deliverMatch, type Delivery } from "./conversation-watch-support/delivery.ts";
-import { droneAgent } from "./lib/drone1.ts";
+import { limitedAgent } from "./lib/agent-limits-v1.ts";
+import { DRONE_RUN } from "./lib/drone1.ts";
 import { acknowledge, persistBatch } from "./lib/pending-v1.ts";
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
@@ -95,13 +96,14 @@ const routes = (id: string) => Effect.gen(function* () {
 // Older parents reference this name. Keep the name closed to new requests while
 // their original, version-pinned handlers drain on online installations.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 12, payload: Schema.Struct({}),
+  version: 13, payload: Schema.Struct({}),
 }, Effect.fn(function* () {
   const status = createStatus("Conversation watch");
   yield* status("done", "Incoming messages no longer create reminders");
   return yield* skip("Conversation reminders are retired");
 }));
 
+const SORT_WAIT_MS = 30 * 60_000;
 const TopicResult = Schema.Struct({
   matches: Schema.Array(Schema.Struct({
     topic: Schema.String, event: Schema.Number, summary: Schema.String, uncertain: Schema.Boolean,
@@ -274,8 +276,11 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       { lookup: true, selection: p.selection });
     const final = name === "final";
     yield* situation("working", shared ? "Sorting new messages" : final ? "Summarizing the final messages" : "Summarizing new messages");
-    const result = yield* droneAgent(shared ? `route-events-${name}` : final ? "pending-events" : `summary-${name}`, {
-      status, project: p.project ?? scratchProject(), title: `Classify ${service(p.connector)} updates`, brief, returns: TopicResult,
+    // A match must wake its thread, so sorting waits only this long for quota. After that the messages go out unsorted.
+    const notAfter = yield* step(`sort-until-${name}`, { returns: Schema.Number }, Effect.sync(() =>
+      Math.min(Date.now() + SORT_WAIT_MS, p.until && !final ? Date.parse(p.until) : Infinity)));
+    const result = yield* limitedAgent(T3, run, status).try(shared ? `route-events-${name}` : final ? "pending-events" : `summary-${name}`, {
+      project: p.project ?? scratchProject(), title: `Classify ${service(p.connector)} updates`, brief, returns: TopicResult, notAfter, runtimeMode: "auto", ...DRONE_RUN,
     });
     recent = [...recent, ...batch.map(event => event.summary.slice(0, 800))].slice(-12);
     const unsorted = result.outcome !== "done";
@@ -554,6 +559,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV25 = workflow(NAME, {
-  version: 25, payload: Payload, onEnd,
+export const conversationWatchV26 = workflow(NAME, {
+  version: 26, payload: Payload, onEnd,
 }, body);

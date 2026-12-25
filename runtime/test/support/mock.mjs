@@ -116,6 +116,8 @@ export function install({ liveRegistry = false } = {}) {
   const T3 = {
     workflow: (name, opts, body) => ({ name, opts, body }),
     step: (name, opts, eff) => mk(async () => { const v = await runE(eff); ev("step", name, { value: v }); return v; }),
+    // One run at a time here, so a place in a pool is always free. The log tells what ran inside.
+    within: (pool, opts, body) => mk(async () => { ev("within", pool, opts); try { return await runE(body); } finally { ev("within.end", pool, {}); } }),
     subject: (s) => mk(async () => { ev("subject", JSON.stringify(s), { subject: s }); }),
     title: (t) => mk(async () => { ev("title", t, {}); }),
     tags: (t) => mk(async () => { ev("tags", JSON.stringify(t), { tags: t }); }),
