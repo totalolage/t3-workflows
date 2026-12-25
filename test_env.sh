@@ -21,13 +21,28 @@ else
 fi
 
 run_tests() {
+  if ! command -v pnpm >/dev/null 2>&1 && command -v corepack >/dev/null 2>&1; then
+    mkdir -p .test/bin
+    printf '#!/bin/sh\nexec corepack pnpm "$@"\n' >.test/bin/pnpm
+    chmod +x .test/bin/pnpm
+    export PATH="$PWD/.test/bin:$PATH"
+  fi
   [[ node_modules/.modules.yaml -nt pnpm-lock.yaml ]] || pnpm install --frozen-lockfile
+  export T3WF_PYTHON=${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}
+  local hash_cmd
+  hash_cmd=$(command -v shasum || command -v sha256sum)
   # Part of every cache key: tools and setup that no input file shows.
-  export T3WF_TOOLS="$(node -v) $(python3.15 -V) $(shasum <"$library/test_env.sh") ${extra_key:-}"
+  export T3WF_TOOLS="$(node -v) $("$T3WF_PYTHON" -V) $("$hash_cmd" <"$library/test_env.sh") ${extra_key:-}"
   # The installer suite reads this checkout.
   export T3WF_DOTFILES=$(git -C ~/.dotfiles rev-parse origin/master 2>/dev/null || echo none)
   # One local cache for every checkout and worktree on this machine.
-  export TURBO_CACHE_DIR=${T3WF_TURBO_CACHE:-$HOME/Library/Caches/t3-workflows-turbo}
+  local default_cache
+  if [[ $(uname -s) == Darwin ]]; then
+    default_cache=$HOME/Library/Caches/t3-workflows-turbo
+  else
+    default_cache=${XDG_CACHE_HOME:-$HOME/.cache}/t3-workflows-turbo
+  fi
+  export TURBO_CACHE_DIR=${T3WF_TURBO_CACHE:-$default_cache}
   export TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 REAL_HOME=$HOME
   export T3WF_PREVIOUS_GUARD=$PWD/.test/previous/runtime/lib/model-budget-v1.ts HOME=$PWD/.test/home
   [[ " $* " == *" test"* ]] || set -- test "$@"

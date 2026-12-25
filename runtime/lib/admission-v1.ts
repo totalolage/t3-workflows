@@ -39,7 +39,7 @@ const known = new Set([
 
 export function quotaDetail(message: unknown) {
   return typeof message === "string" &&
-    /^(?:(?:Missing|Invalid|Low, expired or stale) (?:Claude|Codex) quota(?: window)?|Quota cache unavailable or invalid|Invalid quota cache|Invalid quota check|Unsupported quota provider)$/.test(message)
+    /^(?:(?:Missing|Invalid|Low, expired or stale) (?:Claude|Codex|Gemini) quota(?: window)?|(?:Stale|Expired) (?:Claude|Codex|Gemini) quota window\. No cache refresh is expected|Quota cache unavailable or invalid|Invalid quota cache|Invalid quota check|Unsupported quota provider|Quota policy unavailable or not a private file|Quota policy must be a private file owned by this user|Invalid quota policy)$/.test(message)
     ? message : "Provider quota could not be verified";
 }
 

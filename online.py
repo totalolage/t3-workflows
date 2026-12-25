@@ -13,7 +13,7 @@ import time
 import uuid
 
 import versions
-from setup import (HERE, build, config, current, directory, exact, manifest, require,
+from setup import (HERE, build, config, current, directory, exact, loopback_primary, manifest, require,
                    source_files, verify)
 
 ENTRY = "online.ts"
@@ -64,7 +64,8 @@ def identity(root):
     directory(root / "userdata")
     directory(root / "workflow-safety", private=True)
     s = config(root / "userdata/server-runtime.json")
-    require(s.get("serverVersion") in HOSTS and s.get("host") == "127.0.0.1"
+    # A Linux service may listen on 0.0.0.0 while publishing its loopback origin.
+    require(s.get("serverVersion") in HOSTS and loopback_primary(s)
             and type(s.get("pid")) is int and s["pid"] > 1
             and type(s.get("port")) is int and 0 < s["port"] < 65536
             and s.get("origin") == f"http://127.0.0.1:{s['port']}", "Expected the tested local T3 server")

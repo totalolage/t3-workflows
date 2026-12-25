@@ -1,8 +1,11 @@
 // Shared commands for workflow-owned Exangelos subscriptions.
 // Run every helper that returns an Effect inside a step or onEnd only.
+import { existsSync } from "node:fs";
 import { EXANGELOS, T3_CLI, exec } from "./operation-exec-v2.ts";
 export { EXANGELOS, T3_CLI, exec };
-export const GH = "/opt/homebrew/bin/gh";
+// Trusted installation paths only: Homebrew on macOS, the distribution package on Linux.
+export const GH = ["/opt/homebrew/bin/gh", "/usr/bin/gh", "/usr/local/bin/gh"]
+  .find(path => existsSync(path)) ?? "/opt/homebrew/bin/gh";
 export const LIVE_STATES = ["Active", "Paused", "Suspended"];
 
 export const xng = (args: string[]) => exec(EXANGELOS, args);

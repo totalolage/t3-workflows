@@ -3,16 +3,16 @@ import { join,resolve } from "node:path";
 import { existsSync,realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "./run.mjs";
-import { state, cli, prepare, checkSource, identity, create, read, openRuns, settings, version } from "./prepare.mjs";
+import { state, cli, prepare, checkSource, identity, create, read, openRuns, settings, version, loopbackPrimary } from "./prepare.mjs";
 import { workerReady, workerIdle, t3home, address, verifyWorker, rows } from "../../lib/worker-v1.ts";
 import { machineLoad } from "../../lib/machine-load.ts";
 import { budget, initialLedger } from "../../lib/model-budget-v1.ts";
-import { checkQuota } from "../../lib/quota-v1.ts";
+import { checkQuota, quotaPolicy } from "../../lib/quota-v1.ts";
 import { registry } from "../../lib/retirement-registry.ts";
 import { admissionRun } from "../../lib/worker-evidence-v1.ts";
 
 export function preflight(root) {
-  checkSource();
+  checkSource(undefined, root);
   const installed=join(root,"workflows");
   if (realpathSync(installed)!==realpathSync(fileURLToPath(new URL("../../",import.meta.url))))
     throw Error("Run the installed control tool");
@@ -20,8 +20,9 @@ export function preflight(root) {
   const old=openRuns(root).filter(r=>retired.has(r.id));
   const link=verifyWorker(root);
   // Desktop updates independently. Check the current local process and route.
-  const {host,pid,port,origin}=read(join(root,"userdata/server-runtime.json"));
-  if(host!=="127.0.0.1" || !Number.isSafeInteger(pid) || pid<2 ||
+  const primary=read(join(root,"userdata/server-runtime.json"));
+  const {pid,port,origin}=primary;
+  if(!loopbackPrimary(primary) || !Number.isSafeInteger(pid) || pid<2 ||
      !Number.isInteger(port) || port<1 || port>65535 || origin!==address(port) ||
      port===link.port || port===link.workerPort || identity(root)===link.environment)
     throw Error("Incompatible main T3 runtime");
@@ -29,8 +30,11 @@ export function preflight(root) {
   const providers={};
   const file=join(state(root),"budget.json");
   const failed=existsSync(file)?budget(root).ledger().failedAt:{};
-  for (const p of ["Claude","Codex"]) {
-    try {checkQuota(root,[p],Date.now()/1000,failed[p==="Claude"?"claudeAgent":"codex"]??-1);providers[p]="ready";}
+  const instances={Claude:"claudeAgent",Codex:"codex"};
+  try { if (quotaPolicy(root).allowGemini) instances.Gemini="antigravity"; }
+  catch(error) { providers.policy=error.message; }
+  for (const [p,instance] of Object.entries(instances)) {
+    try {checkQuota(root,[p],Date.now()/1000,failed[instance]??-1);providers[p]="ready";}
     catch(error) {providers[p]=error.message;}
   }
   return {link,providers,retiring:old.length,held:retired.held};
@@ -69,10 +73,13 @@ export async function control([action,...args],root=t3home()) {
       }))},null,2));
     return;
   }
+  const runtime=action==="prepare" && args[0]==="--runtime";
+  if(runtime) args=args.slice(1);
   if(action==="prepare" && [0,2].includes(args.length)){
-    checkSource();
+    checkSource(undefined, root);
     if(!existsSync(cli(root))) throw Error("Install the verified stock runtime first.");
-    prepare(root,...(args.length?args.map(Number):[48731,48730]));
+    const [port,workerPort]=args.length?args.map(Number):[48731,48730];
+    prepare(root,port,workerPort,{runtime});
     console.log("Worker data prepared. No models enabled.");
     return;
   }
@@ -105,7 +112,7 @@ export async function control([action,...args],root=t3home()) {
     console.log("Manual admission enabled. Each turn must pass its provider checks.");
     return;
   }
-  throw Error("Use prepare [relayPort workerPort], serve [--pair] [project paths], check, inspect, disarm, release <inspected-lease> or arm.");
+  throw Error("Use prepare [--runtime] [relayPort workerPort], serve [--pair] [project paths], check, inspect, disarm, release <inspected-lease> or arm.");
 }
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   process.umask(0o077);

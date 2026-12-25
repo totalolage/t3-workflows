@@ -19,6 +19,123 @@ import setup
 
 REGISTRY = online.registry
 
+# Exact control.mjs from the reviewed Desktop-update transition (online.CONTROL_AFTER).
+REVIEWED_CONTROL_AFTER = (
+    b'#!/usr/bin/env node\n'
+    b'import { join,resolve } from "node:path";\n'
+    b'import { existsSync,realpathSync } from "node:fs";\n'
+    b'import { fileURLToPath } from "node:url";\n'
+    b'import { serve } from "./run.mjs";\n'
+    b'import { state, cli, prepare, checkSource, identity, create, read, openRuns, settings, version } from "./prepare.mjs";\n'
+    b'import { workerReady, workerIdle, t3home, address, verifyWorker, rows } from "../../lib/worker-v1.ts";\n'
+    b'import { machineLoad } from "../../lib/machine-load.ts";\n'
+    b'import { budget, initialLedger } from "../../lib/model-budget-v1.ts";\n'
+    b'import { checkQuota } from "../../lib/quota-v1.ts";\n'
+    b'import { registry } from "../../lib/retirement-registry.ts";\n'
+    b'import { admissionRun } from "../../lib/worker-evidence-v1.ts";\n'
+    b'\n'
+    b'export function preflight(root) {\n'
+    b'  checkSource();\n'
+    b'  const installed=join(root,"workflows");\n'
+    b'  if (realpathSync(installed)!==realpathSync(fileURLToPath(new URL("../../",import.meta.url))))\n'
+    b'    throw Error("Run the installed control tool");\n'
+    b'  const retired=registry(root);\n'
+    b'  const old=openRuns(root).filter(r=>retired.has(r.id));\n'
+    b'  const link=verifyWorker(root);\n'
+    b'  // Desktop updates independently. Check the current local process and route.\n'
+    b'  const {host,pid,port,origin}=read(join(root,"userdata/server-runtime.json"));\n'
+    b'  if(host!=="127.0.0.1" || !Number.isSafeInteger(pid) || pid<2 ||\n'
+    b'     !Number.isInteger(port) || port<1 || port>65535 || origin!==address(port) ||\n'
+    b'     port===link.port || port===link.workerPort || identity(root)===link.environment)\n'
+    b'    throw Error("Incompatible main T3 runtime");\n'
+    b'  process.kill(pid,0);\n'
+    b'  const providers={};\n'
+    b'  const file=join(state(root),"budget.json");\n'
+    b'  const failed=existsSync(file)?budget(root).ledger().failedAt:{};\n'
+    b'  for (const p of ["Claude","Codex"]) {\n'
+    b'    try {checkQuota(root,[p],Date.now()/1000,failed[p==="Claude"?"claudeAgent":"codex"]??-1);providers[p]="ready";}\n'
+    b'    catch(error) {providers[p]=error.message;}\n'
+    b'  }\n'
+    b'  return {link,providers,retiring:old.length,held:retired.held};\n'
+    b'}\n'
+    b'\n'
+    b'async function probe(link) {\n'
+    b'  const response=await fetch(address(link.port)+"/.well-known/t3/environment",\n'
+    b'    {signal:AbortSignal.timeout(3000),redirect:"error"});\n'
+    b'  const data=await response.json();\n'
+    b'  if (!response.ok || data.environmentId!==link.environment || data.serverVersion!==version)\n'
+    b'    throw Error("Unexpected worker descriptor");\n'
+    b'}\n'
+    b'const quote=s=>"\'"+s.replaceAll("\'","\'\'")+"\'";\n'
+    b'function checkedRelease(root,active) {\n'
+    b'  verifyWorker(root);\n'
+    b'  workerIdle(root);\n'
+    b'  const run=admissionRun(root,active.step,active.token);\n'
+    b'  const [terminal]=rows(root,"SELECT ended_at FROM workflow_runs WHERE run_id="+quote(run));\n'
+    b'  if(!terminal?.ended_at) throw Error("Wait for the owning workflow to end or cancel it first.");\n'
+    b'  if(active.spent && run!==active.run) throw Error("Run identity mismatch");\n'
+    b'}\n'
+    b'export async function control([action,...args],root=t3home()) {\n'
+    b'  const gate=budget(root);\n'
+    b'  const file=join(state(root),"budget.json");\n'
+    b'  if(action==="disarm" && !args.length){\n'
+    b'    if(existsSync(file)) gate.setArmed(false);\n'
+    b'    console.log("Admission closed. In-flight work may still complete.");\n'
+    b'    return;\n'
+    b'  }\n'
+    b'  if(action==="inspect" && !args.length){\n'
+    b'    const ledger=existsSync(file)?gate.ledger():initialLedger();\n'
+    b'    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger.armed,\n'
+    b'      charged:ledger.calls.length, blocked:ledger.blocked.map(({provider,step})=>({provider,step})),\n'
+    b'      leases:ledger.active.map(({step,run,spent,token,provider,uncertain})=>({\n'
+    b'        step,run,spent,lease:token,provider,uncertain:!!uncertain\n'
+    b'      }))},null,2));\n'
+    b'    return;\n'
+    b'  }\n'
+    b'  if(action==="prepare" && [0,2].includes(args.length)){\n'
+    b'    checkSource();\n'
+    b'    if(!existsSync(cli(root))) throw Error("Install the verified stock runtime first.");\n'
+    b'    prepare(root,...(args.length?args.map(Number):[48731,48730]));\n'
+    b'    console.log("Worker data prepared. No models enabled.");\n'
+    b'    return;\n'
+    b'  }\n'
+    b'  if(action==="serve") {\n'
+    b'    const pairing=args[0]==="--pair";\n'
+    b'    return serve(root,{ pairing, folders:pairing?args.slice(1):args });\n'
+    b'  }\n'
+    b'  if(action==="release" && args.length===1){\n'
+    b'    gate.release(args[0],active=>checkedRelease(root,active));\n'
+    b'    console.log("Released the inspected terminal lease. Admission is still closed.");\n'
+    b'    return;\n'
+    b'  }\n'
+    b'  if((action==="check" || action==="arm") && !args.length){\n'
+    b'    const {link,providers,retiring,held}=preflight(root);\n'
+    b'    await probe(link);\n'
+    b'    const load=await machineLoad();\n'
+    b'    const {running,current}=existsSync(file)?gate.inspect():{running:workerReady(root,[]),current:initialLedger()};\n'
+    b'    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:current.armed,retiring,held,\n'
+    b'      worker:"ready",running,reservations:current.active.length,quotaStops:current.blocked.length,\n'
+    b'      unconfirmed:current.active.filter(p=>p.uncertain).length,load,providers},null,2));\n'
+    b'    if(action==="check") return;\n'
+    b'    if(retiring || held) throw Error("Retire the historical runs with model dispatch closed first.");\n'
+    b'    if(!Object.values(providers).includes("ready")) throw Error("No eligible quota readings");\n'
+    b'    if(!existsSync(file)) create(file,initialLedger());\n'
+    b'    gate.setArmed(true,()=>{\n'
+    b'      workerIdle(root);\n'
+    b'      const current=preflight(root);\n'
+    b'      if(current.retiring || current.held) throw Error("Legacy runs still open");\n'
+    b'    });\n'
+    b'    console.log("Manual admission enabled. Each turn must pass its provider checks.");\n'
+    b'    return;\n'
+    b'  }\n'
+    b'  throw Error("Use prepare [relayPort workerPort], serve [--pair] [project paths], check, inspect, disarm, release <inspected-lease> or arm.");\n'
+    b'}\n'
+    b'if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {\n'
+    b'  process.umask(0o077);\n'
+    b'  control(process.argv.slice(2)).catch(error=>{console.error(error.message);process.exitCode=1;});\n'
+    b'}\n'
+)
+
 
 def save(file, value):
     file.write_bytes(online.encoded(value))
@@ -106,8 +223,7 @@ class OnlineInstall(unittest.TestCase):
 
     def earlier_control(self):
         """Rebuild the original pinned launcher fixture."""
-        file = self.live / online.CONTROL
-        current = file.read_bytes()
+        current = REVIEWED_CONTROL_AFTER
         start = current.index(b"  // Desktop updates independently.")
         end = current.index(b"  const providers={};", start)
         old = current[:start] + (
@@ -117,7 +233,8 @@ class OnlineInstall(unittest.TestCase):
         ) + current[end:]
         self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE)
         self.assertEqual(hashlib.sha256(current).hexdigest(), online.CONTROL_AFTER)
-        file.write_bytes(old)
+        (self.live / online.CONTROL).write_bytes(old)
+        (self.base / online.CONTROL).write_bytes(current)
         save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
         save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
         self.initial = self.receipt.read_bytes()
@@ -360,12 +477,19 @@ class OnlineInstall(unittest.TestCase):
 
     def test_only_tested_local_hosts(self):
         for version in ("0.1.16", "0.1.17"):
-            self.serve(version)
-            self.assertEqual(online.identity(self.home), self.server)
+            for host in ("127.0.0.1", "0.0.0.0"):
+                self.server = {**self.server, "serverVersion": version, "host": host}
+                save(self.data / "server-runtime.json", self.server)
+                self.assertEqual(online.identity(self.home), self.server)
+        self.server = {**self.server, "host": "127.0.0.1"}
+        save(self.data / "server-runtime.json", self.server)
         good = self.server
         for change in (*({"serverVersion": v} for v in
                          ("0.1.15", "0.1.18", "0.1.170", "0.1.17-beta.1", "0.1", "*", "", None, ["0.1.17"])),
-                       {"host": "0.0.0.0"}, {"origin": "http://127.0.0.1:1"}):
+                       {"host": "192.168.0.10"},
+                       {"host": "0.0.0.0", "origin": "http://192.168.0.10:54321"},
+                       {"host": "0.0.0.0", "origin": "http://127.0.0.1:54322"},
+                       {"origin": "http://127.0.0.1:1"}):
             with self.subTest(change=change):
                 save(self.data / "server-runtime.json", {**good, **change})
                 with self.assertRaisesRegex(ValueError, "tested local T3"):
@@ -542,6 +666,36 @@ class OnlineInstall(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "in progress"):
                 self.install()
         self.assertEqual(self.initial, self.receipt.read_bytes())
+
+    def test_linux_service_primary_updates_online_only_with_its_loopback_origin(self):
+        self.server = dict(self.server, host="0.0.0.0")
+        save(self.data / "server-runtime.json", self.server)
+        self.release(2)
+        self.install()
+        self.assert_verified(1, 2)
+        first = self.receipt.read_bytes()
+        for bad in (dict(origin="http://192.168.0.10:54321"), dict(origin="http://127.0.0.1:54322"),
+                    dict(host="192.168.0.10")):
+            with self.subTest(**bad):
+                save(self.data / "server-runtime.json", dict(self.server, **bad))
+                self.release(self.version + 1)
+                with self.assertRaisesRegex(ValueError, "tested local T3 server"):
+                    self.install()
+                self.assertEqual(first, self.receipt.read_bytes())
+                self.assertFalse(self.marker.exists())
+
+    def test_runtime_only_home_has_no_online_path(self):
+        runtime = dict(mode="runtime", files=setup.config(self.receipt)["files"], previous="fixture")
+        save(self.receipt, runtime)
+        before = hashes(self.live)
+        self.release(2)
+        with self.assertRaisesRegex(ValueError, "runtime-only installation"):
+            self.install()
+        with self.assertRaisesRegex(ValueError, "runtime-only installation"):
+            online.cleanup(self.home)
+        self.assertEqual(before, hashes(self.live))
+        self.assertEqual(setup.config(self.receipt), runtime)
+        self.assertFalse(self.marker.exists())
 
     def test_no_write_on_bad_live_preflight(self):
         self.release(2)

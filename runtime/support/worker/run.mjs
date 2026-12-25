@@ -12,7 +12,8 @@ function launch(root,base,args) {
   const env = Object.fromEntries(keys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   const server=args[0]==="serve";
   // A stock server may print pairing data. Never forward or log that output.
-  return spawn(process.execPath,[cli(root),...args,"--base-dir",base],{
+  // The stock executable is a private, verified copy from stock.py.
+  return spawn(cli(root),[...args,"--base-dir",base],{
     env:{...env,T3CODE_HOME:base},cwd:base,stdio:server?"ignore":["pipe","pipe","ignore"],
   });
 }
@@ -56,7 +57,7 @@ async function pair(root,port,local) {
 }
 
 export async function serve(root,{pairing=false,folders=[]}={}) {
-  checkSource();
+  checkSource(undefined, root);
   const local=workerHome(root);
   const marker=read(join(state(root),"ports.json"));
   if(marker.primary!==identity(root)) throw Error("Setup belongs to another installation");
