@@ -31,7 +31,8 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
     CREATE TABLE orchestration_v2_projection_run_attempts (thread_id TEXT, status TEXT);
     CREATE TABLE orchestration_v2_projection_turn_items (run_id TEXT, type TEXT, updated_at TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_effect_outbox (thread_id TEXT, effect_type TEXT, status TEXT);
-    CREATE TABLE workflow_steps (run_id TEXT, name TEXT, kind TEXT, status TEXT, attempts INT, thread_id TEXT, result_json TEXT, ended_at TEXT);`);
+    CREATE TABLE workflow_steps (run_id TEXT, name TEXT, kind TEXT, status TEXT, attempts INT, thread_id TEXT, result_json TEXT, ended_at TEXT);
+    CREATE TABLE workflow_runs (run_id TEXT, ended_at TEXT); INSERT INTO workflow_runs VALUES ('run',NULL);`);
   const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ armed })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null };
   w.arm(true);
   const iso = () => new Date(w.now).toISOString();
@@ -61,6 +62,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
         if (!o.thread) w.thread(thread = `t${++opened}`, name, x.path);
         w.turn(thread, x, o.model?.instanceId ?? "codex");
         await new Promise(done => setTimeout(done, 2)); // the watcher reads in between
+        await x.hold?.(w);
         const good = !x.failure && !x.status && !x.empty;
         db.prepare("UPDATE workflow_steps SET status=?, thread_id=?, ended_at=? WHERE name=?").run(good ? "completed" : "failed", thread, iso(), name);
         if (good) return { outcome: "done", value: 7, thread: { threadId: thread } };
@@ -119,6 +121,24 @@ test("a first thread is settled while T3's own second start still works", async 
   let during = null;
   const w = await scene(t, { job: [limit(MIN), { take: HOUR }] }, { before: (name, w) => { if (name.startsWith("limits/after/")) during = [...w.settled]; } });
   assert.deepEqual([during, w.names, w.result.receipt.thread], [["t1"], ["job"], "t2"]);
+});
+
+test("the look for a second start ends with a cancelled run, because T3 cleans up only after every step", async t => {
+  let ended;
+  const hold = async w => { w.db.exec("UPDATE workflow_runs SET ended_at='x'"); for (let i = 0; i < 100 && !ended; i++) { await new Promise(done => setTimeout(done, 5)); ended = w.db.prepare("SELECT 1 FROM workflow_steps WHERE name='limits/watch/job'").get(); } };
+  await scene(t, { job: [{ hold }] });
+  assert.ok(ended, "it ended while the agent still worked");
+});
+
+test("a run cancelled right after T3's second start leaves no thread set to resume, and a refusal does not hold back its cleanup", async t => {
+  for (const [refusals, settled] of [[0, ["t1"]], [2, ["t1"]], [Infinity, []]]) {
+    let cancel, asked = 0, during; const cancelled = new Promise(done => { cancel = done; });
+    const ended = w => w.db.prepare("SELECT 1 FROM workflow_steps WHERE name='limits/watch/job'").get();
+    const hold = async w => { w.db.exec("UPDATE workflow_runs SET ended_at='x'"); cancel(); for (let i = 0; i < 100 && !ended(w); i++) await new Promise(done => setTimeout(done, 5)); during = [!!ended(w), [...w.settled]]; };
+    // The first look comes before the second start, the next one after the cancel.
+    await scene(t, { job: [limit(HOUR), { hold }] }, { on: { pause: async () => { await cancelled; await new Promise(done => setTimeout(done, 0)); } }, settleFails: () => !during && asked++ < refusals });
+    assert.deepEqual(during, [true, settled]);
+  }
 });
 
 test("in a continued thread only the turns of this step count", async t => {

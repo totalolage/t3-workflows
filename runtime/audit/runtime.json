@@ -4,10 +4,10 @@
   "conversation-watch-support/delivery.ts": "876cd97aa8f2aa41d2038fbcf5841ccb53baeba1c9add2c1a78b684f4fb56543",
   "conversation-watch-support/events.ts": "558b6dbdacb158b5eb466021be8560504f49ef1c1b582b515f0365cdea8cfb17",
   "conversation-watch-support/owner-queue.ts": "708a1b815e75f4ae9678af7fd4d7b84125f917e8d7c5a5ada6c0df5f03f38034",
-  "conversation-watch-v2.ts": "5f3076405aed552857531eb2cae4596a040beab20a0e35d4a04721019ef8fc59",
+  "conversation-watch-v2.ts": "e43410b5f7abd96fc4082cb4053776885ca40eb753ac9a8f8a75b8a1d900ef1d",
   "dotfiles-repair.ts": "2e15eb6b95ed9c4e58efda262b9005708208721d6b91a40787cbbade9ee4a61e",
   "lib/admission-v1.ts": "6d17163894e34d9b2f2fd88eae1f1f75fc4ad085c09bef5319c1ab007d2490c5",
-  "lib/agent-limits-v1.ts": "eb9f882b66b26d4fe451fd8292b7430370d4ba63cd6f2ae331c36b265c9e42aa",
+  "lib/agent-limits-v1.ts": "ab1fe6e6eb5949eb454831126e2c38a4478b57f09bbf09d0c99f3b77c3014842",
   "lib/boot-v1.ts": "c3ca78e7bcb9b8b60785d2d994ecfdfcb24ccb6c27394da7179168d80e59e356",
   "lib/cw4-xng.ts": "ae483c5995068b21546c3909e1e6433da44dba1cac74f6236eb35af3f4672b5d",
   "lib/drone1.ts": "a6178193dc7ad1b85cabdba7f345340f4c6087f254c0a4c9a73584e186d07cbf",
@@ -52,5 +52,5 @@
   "support/worker/relay.mjs": "a6346bda4cd06a99bbc84807cfe83fa298f0763b71cf34d6025951717c79a208",
   "support/worker/run.mjs": "ff8c969291769a32cea8dcbe5b80616a6a78a56f72386d1d19f01a87e7093353",
   "support/worker/stock.py": "276bf633d7995b30c04eaf59fb8052e8cd164e31e906153d1b7a3c6bd81b47cc",
-  "validate-at-sha.ts": "e43e6204266697fd8a0c7b414ed5bc004dc42837f3170c91a667f23bff5aa70d"
+  "validate-at-sha.ts": "c3672ade4bd268f2ded52e9f1c89b2187cf381462dcfcda8aa34783c5b3291c2"
 }
