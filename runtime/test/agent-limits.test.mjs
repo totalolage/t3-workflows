@@ -36,7 +36,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ armed })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null };
   w.arm(true);
   const iso = () => new Date(w.now).toISOString();
-  w.thread = (id, step, path = "", parent, kind = "subagent") => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, ...(step && { workflowRun: { runId: "run", step } }), ...(parent && { lineage: { parentThreadId: parent, rootThreadId: parent, relationshipToParent: kind } }) }));
+  w.thread = (id, step, path = "", parent, kind = "subagent", root = parent) => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, ...(step && { workflowRun: { runId: "run", step } }), ...(parent && { lineage: { parentThreadId: parent, rootThreadId: root, relationshipToParent: kind } }) }));
   w.turn = (thread, x, provider = "codex") => {
     const n = db.prepare("SELECT count(*) n FROM orchestration_v2_projection_runs WHERE thread_id=?").get(thread).n + 1, id = `${thread}:${n}`, started = iso();
     w.now += x.take ?? 100;
@@ -177,8 +177,8 @@ for (const continued of [false, true])
     assert.ok(w.settled.includes("spent"));
   });
 
-test("a fork of the step's thread is left alone", async t => {
-  const fork = turn => ({ hold: x => { x.thread("fork", "", "", "t1", "fork"); x.turn("fork", { ...turn, take: 0 }); } });
+for (const [who, busy] of [["a fork of the step's thread", "fork"], ["a subagent of such a fork", "forks"]]) test(`${who} is left alone`, async t => {
+  const fork = turn => ({ hold: x => { x.thread("fork", "", "", "t1", "fork"); x.thread("forks", "", "", "fork", "subagent", "t1"); x.turn(busy, { ...turn, take: 0 }); } });
   const first = crash("transport_error", MIN);
   for (const turn of [{ status: "running" }, limit(HOUR)]) {
     const w = await scene(t, { job: [first], "job/continue-1": [{ ...first, ...fork(turn) }] });
@@ -190,9 +190,24 @@ test("a fork of the step's thread is left alone", async t => {
 });
 
 test("a subagent that hangs does not hold the step back for good", async t => {
-  const w = await scene(t, { job: [{ ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } }] });
+  const w = await scene(t, { job: [{ ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } }] },
+    { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });
   assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1"]]);
   assert.ok(w.sent[1].at - w.sent[0].at >= 6 * HOUR && w.sent[1].at - w.sent[0].at < 7 * HOUR);
+});
+
+test("nor one that hangs while the continuation gets no turn", async t => {
+  const stuck = { ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } };
+  const w = await scene(t, { job: [stuck], "job/continue-1": [] }, { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });
+  assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1", "job/continue-2"]]);
+  assert.ok(w.sent[2].at - w.sent[0].at < 7 * HOUR);
+});
+
+test("a subagent of a subagent holds its thread back as well", async t => {
+  const w = await scene(t, { job: [crash("transport_error", MIN)], "job/continue-1": [{ ...crash("transport_error", MIN), hold: x => {
+    x.thread("child", "", "", "t1"); x.turn("child", { take: 0 }); x.thread("grandchild", "", "", "child", "subagent", "t1"); x.turn("grandchild", { status: "running", take: 0 }); } }] });
+  assert.equal(w.result.outcome, "done");
+  assert.ok(w.sent[2].at - w.sent[1].at >= 6 * HOUR);
 });
 
 test("a limited subagent of a continued thread is settled, whatever step it is filed under", async t => {

@@ -30,7 +30,7 @@ export const Receipt = Schema.Struct({
 export type Receipt = typeof Receipt.Type;
 
 type Turn = { id: string; status: string; started: string; ended: string | null; failure: any };
-type Thread = { id: string; path: string; live: boolean; turns: Turn[]; sub: boolean; settled: boolean };
+type Thread = { id: string; path: string; live: boolean; turns: Turn[]; sub: boolean; ended: number }; // ended: its last turn that is over, also one before `after`
 export type Asked = { run: string; step: string; thread?: string; after?: number }; // after: the turns the thread had before
 
 const OVER = "('completed','failed','cancelled','interrupted','rolled_back','superseded')";
@@ -68,30 +68,38 @@ function low(root: string, provider: string, now: number, since: number) {
 // A fork or side chat is somebody's own conversation and is left alone. T3 files a subagent under the same step. Of a
 // continued thread only those that still matter are told: at work, or set to resume.
 export const threadsOf = (root: string, asked: Asked): Thread[] => read(root, db => {
-  const found = db.prepare(`SELECT thread_id AS id, coalesce(json_extract(payload_json,'$.worktreePath'),'') AS path,
-      json_extract(payload_json,'$.lineage.relationshipToParent')='subagent' AS child, json_extract(payload_json,'$.settledAt') AS settled
-    FROM orchestration_v2_projection_threads WHERE ${asked.thread ? "(thread_id=? OR (json_extract(payload_json,'$.lineage.rootThreadId')=? AND json_extract(payload_json,'$.lineage.relationshipToParent')='subagent'))" : `json_extract(payload_json,'$.workflowRun.runId')=?
-      AND json_extract(payload_json,'$.workflowRun.step')=?`} ORDER BY created_at, thread_id`)
+  const at = (field: string) => `json_extract(payload_json,'$.${field}')`, child = `${at("lineage.relationshipToParent")}='subagent'`;
+  const rows = db.prepare(`SELECT thread_id AS id, coalesce(${at("worktreePath")},'') AS path, ${child} AS child,
+      ${at("lineage.parentThreadId")} AS parent, ${at("settledAt")} AS settled
+    FROM orchestration_v2_projection_threads WHERE ${asked.thread ? `thread_id=? OR (${child} AND ${at("lineage.rootThreadId")}=
+        (SELECT coalesce(${at("lineage.rootThreadId")},thread_id) FROM orchestration_v2_projection_threads WHERE thread_id=?))`
+      : `${at("workflowRun.runId")}=? AND ${at("workflowRun.step")}=?`} ORDER BY created_at, thread_id`)
     .all(...(asked.thread ? [asked.thread, asked.thread] : [asked.run, asked.step])) as any[];
-  return found.map(({ id, path, child, settled }) => {
+  // A fork shares the root of its source, and so do the subagents that it starts. Only a chain of subagents leads to the thread.
+  const parents = new Map(rows.map(x => [x.id, x.id === asked.thread ? null : x.parent]));
+  const under = (id: string) => { const seen = new Set<string>(); for (let x = id; parents.has(x) && !seen.has(x); x = parents.get(x)) { if (x === asked.thread) return true; seen.add(x); } return false; };
+  const found = asked.thread ? rows.filter(x => under(x.id)) : rows;
+  return found.flatMap(({ id, path, child, settled }) => {
     const sub = asked.thread ? id !== asked.thread : !!child;
+    const live = !!db.prepare(`SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND (completed_at IS NULL OR status NOT IN ${OVER})
+      UNION ALL SELECT 1 FROM orchestration_v2_projection_run_attempts WHERE thread_id=? AND status NOT IN ${OVER}
+      UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.start'
+        AND status NOT IN ('succeeded','failed','cancelled') LIMIT 1`).get(id, id, id);
+    if (asked.thread && sub && settled && !live) return [];
     const turns = db.prepare(`SELECT r.run_id AS id, r.status, r.requested_at AS started, r.completed_at AS ended,
         (SELECT json_extract(i.payload_json,'$.failure') FROM orchestration_v2_projection_turn_items i
           WHERE i.run_id=r.run_id AND i.type='error' AND r.status='failed' ORDER BY i.updated_at DESC, i.rowid DESC LIMIT 1) AS failure
       FROM orchestration_v2_projection_runs r WHERE r.thread_id=? AND r.ordinal>? ORDER BY r.ordinal`)
       .all(id, sub ? 0 : asked.after ?? 0).map((t: any) => ({ ...t, failure: t.failure ? JSON.parse(t.failure) : null })) as Turn[];
-    const live = !!db.prepare(`SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND (completed_at IS NULL OR status NOT IN ${OVER})
-      UNION ALL SELECT 1 FROM orchestration_v2_projection_run_attempts WHERE thread_id=? AND status NOT IN ${OVER}
-      UNION ALL SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.start'
-        AND status NOT IN ('succeeded','failed','cancelled') LIMIT 1`).get(id, id, id);
-    return { id, path, live, turns, sub, settled: !!settled };
-  }).filter(t => !asked.thread || !t.sub || t.live || (limited(t) && !t.settled));
+    const ended = Date.parse((db.prepare("SELECT max(completed_at) AS at FROM orchestration_v2_projection_runs WHERE thread_id=?").get(id) as any)?.at ?? "") || 0;
+    return [{ id, path, live, turns, sub, ended }];
+  }).filter(t => !asked.thread || !t.sub || t.live || limited(t));
 });
 
 const last = (t: Thread) => t.turns.at(-1);
 const limited = (t: Thread) => !t.live && last(t)?.status === "failed" && last(t)!.failure?.class === "usage_limit";
 const worked = (t: Thread) => t.turns.reduce((ms, x) => ms + (x.ended ? Date.parse(x.ended) - Date.parse(x.started) : 0), 0);
-const SUBAGENT = 6 * 60 * 60_000; // how long after its last turn a step waits for the subagents it left at work
+const SUBAGENT = 6 * 60 * 60_000; // how long after its last turn a thread is held back by the subagents it left at work
 const HALTED = ["permission_error", "validation_error"];
 
 // The thread to judge a step by, and to continue: the one that worked longest. T3's own second start usually ends at once.
@@ -102,8 +110,8 @@ function receiptOf(threads: Thread[], result = "", now = Date.now()): Receipt {
   // A subagent's thread is never the step's own. While one is at work the step is too, as T3 wakes the thread that started it.
   // One that hangs does not hold the step back for good.
   const mains = threads.filter(t => !t.sub), own = threads.find(t => t.id === result && last(t));
-  const ended = Math.max(0, ...mains.map(t => Date.parse(last(t)?.ended ?? "")).filter(Number.isFinite));
-  const live = !own && threads.some(t => t.live && (!t.sub || !ended || now - ended < SUBAGENT));
+  const ended = Math.max(0, ...mains.map(t => t.ended));
+  const live = !own && threads.some(t => t.live && (!t.sub || now - ended < SUBAGENT));
   const t = own ?? mains.find(t => t.live) ?? main(mains), turn = t && last(t);
   if (!t) return { ...none, state: live ? "unknown" : "unsent", thread: mains[0]?.id ?? "", path: mains[0]?.path ?? "" }; // at most an empty thread
   const at = { thread: t.id, path: t.path, turn: turn?.id ?? "", startedAt: turn?.started ?? "", endedAt: turn?.ended ?? "" };
