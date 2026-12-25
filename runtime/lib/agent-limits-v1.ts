@@ -179,13 +179,15 @@ const again = (brief: string, end: string, others: ReadonlyArray<string>) => [
 // `model`: required for a new thread. `cuts`: how often a turn that was cut off or not sent is started again, 3 by
 // default. `fallback`: a model that takes over in a new thread when the quota is low or used up; with
 // `fallbackUnsentOnly` never once the work has begun. `notAfter`: no turn starts later than this time.
+// `delegates`: the task needs subagents, such as an independent review, so it is not told to work alone. `runtimeMode`: "auto"
+// unless the workflow names another one for its new threads.
 export function limitedAgent(host: typeof T3, run: { id: string }, status?: StatusReporter, on: Live = live()) {
   const attempt = <A>(f: (signal?: AbortSignal) => Promise<A> | A) => Effect.tryPromise({ try: async (signal?: AbortSignal) => f(signal), catch: e => e as Error });
   const start = (name: string, input: any): any => Effect.gen(function* () {
-    const { cuts = 3, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, ...options } = input;
+    const { cuts = 3, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, ...options } = input;
     // A continued thread keeps its model and its place.
     const { model: _m, project: _p, workspace: _w, title: _t, runtimeMode: _r, interactionMode: _i, ...inThread } = options;
-    const task = String(options.brief ?? "").trim();
+    const task = String(options.brief ?? "").trim(), alone = delegates === true ? "" : workAlone;
     if (!task) return yield* host.stop("An agent step has no brief.");
     if (options.environment) return yield* host.stop("An agent with a usage-limit wait runs on this server only.");
     // Without one, T3 takes its own fallback once the project's default is used up, and nothing here has checked that one.
@@ -231,8 +233,8 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
       const asked = { run: run.id, step, thread, after }, opened = !thread;
       let over = false;
       const sent = host.agent.try(step, thread
-        ? { ...inThread, brief: brief + workAlone, thread: { threadId: thread } }
-        : { ...options, brief: brief + workAlone, title: options.title?.trim() || "Workflow " + name, runtimeMode: "auto" });
+        ? { ...inThread, brief: brief + alone, thread: { threadId: thread } }
+        : { ...options, brief: brief + alone, title: options.title?.trim() || "Workflow " + name, runtimeMode: options.runtimeMode ?? "auto" });
       const [turn] = opened ? yield* Effect.all([Effect.map(sent, (t: any) => { over = true; return t; }),
         host.step.try(`limits/watch/${step}`, { returns: Schema.Null }, attempt(async signal => { await watch(on, asked, () => over || !!signal?.aborted); return null; }))],
       { concurrency: 2 }) : [yield* sent];

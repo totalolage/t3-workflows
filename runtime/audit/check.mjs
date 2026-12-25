@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 // A runtime-only installation shares its directory with workflows it does not
 // own. It verifies exactly these subtrees, which must then be the whole baseline.
-export const RUNTIME_SCOPES = ['lib', 'support/worker'];
+export const RUNTIME_SCOPES = ['lib', 'support/worker', 'conversation-watch-support'];
 const inScope = path => RUNTIME_SCOPES.some(scope => path.startsWith(scope + '/'));
 export const runtimeOnly = expected => Object.keys(expected).length > 0 && Object.keys(expected).every(inScope);
 

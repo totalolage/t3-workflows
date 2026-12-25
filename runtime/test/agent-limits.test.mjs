@@ -92,6 +92,16 @@ test("a turn that works is sent once and carries its receipt", async t => {
   assert.deepEqual([plain.result.value, plain.result.receipt.end], [7, "done"]);
 });
 
+test("a step may allow subagents and name its permission mode, also when it is continued", async t => {
+  const plain = await scene(t, {});
+  assert.deepEqual([plain.sent[0].runtimeMode, "delegates" in plain.sent[0]], ["auto", false]);
+  const w = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { delegates: true, runtimeMode: "full-access" } });
+  assert.deepEqual(w.names, ["job", "job/continue-1"]);
+  assert.deepEqual([w.sent[0].brief, w.sent[0].runtimeMode], ["TASK", "full-access"]);
+  for (const s of w.sent) { assert.doesNotMatch(s.brief, /Work alone/); assert.ok(!("delegates" in s)); }
+  assert.ok(!("runtimeMode" in w.sent[1]), "a continued thread keeps its mode");
+});
+
 test("a usage limit settles both threads, waits for the reset and continues the one that worked", async t => {
   const w = await scene(t, { job: [limit(2 * HOUR, 5 * MIN), { ...limit(2 * HOUR), path: "/other" }] });
   assert.deepEqual(w.names, ["job", "job/continue-1"]);
