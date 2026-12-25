@@ -559,6 +559,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV29 = workflow(NAME, {
+export const conversationWatchV30 = workflow(NAME, {
   version: 30, payload: Payload, onEnd,
 }, body);
