@@ -200,12 +200,13 @@ test("nor one that hangs while the continuation gets no turn", async t => {
   const stuck = { ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } };
   const w = await scene(t, { job: [stuck], "job/continue-1": [] }, { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });
   assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1", "job/continue-2"]]);
-  assert.ok(w.sent[2].at - w.sent[0].at < 7 * HOUR);
+  assert.ok(w.sent[2].at - w.sent[0].at >= 6 * HOUR && w.sent[2].at - w.sent[0].at < 7 * HOUR);
 });
 
 test("a subagent of a subagent holds its thread back as well", async t => {
   const w = await scene(t, { job: [crash("transport_error", MIN)], "job/continue-1": [{ ...crash("transport_error", MIN), hold: x => {
-    x.thread("child", "", "", "t1"); x.turn("child", { take: 0 }); x.thread("grandchild", "", "", "child", "subagent", "t1"); x.turn("grandchild", { status: "running", take: 0 }); } }] });
+    x.thread("child", "", "", "t1"); x.turn("child", { take: 0 }); x.thread("grandchild", "", "", "child", "subagent", "t1"); x.turn("grandchild", { status: "running", take: 0 }); } }] },
+    { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });
   assert.equal(w.result.outcome, "done");
   assert.ok(w.sent[2].at - w.sent[1].at >= 6 * HOUR);
 });

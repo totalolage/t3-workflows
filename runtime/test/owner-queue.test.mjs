@@ -248,6 +248,7 @@ test("rejects the wrong server or an untrusted path before running the CLI", asy
     "not executable": { mutate: f => chmodSync(f.cli, 0o600) },
     "open safety directory": { mutate: f => chmodSync(join(f.root, "workflow-safety"), 0o755) },
     "writable runtime": { mutate: f => chmodSync(f.runtimeFile, 0o666) },
+    "group-writable runtime in a directory that others may enter": { mutate: f => { chmodSync(f.runtimeFile, 0o664); chmodSync(join(f.root, "userdata"), 0o710); } },
     "malformed runtime": { mutate: f => writeFileSync(f.runtimeFile, "PATH-SECRET{") },
     "linked CLI": { mutate: linked("cli") },
     "linked stock": { mutate: linked("stock") },
@@ -274,6 +275,15 @@ test("rejects the wrong server or an untrusted path before running the CLI", asy
 
 test("accepts a Linux service primary on every interface with its own loopback origin", async t => {
   const f = fixture(t, { runtime: { host: "0.0.0.0" } });
+  const seen = transport();
+  await queueOwner(OWNER, ID, TEXT);
+  assert.equal(seen.requests.length, 1);
+  revoked(f);
+});
+
+test("accepts a runtime file that the group may write in a directory only the owner may enter", async t => {
+  const f = fixture(t);
+  chmodSync(f.runtimeFile, 0o664);
   const seen = transport();
   await queueOwner(OWNER, ID, TEXT);
   assert.equal(seen.requests.length, 1);
