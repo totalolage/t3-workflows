@@ -31,11 +31,11 @@ function owned(path: string, kind: "directory" | "file", mask: number) {
   return st;
 }
 
-function readOwned(path: string) {
+function readOwned(path: string, mask: number) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);
-    ok(st.isFile() && st.uid === process.getuid!() && !(st.mode & 0o022) && st.size <= 65536);
+    ok(st.isFile() && st.uid === process.getuid!() && !(st.mode & mask) && st.size <= 65536);
     return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
@@ -48,13 +48,15 @@ function identity(root: string) {
   const safety = join(root, "workflow-safety");
   const stock = join(safety, `stock-${CLI_VERSION}`);
   owned(root, "directory", 0o022);
-  owned(join(root, "userdata"), "directory", 0o022);
+  const userdata = owned(join(root, "userdata"), "directory", 0o022);
   owned(safety, "directory", 0o077);
   owned(stock, "directory", 0o022);
   const cli = join(stock, "t3");
   const binary = owned(cli, "file", 0o022);
   ok(binary.mode & 0o100);
-  const runtime = readOwned(join(root, "userdata", "server-runtime.json"));
+  // T3 writes this file with the umask of its service, which on Linux often lets the group write. That gives nobody access
+  // when only the owner may enter the directory.
+  const runtime = readOwned(join(root, "userdata", "server-runtime.json"), userdata.mode & 0o077 ? 0o022 : 0o002);
   const { host, pid, port, origin } = JSON.parse(runtime);
   // A Linux service may listen on 0.0.0.0. Its published origin must still be loopback.
   ok((host === "127.0.0.1" || host === "0.0.0.0") && pid === process.pid);
