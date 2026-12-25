@@ -36,7 +36,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ armed })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null };
   w.arm(true);
   const iso = () => new Date(w.now).toISOString();
-  w.thread = (id, step, path = "") => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, workflowRun: { runId: "run", step } }));
+  w.thread = (id, step, path = "", parent) => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, workflowRun: { runId: "run", step }, ...(parent && { lineage: { parentThreadId: parent, rootThreadId: parent } }) }));
   w.turn = (thread, x, provider = "codex") => {
     const n = db.prepare("SELECT count(*) n FROM orchestration_v2_projection_runs WHERE thread_id=?").get(thread).n + 1, id = `${thread}:${n}`, started = iso();
     w.now += x.take ?? 100;
@@ -130,10 +130,52 @@ test("a workflow checks again after a wait, right before the turn, and may refus
 
 test("a check that outlasts the time for the step starts nothing", async t => {
   let world;
-  const w = await scene(t, {}, { quota: { codex: now => (now < T0 + MIN ? 0 : 80) }, before: (_, x) => { world = x; },
+  const w = await scene(t, {}, { quota: { codex: now => (now < T0 + 30_000 ? 0 : 80) }, before: (_, x) => { world = x; },
     options: { notAfter: T0 + 2 * HOUR, recheck: () => lazy(async () => { world.now += 3 * HOUR; return ""; }) } });
   assert.deepEqual([w.sent, w.result.expired], [[], true]);
 });
+
+test("a start that the check delayed has to be allowed once more, and is checked again after another wait", async t => {
+  const seen = [], order = [];
+  let world;
+  const w = await scene(t, {}, { quota: { codex: now => (now < T0 + 30_000 ? 0 : 80) },
+    before: (name, x) => { world = x; if (name.startsWith("limits/ready/4/")) x.arm(true); },
+    options: { recheck: x => lazy(async () => { seen.push(x.step); order.push(world.now); if (seen.length === 1) { world.now += HOUR; world.arm(false); } return ""; }) } });
+  assert.deepEqual([w.result.outcome, w.names, seen], ["done", ["job"], ["job", "job/2"]]);
+  assert.ok(w.sent[0].at >= order[1] && order[1] > order[0] + HOUR, "nothing is sent while agents are switched off");
+});
+
+test("a fallback keeps the options of the step, and one that is refused does not hide the work done", async t => {
+  const w = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { fallback: claude, delegates: true, runtimeMode: "full-access" } });
+  assert.deepEqual([w.sent[1].name, w.sent[1].runtimeMode], ["job/fallback", "full-access"]);
+  assert.doesNotMatch(w.sent[1].brief, /Work alone/);
+  const refused = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { fallback: claude, recheck: () => lazy(async () => "claim lost") } });
+  assert.deepEqual([refused.names, refused.result.refused, refused.result.receipt.thread, refused.result.receipt.state, refused.result.thread], [["job"], true, "t1", "finished", { threadId: "t1" }]);
+});
+
+// T3 files a subagent's thread under the same run and step as the thread that started it.
+for (const [end, first, wait] of [["limited", limit(2 * HOUR, MIN), 2 * HOUR], ["cut", crash("transport_error", MIN), 0]])
+  test(`a ${end} step continues its own thread, not that of a subagent that worked longer`, async t => {
+    const w = await scene(t, { job: [{ ...first, hold: x => { x.thread("reviewer", "job", "/r", "t1"); x.turn("reviewer", { take: 0 });
+      x.db.prepare("UPDATE orchestration_v2_projection_runs SET requested_at=? WHERE thread_id='reviewer'").run(new Date(T0 - 9 * HOUR).toISOString()); } }] }, { options: { delegates: true } });
+    assert.deepEqual([w.result.outcome, w.names, w.sent[1].thread], ["done", ["job", "job/continue-1"], { threadId: "t1" }]);
+    assert.ok(w.sent[1].at - w.sent[0].at >= wait);
+    assert.doesNotMatch(w.sent[1].brief, /also started in/);
+    assert.equal(turnReceipt(w.root, { run: "run", step: "job" }).thread, "t1");
+  });
+
+for (const continued of [false, true])
+  test(`a subagent at work holds the continuation back${continued ? " of a continued thread" : ""}, and one that hit a limit is settled`, async t => {
+    let world;
+    const begin = x => { world = x; x.thread("busy", "job", "", "t1"); x.turn("busy", { status: "running", take: 0 }); x.thread("spent", "job", "", "t1"); x.turn("spent", limit(HOUR, 0)); };
+    const finish = name => { if (name === `limits/after/3/${continued ? "job/continue-1" : "job"}`) world.db.prepare("UPDATE orchestration_v2_projection_runs SET status='completed', completed_at=? WHERE thread_id='busy'").run(new Date(world.now).toISOString()); };
+    const cut = { ...crash("transport_error", MIN), hold: begin };
+    const w = await scene(t, continued ? { job: [crash("transport_error", MIN)], "job/continue-1": [cut] } : { job: [cut] }, { before: finish, options: { delegates: true } });
+    const last = w.sent.at(-1);
+    assert.deepEqual([w.result.outcome, last.name, last.thread], ["done", continued ? "job/continue-2" : "job/continue-1", { threadId: "t1" }]);
+    assert.equal(w.sleeps.filter(([name]) => name.startsWith("limits/look/")).length, 2);
+    assert.ok(w.settled.includes("spent"));
+  });
 
 test("a usage limit settles both threads, waits for the reset and continues the one that worked", async t => {
   const w = await scene(t, { job: [limit(2 * HOUR, 5 * MIN), { ...limit(2 * HOUR), path: "/other" }] });
