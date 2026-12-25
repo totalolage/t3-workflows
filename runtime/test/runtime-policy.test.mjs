@@ -55,10 +55,18 @@ test("only the two reviewed gates can wake an owner and only an approved offer c
   assert.deepEqual(consumers(/orchestration\.launchThread|\blaunchThread\b/), [sender]);
   assert.deepEqual(consumers(/\bopenTicketThread\b/), [sender, ...ticketOwner]);
   assert.deepEqual(consumers(/from ["'][^"']*ja7-owner\.ts["']/), offers);
-  const wakers = ["await-release-v2.ts", "deliver-ticket.ts", "jira-dependency.ts", "ticket-verify.ts", "validate-at-sha.ts"]
-    .filter(file => existsSync(join(cwd, file))); // three belong to the private overlay
-  assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate, "lib/agent-limits-v1.ts", ...ticketOwner, ownerWake]);
-  assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ownerWake]);
+  // The private overlay's sidebar updates: they link pull requests to an owner's thread and bring it back, without a message.
+  const sidebar = ["lib/dt17-owner.ts"].filter(file => existsSync(join(cwd, file)));
+  for (const file of sidebar) {
+    const text = readFileSync(join(cwd, file), "utf8");
+    assert.match(text, /^import \{ linkPullRequest, unsettleThread \} from "[^"]*owner-queue\.ts";$/m);
+    assert.match(text, /^import \{ receives \} from "[^"]*delivery\.ts";$/m); // reads whether the thread can take a message
+  }
+  assert.deepEqual(consumers(/from ["'][^"']*dt17-owner\.ts["']/), sidebar.length ? ["deliver-ticket.ts"] : []);
+  const wakers = ["await-release-v2.ts", "deliver-ticket.ts", "jira-assigned.ts", "jira-dependency.ts", "ticket-verify.ts", "validate-at-sha.ts"]
+    .filter(file => existsSync(join(cwd, file))); // four belong to the private overlay
+  assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate, "lib/agent-limits-v1.ts", ...sidebar, ...ticketOwner, ownerWake]);
+  assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ...sidebar, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*owner-wake-v1\.ts["']/), wakers);
   // Their agents run on this server without a permit. Each step must be safe to start twice.
   const limited = ["conversation-watch-v2.ts", "deliver-ticket.ts", "meeting-prep.ts", "validate-at-sha.ts"]

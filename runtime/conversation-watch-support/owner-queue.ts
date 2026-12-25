@@ -1,5 +1,5 @@
-// Queue one notice on a local owner thread through the local T3 orchestration RPC, settle a thread, or open the one
-// thread that owns a ticket.
+// Queue one notice on a local owner thread through the local T3 orchestration RPC, settle a thread or bring it back, link a
+// pull request to it, or open the one thread that owns a ticket.
 // The caller owns eligibility, authorization, the pending journal and replay.
 // Stock T3 records RPC messages as createdBy "user" whatever the client sends,
 // so the text itself must say that it is an automated notice.
@@ -192,13 +192,42 @@ async function deliver(owner: string, deliveryId: string, text: string, confirm?
 }
 
 // Settles a thread, which also keeps T3 from resuming it when its usage limit ends. T3 refuses when anything newer than
-// that turn started in it. Settling twice changes nothing.
-export async function settleThread(thread: string, latestTurn: string): Promise<void> {
+// that turn started in it, or while work, a person's message or a provider's question waits. It cancels queued automatic
+// messages and a question asked as a message, so a caller that wants to keep those must throw in `confirm`, which runs
+// right before the request leaves. Settling twice changes nothing.
+export async function settleThread(thread: string, latestTurn: string, confirm?: () => void): Promise<void> {
   try {
     ok(OWNER.test(thread) && typeof latestTurn === "string" && latestTurn);
-    await send("Workflow quota settle", { type: "thread.settle", commandId: `command:agent-limits:${randomUUID()}`, threadId: thread, expectedLatestRunId: latestTurn });
+    await send("Workflow quota settle", { type: "thread.settle", commandId: `command:agent-limits:${randomUUID()}`, threadId: thread, expectedLatestRunId: latestTurn }, confirm);
   } catch {
     throw new Error("Thread could not be settled");
+  }
+}
+
+// Puts a settled thread back in the inbox. It sends no message and starts no turn. With the same `key` T3 answers with
+// the first receipt, so a repeat never brings back a thread that was settled again since.
+export async function unsettleThread(thread: string, key: string, confirm?: () => void): Promise<void> {
+  try {
+    ok(OWNER.test(thread) && DELIVERY.test(key));
+    await send("Workflow thread return", { type: "thread.unsettle", commandId: `command:thread-return:${key}`, threadId: thread, reason: "user" }, confirm);
+  } catch {
+    throw new Error("Thread could not be brought back");
+  }
+}
+
+// Links a GitHub pull request to a thread, which then shows its state. No message, no turn. Linking twice changes nothing,
+// and the same `key` never links it again after a person removed the link.
+export async function linkPullRequest(thread: string, pr: { repository: string; number: number }, key: string): Promise<void> {
+  try {
+    const { repository, number } = pr;
+    ok(OWNER.test(thread) && DELIVERY.test(key));
+    ok(/^[a-z0-9-]+\/[a-z0-9._-]+$/.test(repository) && Number.isSafeInteger(number) && number > 0);
+    await send("Workflow pull request link", {
+      type: "thread.pull-request.link", commandId: `command:thread-pull-request:${key}`, threadId: thread,
+      host: "github.com", repository, number, url: `https://github.com/${repository}/pull/${number}`, source: "agent",
+    });
+  } catch {
+    throw new Error("Pull request could not be linked");
   }
 }
 
