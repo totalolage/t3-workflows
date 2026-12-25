@@ -180,11 +180,14 @@ const again = (brief: string, end: string, others: ReadonlyArray<string>) => [
 // default. `fallback`: a model that takes over in a new thread when the quota is low or used up; with
 // `fallbackUnsentOnly` never once the work has begun. `notAfter`: no turn starts later than this time.
 // `delegates`: the task needs subagents, such as an independent review, so it is not told to work alone. `runtimeMode`: "auto"
-// unless the workflow names another one for its new threads.
+// unless the workflow names another one for its new threads. `recheck`: runs in the workflow after every wait, right before
+// the turn starts, as what was true before a long wait may no longer be. It gets the step and whether work on the task has begun,
+// and returns why the turn may not start, or "". The step then fails with `refused`. Its own steps need names made from `step`.
 export function limitedAgent(host: typeof T3, run: { id: string }, status?: StatusReporter, on: Live = live()) {
   const attempt = <A>(f: (signal?: AbortSignal) => Promise<A> | A) => Effect.tryPromise({ try: async (signal?: AbortSignal) => f(signal), catch: e => e as Error });
-  const start = (name: string, input: any): any => Effect.gen(function* () {
-    const { cuts = 3, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, ...options } = input;
+  // `earlier`: what happened before a fallback took over.
+  const start = (name: string, input: any, earlier = { waited: false, begun: false }): any => Effect.gen(function* () {
+    const { cuts = 3, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, recheck, ...options } = input;
     // A continued thread keeps its model and its place.
     const { model: _m, project: _p, workspace: _w, title: _t, runtimeMode: _r, interactionMode: _i, ...inThread } = options;
     const task = String(options.brief ?? "").trim(), alone = delegates === true ? "" : workAlone;
@@ -198,7 +201,8 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
     let thread: string = options.thread?.threadId ?? "", brief = task, step = name, stops = 0, limits = 0, since = 0, after = 0;
     let receipt: Receipt = { state: "unsent", end: "", thread, turn: "", path: "", startedAt: "", endedAt: "", error: "" };
     // A model that takes over but never gets the task does not undo what the first one was sent.
-    const other = () => Effect.map(start(name + "/fallback", { ...input, model: fallback, fallback: undefined, thread: undefined }), (r: any) =>
+    const other = (waited: boolean) => Effect.map(start(name + "/fallback", { ...input, model: fallback, fallback: undefined, thread: undefined },
+      { waited: earlier.waited || waited, begun: earlier.begun || receipt.state === "finished" }), (r: any) =>
       r.receipt.state === "unsent" && receipt.state !== "unsent" ? { ...r, receipt, ...(receipt.thread && { thread: { threadId: receipt.thread } }) } : r);
     const failed = (reason: string, more = {}) => ({ outcome: "failed" as const, reason, receipt, ...more });
     for (let n = 1; ; n++, step = `${name}/continue-${n - 1}`) {
@@ -224,12 +228,19 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         const instead = gate.kind === "low" && fallback && (n === 1 || !fallbackUnsentOnly);
         if (held && status && (instead || gate.kind === "late")) yield* status.restore();
         if (gate.kind === "late") return failed("The time for this step passed before it could start.", { expired: true });
-        if (instead) return yield* other();
+        if (instead) return yield* other(held || n > 1);
         if (status) yield* status.hold(gate.kind === "off" ? "Waiting because new agents are switched off" : gate.kind === "low" ? "Waiting for the model's quota" : "Waiting until an agent can start");
         held = true;
         yield* host.sleep(`limits/hold/${i}/${step}`, pause(i, gate.at));
       }
       if (held && status) yield* status.restore();
+      if (recheck && (held || n > 1 || earlier.waited)) {
+        const at = receipt.thread ? { thread: { threadId: receipt.thread } } : {};
+        const refused: string = yield* recheck({ step, begun: earlier.begun || receipt.state === "finished" });
+        if (refused) return failed(refused, { refused: true, ...at });
+        if (Number.isFinite(notAfter) && late(yield* host.step(`limits/time/recheck/${step}`, { returns: Schema.Number }, Effect.sync(on.now))))
+          return failed("The time for this step passed before it could start.", { expired: true, ...at });
+      }
       const asked = { run: run.id, step, thread, after }, opened = !thread;
       let over = false;
       const sent = host.agent.try(step, thread
@@ -273,7 +284,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
       const { end } = seen.receipt;
       if (end === "halted") return failed(String(turn.reason ?? "The agent's turn was stopped."), { thread: { threadId: receipt.thread } });
       if (end === "limit") {
-        if (fallback && !fallbackUnsentOnly) return yield* other();
+        if (fallback && !fallbackUnsentOnly) return yield* other(true);
         const now = yield* host.step(`limits/time/reset/${step}`, { returns: Schema.Number }, Effect.sync(on.now));
         // A reset that is over and still limited does not turn into a loop.
         const wait = seen.reset === null ? NO_RESET : Math.max(seen.reset - now + 1000, limits ? retryDelay(limits) : 1000);

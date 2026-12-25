@@ -102,6 +102,39 @@ test("a step may allow subagents and name its permission mode, also when it is c
   assert.ok(!("runtimeMode" in w.sent[1]), "a continued thread keeps its mode");
 });
 
+test("a workflow checks again after a wait, right before the turn, and may refuse it", async t => {
+  const checks = answer => { const seen = []; return [seen, x => lazy(async () => { seen.push(x); return answer(x); })]; };
+  let [seen, recheck] = checks(() => "never asked");
+  const direct = await scene(t, {}, { options: { recheck } });
+  assert.deepEqual([direct.result.outcome, seen, "recheck" in direct.sent[0]], ["done", [], false], "no wait, no check");
+
+  const low = { quota: { codex: now => (now < T0 + HOUR ? 0 : 80) } };
+  [seen, recheck] = checks(() => "issue closed");
+  const refused = await scene(t, {}, { ...low, options: { recheck } });
+  assert.deepEqual([refused.sent, seen], [[], [{ step: "job", begun: false }]]);
+  assert.deepEqual([refused.result.outcome, refused.result.reason, refused.result.refused, refused.result.receipt.state], ["failed", "issue closed", true, "unsent"]);
+
+  [seen, recheck] = checks(() => "");
+  const w = await scene(t, { job: [limit(HOUR, MIN)] }, { ...low, options: { recheck } });
+  assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1"]]);
+  assert.deepEqual(seen, [{ step: "job", begun: false }, { step: "job/continue-1", begun: true }]);
+
+  [seen, recheck] = checks(x => (x.begun ? "claim lost" : ""));
+  const lost = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { recheck } });
+  assert.deepEqual([lost.names, lost.result.refused, lost.result.receipt.state, lost.result.thread], [["job"], true, "finished", { threadId: "t1" }]);
+
+  [seen, recheck] = checks(() => "");
+  await scene(t, { job: [limit(HOUR, MIN)] }, { options: { recheck, fallback: claude } });
+  assert.deepEqual(seen, [{ step: "job/fallback", begun: true }]);
+});
+
+test("a check that outlasts the time for the step starts nothing", async t => {
+  let world;
+  const w = await scene(t, {}, { quota: { codex: now => (now < T0 + MIN ? 0 : 80) }, before: (_, x) => { world = x; },
+    options: { notAfter: T0 + 2 * HOUR, recheck: () => lazy(async () => { world.now += 3 * HOUR; return ""; }) } });
+  assert.deepEqual([w.sent, w.result.expired], [[], true]);
+});
+
 test("a usage limit settles both threads, waits for the reset and continues the one that worked", async t => {
   const w = await scene(t, { job: [limit(2 * HOUR, 5 * MIN), { ...limit(2 * HOUR), path: "/other" }] });
   assert.deepEqual(w.names, ["job", "job/continue-1"]);
