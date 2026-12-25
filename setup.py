@@ -171,11 +171,11 @@ def loopback_primary(host):
             and ("port" not in host or origin == f"http://127.0.0.1:{host['port']}"))
 
 
-def stopped(root):
+def stopped(root, versions=("0.1.16",)):
     directory(root)
     directory(root / "userdata")
     host = config(root / "userdata/server-runtime.json")
-    require(host["serverVersion"] == "0.1.16" and loopback_primary(host)
+    require(host["serverVersion"] in versions and loopback_primary(host)
             and type(host["pid"]) is int and host["pid"] > 1, "Expected the tested local T3 server")
     os.kill(host["pid"], 0)
     require(config(root / "userdata/settings.json").get("workflowsEnabled", False) is False,
@@ -424,6 +424,12 @@ def runtime_stopped(root):
     directory(root / "userdata")
     require(config(root / "userdata/settings.json").get("workflowsEnabled", False) is False,
             "Disable Workflows before installing the shared runtime. A runtime-only installation has no online path")
+    receipt = root / "workflow-safety/installed.json"
+    if os.path.lexists(receipt) and config(receipt).get("mode") == "runtime":
+        # An update keeps the pinned worker, its CLI and its enrollment. Only the
+        # first setup still needs a 0.1.16 primary, for `prepare`.
+        from online import HOSTS
+        return stopped(root, HOSTS)
     return stopped(root)
 
 
