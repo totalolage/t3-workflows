@@ -58,7 +58,7 @@
   "support/worker/stock.py": "a9ed196b7d945b5f8836bf8b57c28863d22366537a8063fecaaf78fa1b87eaf4",
   "test/admission-retry.test.mjs": "f472e55f8ae522fc6fea7e6ddb6d7cac2111a5cff5b9797eaa27f462d523267d",
   "test/admission.test.mjs": "87bc0c67d533879a44e8aa50e0a77a86c3bebd4eebf07c8e8b283613cb6a66a7",
-  "test/agent-limits.test.mjs": "f4e25957ce1c51c5b9e217707ec32f16ae2fba40582b693a15a7823e2398594d",
+  "test/agent-limits.test.mjs": "5ea198d504c65ef99dda9e3bd64ad05ba50a1db30316757347fd478a4edc4cc0",
   "test/await-release.test.mjs": "337965f1d7af2b1d03eea53a968c158879b5e12b88c7a4a0cbf3e45e83e46650",
   "test/conversation-context.test.mjs": "3447d4345bc333f154e5ff88d85bb9b701cfd9ac72696df12bc2d3a76864be25",
   "test/conversation-delivery.test.mjs": "52e1d86cd32d3be4d431bba6fa6520010b781465f0e7b6eeb9ae6cfd32ee77f0",

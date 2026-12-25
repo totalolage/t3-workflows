@@ -196,8 +196,10 @@ test("a subagent that hangs does not hold the step back for good", async t => {
 });
 
 test("a limited subagent of a continued thread is settled, whatever step it is filed under", async t => {
-  const w = await scene(t, { job: [crash("transport_error", MIN)], "job/continue-1": [{ ...crash("transport_error", MIN), hold: x => { x.thread("spent", "", "", "t1"); x.turn("spent", limit(HOUR, 0)); } }] });
-  assert.deepEqual([w.result.outcome, w.settled.includes("spent")], ["done", true]);
+  let before;
+  const w = await scene(t, { job: [crash("transport_error", MIN)], "job/continue-1": [{ ...crash("transport_error", MIN), hold: x => { x.thread("spent", "", "", "t1"); x.turn("spent", limit(HOUR, 0)); } }],
+    "job/continue-2": [{ hold: x => { before = x.settled.includes("spent"); } }] });
+  assert.deepEqual([w.result.outcome, before], ["done", true], "settled before the thread goes on");
 });
 
 test("a turn that the thread got during the check is not taken for the step's own", async t => {
