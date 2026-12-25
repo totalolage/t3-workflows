@@ -1,6 +1,6 @@
 # T3 workflows
 
-Reusable T3 workflow definitions for macOS. This package is opt-in. Stow ignores it. Verification and assembly have no effect on a running server.
+Reusable T3 workflow definitions for macOS and Linux. This package is opt-in. Stow ignores it. Verification and assembly have no effect on a running server.
 
 [Registered versions and dependencies](runtime/audit/WORKFLOWS.md) · [Runtime](runtime/lib/runtime-v1.ts) · [Guarded worker](runtime/support/worker/control.mjs)
 
@@ -29,13 +29,13 @@ The [local transport](runtime/conversation-watch-support/owner-queue.ts) uses a 
 
 Clone the [standalone package](https://github.com/totalolage/t3-workflows) and run these commands from its root. If you already manage the package inside dotfiles, use the `t3-workflows` subdirectory instead.
 
-Use Node 24 and Python 3.15. First setup targets the signed T3 Code 0.1.16 macOS app. Online installation and pruning support primary servers 0.1.16 and 0.1.17, whose scheduler and registry contracts have been verified. An upgrade leaves the primary, the pinned 0.1.16 worker and its CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. The worker must still match its pinned version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
+Use Node 24 and Python 3 (3.15 on macOS). First setup targets stock T3 Code 0.1.16 and its SQLite schema: the signed macOS app, or the stock Linux runtime under `$T3CODE_HOME/runtime/versions`. Online installation and pruning support primary servers 0.1.16 and 0.1.17, whose scheduler and registry contracts have been verified. An upgrade leaves the primary, the pinned 0.1.16 worker and its CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. The worker must still match its pinned version. Git, system SQLite, the GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
 
 ```sh
 ./test.sh
 ```
 
-This verifies the package and runs every suite whose files changed since it last passed. [Turborepo](https://turborepo.dev) keeps the results in one local cache for all checkouts, `~/Library/Caches/t3-workflows-turbo`. Remote cache and telemetry are off. Arguments go to turbo, such as `./test.sh test:flows` or `./test.sh --force`. It needs pnpm and installs the pinned turbo on first use. A new test file needs a script in [package.json](package.json) and a task in [turbo.json](turbo.json) that lists every file it loads. `test:tasks` fails until both are complete.
+This verifies the package and runs every suite whose files changed since it last passed. [Turborepo](https://turborepo.dev) keeps the results in one local cache for all checkouts (`~/Library/Caches/t3-workflows-turbo` on macOS, `${XDG_CACHE_HOME:-~/.cache}/t3-workflows-turbo` on Linux). Remote cache and telemetry are off. Arguments go to turbo, such as `./test.sh test:flows` or `./test.sh --force`. It needs pnpm (or corepack) and installs the pinned turbo on first use. A new test file needs a script in [package.json](package.json) and a task in [turbo.json](turbo.json) that lists every file it loads. `test:tasks` fails until both are complete.
 
 `setup.py --out /absolute/new-directory` produces a verified copy. Supply `--overlay /path/to/private-checkout` for additions. Use `format` 1 and `assembled` with a SHA-256 for each runtime-relative file. Pin the full standalone Git commit in `standalone` or the full dotfiles commit in `dotfiles`. An overlay that supports both layouts should supply both. The installer compares the full package against the pin for the current layout. Unrelated dotfiles changes are allowed. It refuses to shadow shared source. Only `audit/runtime.json` and `audit/WORKFLOWS.md` can be replaced by their integrated versions. The overlay must be trusted and independently reviewed before running setup because registration loads the modules.
 
@@ -69,6 +69,22 @@ python3.15 -B setup.py --install
 ```
 
 `prepare` creates private local state. A cold installation checks that no prior work needs the old handlers. For one-time adoption of an existing reviewed checkout on an inactive profile, add `--adopt` and a full Git revision. The installer verifies all files and keeps the checkout metadata. Subsequent installs use the receipt. An empty enabled server with the stock tools already available also supports the online path.
+
+On macOS, `stock.py` verifies the app signature and unpacks the server. On Linux, it checks the completed stock install at `$T3CODE_HOME/runtime/versions/0.1.16`, copies it into a private `workflow-safety/stock-0.1.16` and runs the copy's `t3 --version`. It refuses links that resolve outside that directory, special files, world-writable paths, and a group-writable version directory or `t3` binary. Later runs compare the copy with the source and change nothing. On both platforms, the worker and the online installer's registry check run `workflow-safety/stock-0.1.16/t3`.
+
+A primary server can listen on `0.0.0.0`, as a Linux service does, only if its `server-runtime.json` origin is `http://127.0.0.1:<port>`. Cold and online installs, the registry check and the worker apply the same rule. The worker and relay still require `127.0.0.1`.
+
+### Runtime-only installation
+
+Some hosts keep repository-owned workflows in `$T3CODE_HOME/workflows`. On those hosts, install only the shared runtime:
+
+```sh
+python3.15 -B runtime/support/worker/stock.py
+python3.15 -B setup.py --install-runtime
+node "$T3CODE_HOME/workflows/support/worker/control.mjs" prepare --runtime
+```
+
+This mode owns only `lib/`, `support/worker/`, `audit/check.mjs` and a generated `audit/runtime.json` that lists exactly the files in those two subtrees. `workflow-safety/installed.json` records `"mode": "runtime"`. Other top-level files and folders stay unchanged. The installer refuses to proceed while Workflows is on, the worker runs, admission is armed or holds permits, or installed runtime files differ from the receipt. Open runs of other workflows do not block it, because it replaces no workflow source. The source check verifies every file in both subtrees and rejects links. On a fresh runtime-only home, `prepare --runtime` writes an empty retirement registry even if other workflows have open runs. Migrations with retired IDs and full installations keep the strict open-run checks. `--install`, cold or online, and `--prune` refuse a runtime-only home. `--install-runtime` refuses a full or online installation and a pending online update. A runtime-only home has no online path: turn Workflows off and stop the worker before each runtime update.
 
 ## Run the worker
 
@@ -125,6 +141,15 @@ if (load.ready) await runLocalJob();
 The example shows the defaults. CPU is the busy share across all cores over about 250 ms. macOS must report normal kernel memory pressure. On Linux, the available fraction uses `MemAvailable / MemTotal`. Unknown measurements defer work. Existing workflow tasks wait in code, usually 30 seconds between load checks, without a permit or a model call. An absolute deadline can still expire. A busy machine never cancels work already sent.
 
 Quota comes from `caches/delegation-quota/windows-v2.json` and newer local T3 provider events. No provider request is made to obtain quota. Claude needs weekly and five-hour data. Codex requires weekly data and checks any additional reported window. Every window must be fresh within ten minutes, have a future reset and have more than 5 percent remaining. A reported Codex limit or spend stop blocks admission even if that event has no windows. A later balance or an omitted status does not clear a stop. An explicit false spend flag clears only the spend stop. The reader can see only the bounded local log tails from the last six hours. If a window available only in those logs becomes stale, the workflow requests an operator decision. A monitor has no reason to sample load or quota until it has concrete work.
+
+A host without a quota cache writer can add an owner-only `workflow-safety/quota-policy.json` file. Without this file, the rules above apply unchanged. It applies only to agent steps that need a permit: [agent-limits](runtime/lib/agent-limits-v1.ts) does not read it and keeps its own quota check. The file is strict. An unknown key, a wrong type or a readable-by-others file blocks admission.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `maxAgeSeconds` | `600` | Freshness limit for every window, up to `21600` |
+| `requireClaude5h` | `true` | With `false`, Claude needs only `weekly`. A reported five-hour window is still checked |
+| `staleAction` | `"wait"` | With `"ask"`, an old (unexpired) reading asks for a Desktop decision instead of waiting for a refresh; approving admits one turn while still rejecting low, rejected, or expired windows |
+| `allowGemini` | `false` | With `true`, `prepare` enables `antigravity` on the worker and admits it on the Gemini `weekly` and `5h` cache windows |
 
 A quota stop can present a Desktop question. Check partial work, then choose to stop or authorize a single new attempt. A newer healthy quota observation can permit an early retry even before the original reset time. No timer calls a provider. Non-repeatable steps, unverified failures and uncertain receipts require inspection. A limit hit does not change recovery for ordinary threads.
 

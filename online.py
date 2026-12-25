@@ -13,7 +13,7 @@ import time
 import uuid
 
 import versions
-from setup import (HERE, build, config, current, directory, exact, manifest, require,
+from setup import (HERE, build, config, current, directory, exact, loopback_primary, manifest, require,
                    source_files, verify)
 
 ENTRY = "online.ts"
@@ -64,7 +64,8 @@ def identity(root):
     directory(root / "userdata")
     directory(root / "workflow-safety", private=True)
     s = config(root / "userdata/server-runtime.json")
-    require(s.get("serverVersion") in HOSTS and s.get("host") == "127.0.0.1"
+    # A Linux service may listen on 0.0.0.0 while publishing its loopback origin.
+    require(s.get("serverVersion") in HOSTS and loopback_primary(s)
             and type(s.get("pid")) is int and s["pid"] > 1
             and type(s.get("port")) is int and 0 < s["port"] < 65536
             and s.get("origin") == f"http://127.0.0.1:{s['port']}", "Expected the tested local T3 server")
@@ -229,8 +230,9 @@ def worker_budget(source):
 
 # The launcher runs the root control file. The running worker loaded its copy at
 # startup and never reloads it. Only the switch from one of these reviewed
-# copies to the current one is allowed. The first checked the primary's version,
-# the second its process and route. The current one adds the full stop.
+# copies to the one that adds the full stop is allowed. The first checked the
+# primary's version, the second its process and route.
+# A newer copy needs the worker files next to it and has no online path.
 CONTROL_BEFORE = ("9140f40834cbfd4e16cb94315f70d318099fb5e95c25eb44bf80e2e79ce4c229",
                   "8c67645fde56d740aa5ff35384815f88d871dc0c5dd1886667557f4b14f078aa")
 CONTROL_AFTER = "f3db2ca6cf4b8664067727b5c2fdb4de35fad74da93501d7352e10dfd17f88dc"

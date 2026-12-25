@@ -56,7 +56,8 @@ function identity(root: string) {
   ok(binary.mode & 0o100);
   const runtime = readOwned(join(root, "userdata", "server-runtime.json"));
   const { host, pid, port, origin } = JSON.parse(runtime);
-  ok(host === "127.0.0.1" && pid === process.pid);
+  // A Linux service may listen on 0.0.0.0. Its published origin must still be loopback.
+  ok((host === "127.0.0.1" || host === "0.0.0.0") && pid === process.pid);
   ok(Number.isSafeInteger(port) && port > 0 && port < 65536 && origin === `http://127.0.0.1:${port}`);
   return {
     cli, port: port as number,

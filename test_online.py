@@ -24,6 +24,34 @@ def save(file, value):
     file.write_bytes(online.encoded(value))
 
 
+def reviewed_control():
+    """The last launcher that an online update may publish, rebuilt from the current one by undoing the Linux support."""
+    source = (setup.HERE / "runtime" / online.CONTROL).read_bytes()
+    for new, before in (
+            (b", version, loopbackPrimary }", b", version }"),
+            (b"{ checkQuota, quotaPolicy }", b"{ checkQuota }"),
+            (b"  checkSource(undefined, root);\n  const installed", b"  checkSource();\n  const installed"),
+            (b'  const primary=read(join(root,"userdata/server-runtime.json"));\n  const {pid,port,origin}=primary;\n  if(!loopbackPrimary(primary) ||',
+             b'  const {host,pid,port,origin}=read(join(root,"userdata/server-runtime.json"));\n  if(host!=="127.0.0.1" ||'),
+            (b'  const instances={Claude:"claudeAgent",Codex:"codex"};\n'
+             b'  try { if (quotaPolicy(root).allowGemini) instances.Gemini="antigravity"; }\n'
+             b'  catch(error) { providers.policy=error.message; }\n'
+             b'  for (const [p,instance] of Object.entries(instances)) {', b'  for (const p of ["Claude","Codex"]) {'),
+            (b"failed[instance]", b'failed[p==="Claude"?"claudeAgent":"codex"]'),
+            (b"send({ root, main, worker }, items)", b"send({ root, main }, items)"),
+            (b'!(worker ? host.host === "127.0.0.1" : loopbackPrimary(host))', b'host.host !== "127.0.0.1"'),
+            (b"(cli(main), [...args,", b"(process.execPath, [cli(main), ...args,"),
+            (b'  const runtime=action==="prepare" && args[0]==="--runtime";\n  if(runtime) args=args.slice(1);\n', b""),
+            (b"    checkSource(undefined, root);\n", b"    checkSource();\n"),
+            (b"    const [port,workerPort]=args.length?args.map(Number):[48731,48730];\n    prepare(root,port,workerPort,{runtime});\n",
+             b"    prepare(root,...(args.length?args.map(Number):[48731,48730]));\n"),
+            (b"prepare [--runtime] [relayPort", b"prepare [relayPort")):
+        if source.count(new) != 1:
+            raise AssertionError(f"Expected once: {new}")
+        source = source.replace(new, before)
+    return source
+
+
 def hashes(tree):
     return setup.manifest(setup.source_files(tree, checkout=True))
 
@@ -106,8 +134,7 @@ class OnlineInstall(unittest.TestCase):
 
     def earlier_control(self, copy=0):
         """Rebuild one of the pinned earlier launchers: 0 is the original, 1 the last one without the full stop."""
-        file = self.live / online.CONTROL
-        current = file.read_bytes()
+        current = reviewed_control()
         def cut(source, first, last, put=b""):
             start = source.index(first)
             return source[:start] + put + source[source.index(last, start):]
@@ -124,7 +151,8 @@ class OnlineInstall(unittest.TestCase):
             b'    throw Error("Incompatible main T3 runtime");\n')
         self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE[copy])
         self.assertEqual(hashlib.sha256(current).hexdigest(), online.CONTROL_AFTER)
-        file.write_bytes(old)
+        (self.live / online.CONTROL).write_bytes(old)
+        (self.base / online.CONTROL).write_bytes(current)
         save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
         save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
         self.initial = self.receipt.read_bytes()
@@ -367,12 +395,19 @@ class OnlineInstall(unittest.TestCase):
 
     def test_only_tested_local_hosts(self):
         for version in ("0.1.16", "0.1.17"):
-            self.serve(version)
-            self.assertEqual(online.identity(self.home), self.server)
+            for host in ("127.0.0.1", "0.0.0.0"):
+                self.server = {**self.server, "serverVersion": version, "host": host}
+                save(self.data / "server-runtime.json", self.server)
+                self.assertEqual(online.identity(self.home), self.server)
+        self.server = {**self.server, "host": "127.0.0.1"}
+        save(self.data / "server-runtime.json", self.server)
         good = self.server
         for change in (*({"serverVersion": v} for v in
                          ("0.1.15", "0.1.18", "0.1.170", "0.1.17-beta.1", "0.1", "*", "", None, ["0.1.17"])),
-                       {"host": "0.0.0.0"}, {"origin": "http://127.0.0.1:1"}):
+                       {"host": "192.168.0.10"},
+                       {"host": "0.0.0.0", "origin": "http://192.168.0.10:54321"},
+                       {"host": "0.0.0.0", "origin": "http://127.0.0.1:54322"},
+                       {"origin": "http://127.0.0.1:1"}):
             with self.subTest(change=change):
                 save(self.data / "server-runtime.json", {**good, **change})
                 with self.assertRaisesRegex(ValueError, "tested local T3"):
@@ -559,6 +594,36 @@ class OnlineInstall(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "in progress"):
                 self.install()
         self.assertEqual(self.initial, self.receipt.read_bytes())
+
+    def test_linux_service_primary_updates_online_only_with_its_loopback_origin(self):
+        self.server = dict(self.server, host="0.0.0.0")
+        save(self.data / "server-runtime.json", self.server)
+        self.release(2)
+        self.install()
+        self.assert_verified(1, 2)
+        first = self.receipt.read_bytes()
+        for bad in (dict(origin="http://192.168.0.10:54321"), dict(origin="http://127.0.0.1:54322"),
+                    dict(host="192.168.0.10")):
+            with self.subTest(**bad):
+                save(self.data / "server-runtime.json", dict(self.server, **bad))
+                self.release(self.version + 1)
+                with self.assertRaisesRegex(ValueError, "tested local T3 server"):
+                    self.install()
+                self.assertEqual(first, self.receipt.read_bytes())
+                self.assertFalse(self.marker.exists())
+
+    def test_runtime_only_home_has_no_online_path(self):
+        runtime = dict(mode="runtime", files=setup.config(self.receipt)["files"], previous="fixture")
+        save(self.receipt, runtime)
+        before = hashes(self.live)
+        self.release(2)
+        with self.assertRaisesRegex(ValueError, "runtime-only installation"):
+            self.install()
+        with self.assertRaisesRegex(ValueError, "runtime-only installation"):
+            online.cleanup(self.home)
+        self.assertEqual(before, hashes(self.live))
+        self.assertEqual(setup.config(self.receipt), runtime)
+        self.assertFalse(self.marker.exists())
 
     def test_no_write_on_bad_live_preflight(self):
         self.release(2)

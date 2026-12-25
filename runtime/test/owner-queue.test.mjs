@@ -237,7 +237,9 @@ test("rejects the wrong server or an untrusted path before running the CLI", asy
     symlinkSync(f[key] + ".real", f[key]);
   };
   const cases = {
-    host: { runtime: { host: "0.0.0.0" } },
+    host: { runtime: { host: "192.168.0.10" } },
+    "any interface, remote origin": { runtime: { host: "0.0.0.0", origin: `http://192.168.0.10:${PORT}` } },
+    "any interface, other port": { runtime: { host: "0.0.0.0", origin: `http://127.0.0.1:${PORT + 1}` } },
     origin: { runtime: { origin: `http://example.invalid:${PORT}` } },
     port: { runtime: { port: PORT + 1 } },
     "missing port": { runtime: { port: undefined } },
@@ -268,6 +270,14 @@ test("rejects the wrong server or an untrusted path before running the CLI", asy
       assert.deepEqual(f.calls(), []);
     });
   }
+});
+
+test("accepts a Linux service primary on every interface with its own loopback origin", async t => {
+  const f = fixture(t, { runtime: { host: "0.0.0.0" } });
+  const seen = transport();
+  await queueOwner(OWNER, ID, TEXT);
+  assert.equal(seen.requests.length, 1);
+  revoked(f);
 });
 
 test("fails and revokes after every transport failure, without a retry", async t => {

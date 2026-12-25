@@ -12,6 +12,7 @@
     "test:cutover": "cd runtime && node --test --test-reporter=spec test/cutover.test.mjs",
     "test:dotfiles-repair": "cd runtime && node --test --test-reporter=spec test/dotfiles-repair.test.mjs",
     "test:flows": "cd runtime && node --test --test-reporter=spec test/flows.test.mjs",
+    "test:linux-host": "cd runtime && node --test --test-reporter=spec test/linux-host.test.mjs",
     "test:machine-load": "cd runtime && node --test --test-reporter=spec test/machine-load.test.mjs",
     "test:model-budget": "cd runtime && node --test --test-reporter=spec test/model-budget.test.mjs",
     "test:operation-progress": "cd runtime && node --test --test-reporter=spec test/operation-progress.test.mjs",
@@ -34,11 +35,12 @@
     "test:worker-control": "cd runtime && node --test --test-reporter=spec test/worker-control.test.mjs",
     "test:tasks": "node --test test_tasks.mjs",
     "test:registry": "node --test test_registry.mjs",
-    "test:online": "python3.15 -B -m unittest test_online",
-    "test:setup": "python3.15 -B -m unittest test_setup",
-    "test:versions": "python3.15 -B -m unittest test_versions",
-    "test:assembly": "python3.15 -B setup.py",
-    "test:dotfiles-installer": "cd runtime && HOME=$REAL_HOME python3.15 -B test/dotfiles-repair.py"
+    "test:linux": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_linux",
+    "test:online": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_online",
+    "test:setup": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_setup",
+    "test:versions": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_versions",
+    "test:assembly": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B setup.py",
+    "test:dotfiles-installer": "cd runtime && HOME=${REAL_HOME:-$HOME} \"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B test/dotfiles-repair.py"
   },
   "devDependencies": {
     "turbo": "2.11.17"

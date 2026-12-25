@@ -238,6 +238,14 @@ test("a thread whose work is over is put away, whatever came of it", async t => 
   assert.deepEqual((await scene(t, { job: [{ status: "running" }] }, { options: { notAfter: T0 + HOUR } })).settled, []);
 });
 
+test("the host's quota policy opens neither the switch nor a low quota here", async t => {
+  const allow = w => writeFileSync(join(w.root, "workflow-safety/quota-policy.json"), JSON.stringify({ maxAgeSeconds: 21600, requireClaude5h: false, staleAction: "ask", allowGemini: true }), { mode: 0o600 });
+  const off = await scene(t, {}, { before: (_, w) => { allow(w); w.arm(w.now >= T0 + 2 * HOUR); } });
+  assert.ok(off.sent[0].at >= T0 + 2 * HOUR);
+  const low = await scene(t, {}, { before: (_, w) => allow(w), quota: { codex: now => (now < T0 + 5 * HOUR ? 3 : 90) } });
+  assert.ok(low.sent[0].at >= T0 + 5 * HOUR);
+});
+
 test("nothing starts while agents are switched off", async t => {
   // Until a time, or until the switch was set at all.
   const held = off => ({ before: (name, w) => { if (w.now < T0 + HOUR) off(w); else w.arm(true); } });

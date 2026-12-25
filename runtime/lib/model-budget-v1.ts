@@ -8,19 +8,17 @@ import { join } from "node:path";
 import { hasNetwork } from "./network-v1.ts";
 import { machineLoad } from "./machine-load.ts";
 import { disconnected, retryDelay } from "./reconnect-v1.ts";
-import { checkQuota, OldObservation } from "./quota-v1.ts";
+import { checkQuota, OldObservation, StaleObservationAsk, quotaPolicy, quotaProviders } from "./quota-v1.ts";
 import { t3home, registeredProject, workerReady, verifyWorker, workerStarting, listening } from "./worker-v1.ts";
 
 import { checkLaunch, digest, priorTurn, quotaFailure } from "./worker-evidence-v1.ts";
 const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 const windowSeconds = 5 * 3600;
 const marker = (id: string) => "\n\nWorkflow dispatch " + id + ". Do this task once. Do not monitor, schedule or delegate it.";
-const providers = (provider?: string) => {
-  if (provider === "codex") return ["Codex"];
-  if (provider === "claudeAgent") return ["Claude"];
-  if (provider === undefined) return ["Claude", "Codex"];
-  throw Error("Unsupported provider");
-};
+// Gemini is admitted only by an explicit host policy. Without the policy file
+// this is the original Claude and Codex mapping.
+const providers = (root: string, provider?: string) =>
+  quotaProviders(provider, provider === "antigravity" ? quotaPolicy(root) : undefined);
 // This outcome is available only before a permit is issued. Neither provider
 // failures nor ambiguous handoffs can be converted into a missed deadline.
 class ExpiredBeforeDispatch extends Error {}
@@ -30,10 +28,10 @@ const rejectOnly = -2;
 type Admission = {
   token: string; peer: string; project?: string; model?: any; nonce: string; digest: string;
   step: string; thread?: string; prior?: string; provider: string; issued: number; spent: boolean; notAfter?: number;
-  run?: string; request?: string; retryRun?: string; uncertain?: boolean;
+  run?: string; request?: string; retryRun?: string; uncertain?: boolean; staleOverride?: boolean;
 };
 
-type Blocked = { token: string; provider: string; step: string; failure?: Admission };
+type Blocked = { token: string; provider: string; step: string; failure?: Admission; stale?: boolean };
 type Ledger = {
   version: 2; armed: boolean; active: Admission[]; blocked: Blocked[];
   calls: number[]; failedAt: Record<string,number>;
@@ -90,8 +88,8 @@ export function budget(root: string, clock = () => Date.now() / 1000, ready = li
       return { running, current };
     });
   }
-  function quota(current: Ledger, provider: string, now: number) {
-    checkQuota(root,providers(provider),now,current.failedAt[provider] ?? -1);
+  function quota(current: Ledger, provider: string, now: number, allowStale = false) {
+    checkQuota(root,providers(root,provider),now,current.failedAt[provider] ?? -1,{ allowStale });
   }
   // All waits happen before admission. Only a journalled work item can reach
   // this path. Never sample load under the ledger lock or during a model turn.
@@ -123,7 +121,7 @@ export function budget(root: string, clock = () => Date.now() / 1000, ready = li
       const previous = thread && priorTurn(root,thread);
       const provider = previous?.provider ?? model?.instanceId;
       if (!provider) throw Error("Unknown workflow provider");
-      providers(provider);
+      providers(root,provider);
       if (options.notAfter != null && !Number.isFinite(options.notAfter)) throw Error("Invalid task deadline");
       const stopped = current.blocked.find(b => b.token === recovery);
       let retryRun: string | undefined;
@@ -133,10 +131,13 @@ export function budget(root: string, clock = () => Date.now() / 1000, ready = li
           throw Error("Recovery no longer matches an unresolved quota stop");
         retryRun = stopped.failure?.run;
       }
-      try { quota(current,provider,now); }
+      const allowStale = Boolean(stopped && stopped.stale === true && !stopped.failure && quotaPolicy(root).staleAction === "ask");
+      try { quota(current,provider,now,allowStale); }
       catch (error) {
         const blocked = recovery ?? randomUUID();
-        if (!stopped) current.blocked.push({token: blocked, provider, step: name});
+        const isStale = error instanceof StaleObservationAsk;
+        if (!stopped) current.blocked.push({token: blocked, provider, step: name, ...(isStale ? { stale: true } : {})});
+        else if (!stopped.failure) stopped.stale = isStale || undefined;
         save(current);
         return { blocked, problem: (error as Error).message };
       }
@@ -146,6 +147,7 @@ export function budget(root: string, clock = () => Date.now() / 1000, ready = li
         token: randomUUID(), peer, project: thread ? undefined : registeredProject(root,options.project),
         provider, model, prior: previous?.turn, notAfter: options.notAfter, nonce, retryRun,
         digest: digest(options.brief + marker(nonce)), step: name, thread, issued: now, spent: false,
+        ...(allowStale ? { staleOverride: true } : {}),
       };
       current.active.push(active);
       current.calls.push(now);
@@ -166,7 +168,7 @@ export function budget(root: string, clock = () => Date.now() / 1000, ready = li
           verifyWorker(root).environment !== permit.peer)
         throw Error("No live workflow permit");
       workerReady(root,current.active);
-      quota(current,permit.provider,now);
+      quota(current,permit.provider,now,permit.staleOverride === true);
       const run = checkLaunch(root,permit,name,args);
       if ((permit.retryRun && permit.retryRun !== run) ||
           current.active.some(a=>a.request === args.clientRequestId))

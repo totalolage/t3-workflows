@@ -234,8 +234,10 @@ test("rejects the wrong identity before running the CLI", async t => {
     "version suffix": { runtime: { serverVersion: "0.1.17-beta.1" } },
     "version list": { runtime: { serverVersion: ["0.1.17"] } },
     "missing version": { runtime: { serverVersion: undefined } },
-    "0.1.17 on another host": { runtime: { serverVersion: "0.1.17", host: "0.0.0.0" } },
-    host: { runtime: { host: "0.0.0.0" } },
+    "0.1.17 on another host": { runtime: { serverVersion: "0.1.17", host: "192.168.0.10" } },
+    host: { runtime: { host: "192.168.0.10" } },
+    "any interface, remote origin": { runtime: { host: "0.0.0.0", origin: `http://192.168.0.10:${PORT}` } },
+    "any interface, other port": { runtime: { host: "0.0.0.0", origin: `http://127.0.0.1:${PORT + 1}` } },
     origin: { runtime: { origin: `http://example.invalid:${PORT}` } },
     "file pid": { runtime: { pid: process.pid + 1 } },
     "file port": { runtime: { port: PORT + 1 } },
@@ -272,6 +274,18 @@ test("rejects the wrong identity before running the CLI", async t => {
       failed(await invoke(f))
       assert.deepEqual(f.calls(), [])
     })
+  }
+})
+
+test("accepts a Linux service primary on every interface with its own loopback origin", async t => {
+  for (const serverVersion of ["0.1.16", "0.1.17"]) {
+    const f = fixture(t, { runtime: { serverVersion, host: "0.0.0.0" } })
+    const tr = transport()
+    const result = await invoke(f, tr)
+    assert.equal(result.code, 0)
+    assert.equal(JSON.parse(result.out).revision, 2)
+    assert.deepEqual(tr.seen.fetches.map(x => x.url), [`http://127.0.0.1:${PORT}/api/auth/websocket-ticket/rpc`])
+    revoked(f)
   }
 })
 
