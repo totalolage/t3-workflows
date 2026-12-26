@@ -42,7 +42,8 @@ const read = <A>(root: string, use: (db: DatabaseSync) => A): A => {
 };
 const turnsBefore = (root: string, thread: string) => read(root, db =>
   Number((db.prepare("SELECT max(ordinal) AS n FROM orchestration_v2_projection_runs WHERE thread_id=?").get(thread) as any)?.n ?? 0));
-const providerOf = (root: string, thread: string) => read(root, db =>
+// The provider of the last turn in a thread, "" when it had none.
+export const providerOf = (root: string, thread: string) => read(root, db =>
   String((db.prepare("SELECT provider_instance_id AS p FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1").get(thread) as any)?.p ?? ""));
 
 const rowsOf = (root: string, run: string) => read(root, db => db.prepare("SELECT name, kind, status, thread_id AS thread, result_json AS result, ended_at AS ended FROM workflow_steps WHERE run_id=? ORDER BY rowid").all(run) as any[]);
@@ -63,6 +64,9 @@ function low(root: string, provider: string, now: number, since: number) {
   }
   return [...windows.values()].some(w => w.remaining <= RESERVE_PERCENT && (w.reset ?? w.observed) > since && (w.reset ?? w.observed + NO_RESET / 1000) > now);
 }
+
+// Whether an agent on this provider, "Codex" or "Claude", would wait for its quota now.
+export const quotaLow = (root: string, provider: string, now = Date.now() / 1000) => low(root, provider, now, 0);
 
 // The threads that worked on a step, oldest first: the one it continues, or those it opened. `sub`: a subagent of one of them.
 // A fork or side chat is somebody's own conversation and is left alone. T3 files a subagent under the same step. Of a
@@ -188,6 +192,14 @@ async function watch(on: Live, asked: Asked, over: () => boolean) {
   }
 }
 
+// Whether T3 has started a step, which it records first. Records that cannot be read say neither, so it reads them until they can.
+async function started(on: Live, run: string, step: string, signal?: AbortSignal) {
+  for (;;) {
+    try { return rowsOf(on.root, run).some(x => x.name === step); } catch (e) { if (signal?.aborted) throw e; }
+    await on.pause(WATCH);
+  }
+}
+
 const again = (brief: string, end: string, others: ReadonlyArray<string>) => [
   `${end === "limit" ? "A usage limit" : "An interruption"} cut off your work on the task below before you returned a result. Check first what already took effect, here and in every other system the task touches, and do not repeat it. Then finish the task.`,
   ...(others.length ? [`The same task was also started in ${others.join(", ")}. Check whether anything there is worth keeping.`] : []),
@@ -201,11 +213,14 @@ const again = (brief: string, end: string, others: ReadonlyArray<string>) => [
 // the turn starts, as what was true before a long wait may no longer be. It gets the step and whether work on the task has begun,
 // and returns why the turn may not start, or "". The step then fails with `refused`. Its own steps need names made from `step`,
 // which differs each time.
+// `once`: a model that got this far is never started again here, whatever became of its turn. Only `fallback` can still take over,
+// also after a usage limit cut off work that has begun, unless `fallbackUnsentOnly`. So the brief must be safe to repeat, as it must be
+// for T3's own second start: it looks for what is already there before it writes, and writes nothing when it cannot look.
 export function limitedAgent(host: typeof T3, run: { id: string }, status?: StatusReporter, on: Live = live()) {
   const attempt = <A>(f: (signal?: AbortSignal) => Promise<A> | A) => Effect.tryPromise({ try: async (signal?: AbortSignal) => f(signal), catch: e => e as Error });
   // `earlier`: what happened before a fallback took over.
   const start = (name: string, input: any, earlier = { waited: false, begun: false }): any => Effect.gen(function* () {
-    const { cuts = 3, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, recheck, ...options } = input;
+    const { cuts = 3, once, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, recheck, ...options } = input;
     // A continued thread keeps its model and its place.
     const { model: _m, project: _p, workspace: _w, title: _t, runtimeMode: _r, interactionMode: _i, ...inThread } = options;
     const task = String(options.brief ?? "").trim(), alone = delegates === true ? "" : workAlone;
@@ -234,7 +249,9 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
           if (!on.network()) return at;
           const provider = ({ codex: "Codex", claudeAgent: "Claude" } as Record<string, string>)[thread ? providerOf(on.root, thread) : options.model.instanceId];
           if (provider && low(on.root, provider, on.now() / 1000, since)) return { ...at, kind: "low" };
-          return { ...at, kind: (await on.load()).ready ? "ready" : "wait" };
+          const { ready } = await on.load();
+          const then = on.now(); // the sample takes a moment, in which the deadline can pass
+          return { ...at, at: then, kind: late(then) ? "late" : ready ? "ready" : "wait" };
         }));
         let gate = tried.outcome === "done" ? tried.value : undefined;
         if (!gate) {
@@ -261,6 +278,10 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         yield* host.sleep(`limits/hold/${i}/${step}`, pause(i, gate.at));
       }
       if (waiting && status) yield* status.restore();
+      // T3's journal and the status take a moment to write, and the deadline can pass meanwhile. This look at the clock is not
+      // journaled, as that would take a moment too. A replay still ends the same way: a turn that was sent is kept, and one that
+      // was refused here is refused again, as the clock only moves on.
+      if (late(on.now()) && !(yield* attempt(signal => started(on, run.id, step, signal)))) return failed("The time for this step passed before it could start.", { expired: true });
       const asked = { run: run.id, step, thread, after }, opened = !thread;
       let over = false;
       const sent = host.agent.try(step, thread
@@ -305,6 +326,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
       if (end === "halted") return failed(String(turn.reason ?? "The agent's turn was stopped."), { thread: { threadId: receipt.thread } });
       if (end === "limit") {
         if (fallback && !fallbackUnsentOnly) return yield* other(true);
+        if (once) return failed("A usage limit cut off the agent.", { thread: { threadId: receipt.thread } });
         const now = yield* host.step(`limits/time/reset/${step}`, { returns: Schema.Number }, Effect.sync(on.now));
         // A reset that is over and still limited does not turn into a loop.
         const wait = seen.reset === null ? NO_RESET : Math.max(seen.reset - now + 1000, limits ? retryDelay(limits) : 1000);
@@ -315,7 +337,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         yield* host.sleep(`limits/reset/${step}`, Duration.millis(wait));
         if (status) yield* status.restore();
       } else {
-        if (++stops > cuts) return failed(String(turn.reason ?? "The agent's turn was cut off."), receipt.thread ? { thread: { threadId: receipt.thread } } : {});
+        if (once || ++stops > cuts) return failed(String(turn.reason ?? "The agent's turn was cut off."), receipt.thread ? { thread: { threadId: receipt.thread } } : {});
         const at = yield* host.step(`limits/time/cut/${step}`, { returns: Schema.Number }, Effect.sync(on.now));
         yield* host.sleep(`limits/cut/${step}`, pause(stops, at));
       }

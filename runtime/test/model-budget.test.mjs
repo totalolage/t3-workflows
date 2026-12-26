@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { budget, initialLedger, guardedAgent, beforeThreadCommand } from "../lib/model-budget-v1.ts";
-import { DRONE_RUN } from "../lib/drone1.ts";
 import { authorize } from "../support/worker/relay.mjs";
 import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { Effect, Option, Schema, Stop, Duration } from "./support/mock.mjs";
 import { workerFixture as fixture } from "./support/worker.mjs";
 Object.assign(globalThis, { Effect, Option, Schema, Duration });
+const { DRONE_RUN } = await import("../lib/drone1.ts"); // its schemas need the globals
 const launch = "t3_thread_launch";
 const packet = (name, args) => ({jsonrpc:"2.0",method:"tools/call",params:{name,arguments:args}});
 test("missing and damaged state, unsupported choices and owner sends never dispatch", t => {

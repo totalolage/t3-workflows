@@ -38,6 +38,14 @@ test("all workflow entry points go through the shared admission and retirement p
   }
 });
 
+test("no workflow starts an agent on the second server", () => {
+  for (const file of Object.keys(inventory(cwd)).filter(path => path.endsWith(".ts") && path !== "lib/runtime-v1.ts")) {
+    const code = stripTypeScriptTypes(readFileSync(join(cwd, file), "utf8"));
+    const old = /\{[^{}]*\bagent\b[^{}]*\}\s*=\s*(?:\w+\.)?(?:safeRuntime|tracking)\s*\(|\b(?:tracking|safeRuntime)\s*\([^()]*\)\s*\.\s*agent\b|\bimport\s*\{[^}]*\bguardedAgent\b/;
+    assert.ok(!old.test(code), file + " uses the agent of the shared runtime, which starts on the second server");
+  }
+});
+
 test("only the two reviewed gates can wake an owner and only an approved offer can open its thread", () => {
   const sources = Object.keys(inventory(cwd)).map(path => [path, readFileSync(join(cwd, path), "utf8")]);
   const consumers = pattern => sources.filter(([, text]) => pattern.test(text)).map(([file])=>file).sort();
@@ -70,11 +78,17 @@ test("only the two reviewed gates can wake an owner and only an approved offer c
   assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ...sidebar, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*owner-wake-v1\.ts["']/), wakers);
   // Their agents run on this server without a permit. Each step must be safe to start twice.
-  const limited = ["conversation-watch-v2.ts", "deliver-ticket.ts", "meeting-prep.ts", "validate-at-sha.ts"]
-    .filter(file => existsSync(join(cwd, file))); // two belong to the private overlay
   const entries = JSON.parse(run("audit/inventory.mjs","--json"));
-  assert.deepEqual(Object.keys(entries).filter(k=>entries[k].dependencies.includes(sender)).sort(), [...new Set([...wakers, ...offers, ...limited])].sort());
-  assert.deepEqual(consumers(/from ["'][^"']*agent-limits-v1\.ts["']/), limited);
+  // An overlay may supply test/limited-agents.json: an array with the file names of its own workflows that use limitedAgent.
+  const extra = new URL("./limited-agents.json", import.meta.url);
+  const more = existsSync(extra) ? JSON.parse(readFileSync(extra, "utf8")) : [];
+  assert.ok(Array.isArray(more) && more.every(file => Object.hasOwn(entries, file)), "test/limited-agents.json must list existing workflows");
+  const limited = ["conversation-watch-v2.ts", "deliver-ticket.ts", "jira-assigned.ts", "meeting-prep.ts",
+    "pr-drive.ts", "pr-review-rounds.ts", "ticket-verify.ts", "validate-at-sha.ts", ...more];
+  const helpers = ["lib/drone1.ts", "lib/persistent.ts", "lib/provision-retry-v1.ts"]; // persistent.ts only reads a thread's provider and quota
+  const known = new Set([...wakers, ...offers, ...limited]);
+  assert.deepEqual(Object.keys(entries).filter(k=>entries[k].dependencies.includes(sender) && !known.has(k)), []);
+  assert.deepEqual(consumers(/from ["'][^"']*agent-limits-v1\.ts["']/).filter(k => !limited.includes(k) && !helpers.includes(k)), []);
   const watch = readFileSync(join(cwd, "conversation-watch-v2.ts"), "utf8");
   assert.doesNotMatch(watch,/\bask\s*\(|T3\.start\s*\(|\bagent\s*\(/);
   assert.equal(watch.match(/\blimitedAgent\(/g)?.length, 1);

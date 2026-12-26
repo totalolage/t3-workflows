@@ -100,7 +100,7 @@ export function install({ liveRegistry = false } = {}) {
     };
     if (specifier.endsWith("/agent-limits-v1.ts")) return {
       shortCircuit: true,
-      url: "data:text/javascript,export const limitedAgent=host=>host.agent",
+      url: "data:text/javascript,export const limitedAgent=host=>host.agent,providerOf=()=>'',quotaLow=()=>false",
     };
     if (specifier.endsWith("/model-budget-v1.ts")) return {
       shortCircuit: true,

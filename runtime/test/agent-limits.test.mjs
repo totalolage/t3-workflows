@@ -19,7 +19,7 @@ const codex = { instanceId: "codex", model: "m" }, claude = { instanceId: "claud
 
 // Each step has the turns that T3 gives it: T3 starts a failed one once more, in a new thread unless the step continues one.
 // A step without turns fails before T3 opened a thread.
-async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () => {}, settleFails = () => false, call = "try", status } = {}) {
+async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () => {}, after = () => {}, settleFails = () => false, call = "try", status } = {}) {
   const root = mkdtempSync(join(tmpdir(), "agent-limits-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "userdata")); mkdirSync(join(root, "caches/delegation-quota"), { recursive: true });
@@ -48,8 +48,8 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   const quotas = () => { const s = w.now / 1000; writeFileSync(join(root, "caches/delegation-quota/windows-v2.json"), JSON.stringify({ data: { Codex: { weekly: [quota.codex?.(w.now) ?? 80, s + 9e5, s - (quota.age ?? 1)] }, Claude: { weekly: [80, s + 9e5, s - 1], "5h": [80, s + 9e3, s - 1] } } })); };
   const once = name => { assert.ok(!w.keys.has(name), "a step name is used twice: " + name); w.keys.add(name); };
   const record = (name, value) => db.prepare("INSERT INTO workflow_steps VALUES ('run',?,'step','completed',1,NULL,?,?)").run(name, JSON.stringify({ outcome: "done", value }), iso());
-  const step = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); return run(body); });
-  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); try { const value = await run(body); record(name, value); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
+  const step = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); const value = await run(body); after(name, w); return value; });
+  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); try { const value = await run(body); record(name, value); after(name, w); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
   let opened = 0;
   const host = { step, stop: reason => lazy(async () => { w.stopped = reason; throw Error(reason); }),
     sleep: (name, d) => lazy(async () => { once(name); w.sleeps.push([name, d.ms]); w.now += d.ms; }),
@@ -353,6 +353,52 @@ test("no turn starts after its deadline", async t => {
   assert.deepEqual([over.names, over.result.expired, over.result.receipt.state], [[], true, "unsent"]);
 });
 
+test("no turn starts when the deadline passes while the machine load is sampled", async t => {
+  for (const ready of [true, false]) {
+    let clock;
+    const w = await scene(t, {}, { options: { notAfter: T0 + 100 }, before: (_, world) => { clock = world; }, on: { load: async () => { clock.now += 300; return { ready }; } } });
+    assert.deepEqual([w.names, w.sleeps, w.result.outcome, w.result.expired], [[], [], "failed", true]);
+  }
+});
+
+test("no turn starts when the deadline passes while the status goes back to normal", async t => {
+  const start = async take => {
+    let samples = 0;
+    return scene(t, {}, { options: { notAfter: T0 + MIN + 200 }, on: { load: async () => ({ ready: ++samples > 1 }) },
+      status: w => ({ hold: () => lazy(async () => {}), restore: () => lazy(async () => { w.now += take; }) }) });
+  };
+  const late = await start(300), intime = await start(100);
+  assert.deepEqual([late.names, late.result.outcome, late.result.expired, late.result.receipt.state], [[], "failed", true, "unsent"]);
+  assert.deepEqual([intime.names, intime.result.outcome], [["job"], "done"]);
+});
+
+test("no turn starts when the deadline passes while T3 journals the last check", async t => {
+  const start = (take, sent = false) => scene(t, {}, { options: { notAfter: T0 + 200, once: true, fallback: claude }, after: (name, w) => {
+    if (name !== "limits/ready/1/job") return;
+    w.now += take;
+    if (sent) w.db.prepare("INSERT INTO workflow_steps VALUES ('run','job','agent','running',1,NULL,NULL,NULL)").run();
+  } });
+  const late = await start(300), intime = await start(100), replayed = await start(300, true);
+  assert.deepEqual([late.names, late.result.outcome, late.result.expired, late.result.receipt.state], [[], "failed", true, "unsent"]);
+  assert.deepEqual([intime.names, intime.result.outcome], [["job"], "done"]);
+  assert.deepEqual([replayed.names, replayed.result.outcome], [["job"], "done"]); // T3 answers a step that it has started from its journal
+});
+
+test("a late start waits for T3's records when they cannot be read", async t => {
+  for (const sent of [false, true]) {
+    let world, pauses = 0;
+    const table = (from, to) => world.db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+    const w = await scene(t, {}, { options: { notAfter: T0 + 200, once: true, fallback: claude }, after: (name, x) => {
+      if (name !== "limits/ready/1/job") return;
+      world = x; x.now += 300;
+      if (sent) x.db.prepare("INSERT INTO workflow_steps VALUES ('run','job','agent','running',1,NULL,NULL,NULL)").run();
+      table("workflow_steps", "hidden");
+    }, on: { pause: async () => { await new Promise(done => setTimeout(done, 0)); if (++pauses === 3) table("hidden", "workflow_steps"); } } });
+    assert.ok(pauses >= 3);
+    assert.deepEqual([w.names, w.result.outcome, !!w.result.expired], sent ? [["job"], "done", false] : [[], "failed", true]);
+  }
+});
+
 test("a new thread needs a model, and only this server is supported", async t => {
   // A continued one keeps its own model, as other tests show.
   const none = await scene(t, {}, { options: { model: undefined } });
@@ -439,6 +485,21 @@ test("another model takes over where the caller allows it", async t => {
   assert.deepEqual((await scene(t, {}, { options: unsent, quota: low })).names, ["job/fallback"]);
   const stays = await scene(t, { job: [limit(HOUR), limit(HOUR)] }, { options: unsent });
   assert.deepEqual(stays.names, ["job", "job/continue-1"]);
+});
+
+test("a step that runs once is not started again, and only another model can take over", async t => {
+  const once = { once: true }, both = { once: true, fallback: claude };
+  // T3's own second start happens inside the first step. Nothing may follow it.
+  for (const [turns, end] of [[[limit(HOUR), limit(HOUR)], "limit"], [[limit(null), limit(null)], "limit"], [[crash(), crash()], "cut"], [[{ empty: true }], "done"], [[], ""]]) {
+    const w = await scene(t, { job: turns }, { options: once });
+    assert.deepEqual([w.names, w.sleeps, w.result.outcome, w.result.receipt.end], [["job"], [], "failed", end]);
+  }
+  const cut = await scene(t, { job: [crash(), crash()] }, { options: both });
+  assert.deepEqual([cut.names, cut.result.outcome], [["job"], "failed"]);
+  const moved = await scene(t, { job: [limit(HOUR), limit(HOUR)] }, { options: both });
+  assert.deepEqual([moved.names, moved.result.outcome], [["job", "job/fallback"], "done"]);
+  const out = await scene(t, { job: [limit(HOUR), limit(HOUR)], "job/fallback": [limit(HOUR), limit(HOUR)] }, { options: both });
+  assert.deepEqual([out.names, out.sleeps, out.result.outcome, [...new Set(out.settled)].length], [["job", "job/fallback"], [], "failed", 4]);
 });
 
 test("a later reader learns what became of a step", async t => {

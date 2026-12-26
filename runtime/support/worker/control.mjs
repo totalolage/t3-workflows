@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { join,resolve } from "node:path";
-import { existsSync,realpathSync } from "node:fs";
+import { realpathSync,statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -8,32 +8,45 @@ import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { serve } from "./run.mjs";
 import { state, cli, prepare, checkSource, identity, create, read, openRuns, settings, version, loopbackPrimary } from "./prepare.mjs";
-import { workerReady, workerIdle, t3home, address, verifyWorker, rows, workerHome, workerProcessExists } from "../../lib/worker-v1.ts";
+import { workerReady, workerIdle, t3home, address, verifyWorker, rows, workerHome, workerProcessExists, listening } from "../../lib/worker-v1.ts";
 import { machineLoad } from "../../lib/machine-load.ts";
 import { budget, initialLedger } from "../../lib/model-budget-v1.ts";
 import { checkQuota, quotaPolicy } from "../../lib/quota-v1.ts";
 import { registry } from "../../lib/retirement-registry.ts";
 import { admissionRun } from "../../lib/worker-evidence-v1.ts";
 
-export function preflight(root) {
+// Only what is certainly not there counts as missing. A folder that may not be read says nothing.
+const exists=path=>{ try {statSync(path);return true;} catch(e) {if(e.code==="ENOENT") return false; throw e;} };
+
+// Whether the worker runs at all. Workflows that use only the main server do not need it. Its data folder can outlive it, and
+// after a reboot another process can have its number, so its port decides.
+export async function workerRuns(root, ready=listening) {
+  const file=join(workerHome(root),"userdata/server-runtime.json");
+  if(!exists(file)) return false;
+  const {pid,port}=read(file)??{};
+  // A file that says neither does not show that the worker is gone.
+  if(!Number.isSafeInteger(pid) || pid<2 || !Number.isInteger(port) || port<1 || port>65535) throw Error("Unreadable worker descriptor");
+  return workerProcessExists(pid) && await ready(port);
+}
+export function preflight(root,worker=true) {
   checkSource(undefined, root);
   const installed=join(root,"workflows");
   if (realpathSync(installed)!==realpathSync(fileURLToPath(new URL("../../",import.meta.url))))
     throw Error("Run the installed control tool");
   const retired=registry(root);
   const old=openRuns(root).filter(r=>retired.has(r.id));
-  const link=verifyWorker(root);
+  const link=worker?verifyWorker(root):null;
   // Desktop updates independently. Check the current local process and route.
   const primary=read(join(root,"userdata/server-runtime.json"));
   const {pid,port,origin}=primary;
   if(!loopbackPrimary(primary) || !Number.isSafeInteger(pid) || pid<2 ||
      !Number.isInteger(port) || port<1 || port>65535 || origin!==address(port) ||
-     port===link.port || port===link.workerPort || identity(root)===link.environment)
+     link && (port===link.port || port===link.workerPort || identity(root)===link.environment))
     throw Error("Incompatible main T3 runtime");
   process.kill(pid,0);
   const providers={};
   const file=join(state(root),"budget.json");
-  const failed=existsSync(file)?budget(root).ledger().failedAt:{};
+  const failed=exists(file)?budget(root).ledger().failedAt:{};
   const instances={Claude:"claudeAgent",Codex:"codex"};
   try { if (quotaPolicy(root).allowGemini) instances.Gemini="antigravity"; }
   catch(error) { providers.policy=error.message; }
@@ -52,9 +65,11 @@ async function probe(link) {
     throw Error("Unexpected worker descriptor");
 }
 const quote=s=>"'"+s.replaceAll("'","''")+"'";
-function checkedRelease(root,active) {
-  verifyWorker(root);
-  workerIdle(root);
+function checkedRelease(root,active,worker) {
+  if(worker) {
+    verifyWorker(root);
+    workerIdle(root);
+  }
   const run=admissionRun(root,active.step,active.token);
   const [terminal]=rows(root,"SELECT ended_at FROM workflow_runs WHERE run_id="+quote(run));
   if(!terminal?.ended_at) throw Error("Wait for the owning workflow to end or cancel it first.");
@@ -179,8 +194,10 @@ export async function send({ root, main, worker }, items) {
   } finally { if (/^[^-]/.test(session.sessionId ?? "")) await t3("auth", "session", "revoke", session.sessionId).catch(() => {}); }
 }
 
+// A worker whose records may not be read stays in the list, so the full stop says that it is not complete.
+const recorded = s => { try { return exists(join(s.root, "userdata/statev2.sqlite")); } catch { return true; } };
 export const servers = (root = t3home()) => [{ name: "main server", root, main: root }, { name: "worker", root: workerHome(root), main: root, worker: true }]
-  .filter(s => !s.worker || existsSync(join(s.root, "userdata/statev2.sqlite")));
+  .filter(s => !s.worker || recorded(s));
 
 const line = x => `  ${x.server.name}: ${x.title ?? x.thread}${x.workflow ? ` (${x.workflow})` : ""}, ` + (x.kind === "stay"
   ? `resumes after its usage limit, ${x.reset}` : x.behind ? "its turn is over, but it left something running" : `${x.at ? `T3 goes on with its turn after a restart, ${x.at}` : `${x.status} since ${x.since}`}${x.borrowed ? ", in a thread that is not the workflow's own" : ""}`);
@@ -249,7 +266,7 @@ export async function fullStop({ now = false, disarm, on = {} }) {
 export async function control([action,...args],root=t3home(),on={}) {
   const gate=budget(root);
   const file=join(state(root),"budget.json");
-  const disarm=()=>{if(existsSync(file)) gate.setArmed(false);};
+  const disarm=()=>{if(exists(file)) gate.setArmed(false);};
   if(action==="stop" && (!args.length || args.length===1 && args[0]==="--now")){
     if(!await fullStop({now:args.length===1,disarm,on:{list:servers(root),...on}})) process.exitCode=1;
     return;
@@ -260,7 +277,7 @@ export async function control([action,...args],root=t3home(),on={}) {
     return;
   }
   if(action==="inspect" && !args.length){
-    const ledger=existsSync(file)?gate.ledger():initialLedger();
+    const ledger=exists(file)?gate.ledger():initialLedger();
     console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger.armed,
       charged:ledger.calls.length, blocked:ledger.blocked.map(({provider,step})=>({provider,step})),
       leases:ledger.active.map(({step,run,spent,token,provider,uncertain})=>({
@@ -272,7 +289,7 @@ export async function control([action,...args],root=t3home(),on={}) {
   if(runtime) args=args.slice(1);
   if(action==="prepare" && [0,2].includes(args.length)){
     checkSource(undefined, root);
-    if(!existsSync(cli(root))) throw Error("Install the verified stock runtime first.");
+    if(!exists(cli(root))) throw Error("Install the verified stock runtime first.");
     const [port,workerPort]=args.length?args.map(Number):[48731,48730];
     prepare(root,port,workerPort,{runtime});
     console.log("Worker data prepared. No models enabled.");
@@ -283,25 +300,28 @@ export async function control([action,...args],root=t3home(),on={}) {
     return serve(root,{ pairing, folders:pairing?args.slice(1):args });
   }
   if(action==="release" && args.length===1){
-    gate.release(args[0],active=>checkedRelease(root,active));
+    const worker=await workerRuns(root);
+    gate.release(args[0],active=>checkedRelease(root,active,worker));
     console.log("Released the inspected terminal lease. Admission is still closed.");
     return;
   }
   if((action==="check" || action==="arm") && !args.length){
-    const {link,providers,retiring,held}=preflight(root);
-    await probe(link);
+    const worker=await workerRuns(root);
+    const {link,providers,retiring,held}=preflight(root,worker);
+    if(worker) await probe(link);
     const load=await machineLoad();
-    const {running,current}=existsSync(file)?gate.inspect():{running:workerReady(root,[]),current:initialLedger()};
+    const {running,current}=!worker?{running:0,current:exists(file)?gate.ledger():initialLedger()}
+      :exists(file)?gate.inspect():{running:workerReady(root,[]),current:initialLedger()};
     console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:current.armed,retiring,held,
-      worker:"ready",running,reservations:current.active.length,quotaStops:current.blocked.length,
+      worker:worker?"ready":"not running",running,reservations:current.active.length,quotaStops:current.blocked.length,
       unconfirmed:current.active.filter(p=>p.uncertain).length,load,providers},null,2));
     if(action==="check") return;
     if(retiring || held) throw Error("Retire the historical runs with model dispatch closed first.");
     if(!Object.values(providers).includes("ready")) throw Error("No eligible quota readings");
-    if(!existsSync(file)) create(file,initialLedger());
+    if(!exists(file)) create(file,initialLedger());
     gate.setArmed(true,()=>{
-      workerIdle(root);
-      const current=preflight(root);
+      if(worker) workerIdle(root);
+      const current=preflight(root,worker);
       if(current.retiring || current.held) throw Error("Legacy runs still open");
     });
     console.log("Manual admission enabled. Each turn must pass its provider checks.");

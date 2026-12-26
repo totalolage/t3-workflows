@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ExecFailure, install, routeExec, Stop } from "./support/mock.mjs";
-import { disconnected, validationDisconnected, recoverableConnector, retryDelay, reconnectingSteps } from "../lib/reconnect-v1.ts";
+import { disconnected, waitsOut, validationDisconnected, recoverableConnector, retryDelay, reconnectingSteps } from "../lib/reconnect-v1.ts";
 install();
 
 const minute = 60_000;
@@ -23,9 +23,10 @@ test("transport detection distinguishes outages from permanent refusals and quot
     "git fetch failed: remote end hung up unexpectedly", "HTTP 502 Bad Gateway", "connection reset by peer",
     "TypeError: fetch failed", "connection timed out", "offline", "exangelos list --json failed: daemon unavailable",
     Object.assign(Error("read"), {code:"ENETDOWN"}), new Error("read failed", {cause:Error("EAI_AGAIN")}),
-  ]) assert.equal(disconnected(reason), true, String(reason));
+  ]) assert.deepEqual([disconnected(reason), waitsOut(reason)], [true, true], String(reason));
   for (const reason of [
-    "subscription cancelled", "Authorization required", "HTTP 403 service unavailable", "HTTP 429", "Usage limit",
+    "subscription cancelled", "Authorization required", "HTTP 403 service unavailable", "HTTP 429", "Usage limit", "rate limit reached for this model",
+    "gh api x -f body=line\nAPI rate limit exceeded failed: gh: Resource not accessible (HTTP 403)",
     "ENOENT: missing file", "EACCES", "invalid payload", "source mismatch", "quota exceeded, try again after timeout",
     "subscription offline-team failed: owner changed", "missing or changed subscription", "watch deadline passed",
     Error("fetch failed", {cause:Error("certificate expired")}),
@@ -33,7 +34,21 @@ test("transport detection distinguishes outages from permanent refusals and quot
     Error("fetch failed", {cause:Object.assign(Error("read"),{code:"EACCES"})}),
     "authentication failed: connection reset", "HTTP 403 service unavailable",
     "could not verify receipt", "command timed out waiting for tests", "authentication failed", "lease lost", null,
-  ]) assert.equal(disconnected(reason), false, String(reason));
+  ]) assert.deepEqual([disconnected(reason), waitsOut(reason)], [false, false], String(reason));
+  // GitHub's limit lifts by itself. As gh says it for GraphQL, for REST and for requests that came too fast. Steps wait it
+  // out, while the part shared with the second server keeps calling it a refusal.
+  for (const reason of [
+    "gh pr view 7 failed: GraphQL: API rate limit already exceeded for user ID 1.", "gh run list failed: failed to get runs: HTTP 403: API rate limit exceeded for user ID 1.", "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+    "gh api graphql failed: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+    "gh api graphql -f query=query {\n  viewer { login }\n} failed: gh: API rate limit already exceeded for user ID 1.",
+    Error("read failed", {cause:Error("gh: API rate limit exceeded for user ID 1. (HTTP 403)")}),
+  ]) assert.deepEqual([disconnected(reason), waitsOut(reason)], [false, true], String(reason));
+  assert.equal(waitsOut(Error("permission denied", {cause:Error("API rate limit exceeded")})), false);
+  for (const reason of [
+    'gh api x failed: HTTP 403 Permission denied for "API rate limit exceeded"', "gh: Not Found: secondary rate limit (HTTP 404)",
+    "gh pr view 7 failed: GraphQL: Could not resolve to a ref with the name 'fix-secondary rate limit'.", "authentication failed: API rate limit exceeded",
+    "gh: Resource not accessible: API rate limit exceeded (HTTP 403)",
+  ]) assert.equal(waitsOut(reason), false, reason);
 });
 
 // Keeps the thrown error, as the connector commands do.

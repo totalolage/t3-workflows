@@ -18,7 +18,7 @@ for (const owner of [undefined, "owner1"]) {
   test(`await-release records a release brief as a workflow note (owner: ${!!owner})`, async () => {
     const world = makeWorld({ threads: { owner1: [] }, subscribeOutputHasSubject: true });
     routeExec(world);
-    const result = await runWorkflow(AR, "awaitReleaseV21", {
+    const result = await runWorkflow(AR, "awaitReleaseV22", {
       ...watch, then: { ownerThread: owner, project: "/fixture", brief },
     }, { now, wakes: [{ at: now + 1, wake: tag() }] });
     assert.equal(result.error, null);
@@ -48,7 +48,7 @@ test("Jira plan verification stays deterministic when the published tag appears 
   });
   routeExec(world);
   const planned = wake(1, "field.changed", { payload: { fieldId: "fixVersions", field: "Fix Version", toString: "1.2.3" } });
-  const result = await runWorkflow(AR, "awaitReleaseV21", {
+  const result = await runWorkflow(AR, "awaitReleaseV22", {
     kind: "jira", jira: "ABC-1", repo: "o/r", intent: "Release evidence", then: { ownerThread: "owner1", brief },
   }, { now, wakes: [{ at: now + 1, wake: planned }] });
   assert.equal(result.error, null);
@@ -63,7 +63,7 @@ test("v8 leaves unverified release claims pending and records the full manual br
   routeExec(world);
   const event = wake(3, "tag.created", { payload: { name: "v1.2.3" } });
   const followUp = "\\n🚀\n".repeat(900);
-  const result = await runWorkflow(AR, "awaitReleaseV21", {
+  const result = await runWorkflow(AR, "awaitReleaseV22", {
     ...watch, then: { ownerThread: "owner1", brief: followUp },
   }, { now, wakes: [
     { at: now + 1, wake: { ...tag(), source: undefined } },
@@ -92,7 +92,7 @@ const go = async (payload, { wakes = [], ...options } = {}) => {
   if (options.ownerWake) world.ownerWake = options.ownerWake;
   if (options.setup) options.setup(world);
   routeExec(world);
-  const r = await runWorkflow(AR, "awaitReleaseV21", { intent: "Know when the fix ships", then: THEN, ...payload },
+  const r = await runWorkflow(AR, "awaitReleaseV22", { intent: "Know when the fix ships", then: THEN, ...payload },
     { now, wakes: wakes.map(([ms, w]) => ({ at: now + ms, wake: w })) });
   assert.equal(r.error, null);
   for (const n of notesOf(r)) {
