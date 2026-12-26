@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { beforeEach, mock, test } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
-import { openTicketThread, queueOwner, settleThread } from "../conversation-watch-support/owner-queue.ts";
+import { linkPullRequest, openTicketThread, queueOwner, settleThread, unsettleThread } from "../conversation-watch-support/owner-queue.ts";
 import { ownerWakeKey, wakeOwner } from "../lib/owner-wake-v1.ts";
 
 const PORT = 41999;
@@ -143,6 +143,36 @@ test("settles one thread as it stood and revokes the session", async t => {
   transport({ reply: () => ({ _tag: "Exit", exit: { _tag: "Failure", cause: "SYNTHETIC" } }) });
   await assert.rejects(settleThread(OWNER, "run:1"), silent);
   for (const args of [["-x", "run:1"], [OWNER, ""], [OWNER, undefined]]) await assert.rejects(settleThread(...args), silent);
+  // `confirm` runs once the connection is up, and a throw keeps the request from leaving.
+  const order = [], quiet = transport();
+  await assert.rejects(settleThread(OWNER, "run:1", () => { order.push(quiet.urls.length, quiet.requests.length); throw Error("changed"); }), silent);
+  assert.deepEqual([order, quiet.requests.length], [[1, 0], 0]);
+});
+
+test("brings a thread back and links a pull request without a message, the same request each time", async t => {
+  const f = fixture(t);
+  const PR = { repository: "o/r.js", number: 7 };
+  for (const [call, payload, message] of [
+    [(thread, key) => unsettleThread(thread, key),
+      { type: "thread.unsettle", commandId: `command:thread-return:${ID}`, threadId: OWNER, reason: "user" }, "Thread could not be brought back"],
+    [(thread, key) => linkPullRequest(thread, PR, key),
+      { type: "thread.pull-request.link", commandId: `command:thread-pull-request:${ID}`, threadId: OWNER, host: "github.com", ...PR,
+        url: "https://github.com/o/r.js/pull/7", source: "agent" }, "Pull request could not be linked"],
+  ]) {
+    const silent = error => error.message === message && error.cause === undefined;
+    const seen = transport();
+    await call(OWNER, ID); await call(OWNER, ID);
+    assert.deepEqual(seen.requests.map(r => [r.tag, r.payload]), Array(2).fill(["orchestration.dispatchCommand", payload]));
+    revoked(f);
+    for (const args of [["-x", ID], [OWNER, "short"], [OWNER, undefined]]) await assert.rejects(call(...args), silent);
+    assert.equal(seen.requests.length, 2);
+    transport({ reply: () => ({ _tag: "Exit", exit: { _tag: "Failure", cause: "SYNTHETIC" } }) });
+    await assert.rejects(call(OWNER, ID), silent);
+  }
+  const seen = transport();
+  await assert.rejects(unsettleThread(OWNER, ID, () => { throw Error("SYNTHETIC"); }), /brought back/);
+  for (const pr of [{ ...PR, number: 0 }, { ...PR, number: "7" }, { ...PR, repository: "o/r/x" }, { ...PR, repository: "o" }]) await assert.rejects(linkPullRequest(OWNER, pr, ID), /linked/);
+  assert.equal(seen.requests.length, 0);
 });
 
 const TICKET = { ticket: "ABC-12", project: OWNER, title: "ABC-12: Synthetic", text: TEXT, model: { instanceId: "provider", model: "model", options: [{ id: "effort", value: "medium" }] } };
