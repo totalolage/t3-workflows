@@ -54,12 +54,13 @@ test("only the two reviewed gates can wake an owner and only an approved offer c
   const offers = ["jira-assigned.ts"].filter(() => ticketOwner.length);
   assert.deepEqual(consumers(/orchestration\.launchThread|\blaunchThread\b/), [sender]);
   assert.deepEqual(consumers(/\bopenTicketThread\b/), [sender, ...ticketOwner]);
+  assert.deepEqual(consumers(/\bsettleTicketThread\b/), [sender, ...ticketOwner]);
   assert.deepEqual(consumers(/from ["'][^"']*ja7-owner\.ts["']/), offers);
-  // The private overlay's sidebar updates: they link pull requests to an owner's thread and bring it back, without a message.
+  // The private overlay's sidebar updates: they link pull requests to an owner's thread, name it, bring it back and settle it, without a message.
   const sidebar = ["lib/dt17-owner.ts"].filter(file => existsSync(join(cwd, file)));
   for (const file of sidebar) {
     const text = readFileSync(join(cwd, file), "utf8");
-    assert.match(text, /^import \{ linkPullRequest, unsettleThread \} from "[^"]*owner-queue\.ts";$/m);
+    assert.match(text, /^import \{ linkPullRequest, renameThread, settleThread, unsettleThread \} from "[^"]*owner-queue\.ts";$/m);
     assert.match(text, /^import \{ receives \} from "[^"]*delivery\.ts";$/m); // reads whether the thread can take a message
   }
   assert.deepEqual(consumers(/from ["'][^"']*dt17-owner\.ts["']/), sidebar.length ? ["deliver-ticket.ts"] : []);

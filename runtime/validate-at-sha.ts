@@ -330,7 +330,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 30,
+    version: 33,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.

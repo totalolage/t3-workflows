@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { beforeEach, mock, test } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
-import { linkPullRequest, openTicketThread, queueOwner, settleThread, unsettleThread } from "../conversation-watch-support/owner-queue.ts";
+import { linkPullRequest, openTicketThread, queueOwner, renameThread, settleThread, settleTicketThread, unsettleThread } from "../conversation-watch-support/owner-queue.ts";
 import { ownerWakeKey, wakeOwner } from "../lib/owner-wake-v1.ts";
 
 const PORT = 41999;
@@ -147,6 +147,25 @@ test("settles one thread as it stood and revokes the session", async t => {
   const order = [], quiet = transport();
   await assert.rejects(settleThread(OWNER, "run:1", () => { order.push(quiet.urls.length, quiet.requests.length); throw Error("changed"); }), silent);
   assert.deepEqual([order, quiet.requests.length], [[1, 0], 0]);
+  // A thread without a turn: T3 has nothing to compare, so only a caller that checks it itself may settle it.
+  const bare = transport();
+  await assert.rejects(settleThread(OWNER, null), silent);
+  await settleThread(OWNER, null, () => {});
+  assert.deepEqual(bare.requests.map(({ payload: { commandId: _, ...rest } }) => rest), [{ type: "thread.settle", threadId: OWNER }]);
+});
+
+test("renames a thread without a message", async t => {
+  const f = fixture(t), seen = transport();
+  await renameThread(OWNER, "ABC-12: Mark #7 ready · Synthetic"); await renameThread(OWNER, "ABC-12: Synthetic");
+  assert.deepEqual(seen.requests.map(({ payload: { commandId: _, ...rest } }) => rest),
+    ["ABC-12: Mark #7 ready · Synthetic", "ABC-12: Synthetic"].map(title => ({ type: "thread.metadata.update", threadId: OWNER, title })));
+  const ids = seen.requests.map(r => r.payload.commandId);
+  assert.ok(ids.every(id => /^command:thread-title:[0-9a-f-]{36}$/.test(id)) && ids[0] !== ids[1], "a title can return to an earlier one");
+  revoked(f);
+  const silent = error => error.message === "Thread could not be renamed" && error.cause === undefined;
+  for (const args of [["-x", "T"], [OWNER, ""], [OWNER, " T"], [OWNER, "a\nb"], [OWNER, "x".repeat(1001)], [OWNER, undefined], [OWNER, "T", () => { throw Error("SYNTHETIC"); }]])
+    await assert.rejects(renameThread(...args), silent);
+  assert.equal(seen.requests.length, 2);
 });
 
 test("brings a thread back and links a pull request without a message, the same request each time", async t => {
@@ -175,31 +194,35 @@ test("brings a thread back and links a pull request without a message, the same 
   assert.equal(seen.requests.length, 0);
 });
 
-const TICKET = { ticket: "ABC-12", project: OWNER, title: "ABC-12: Synthetic", text: TEXT, model: { instanceId: "provider", model: "model", options: [{ id: "effort", value: "medium" }] } };
-const launched = request => success({ threadId: request.payload.threadId, projection: {}, resumed: false });
+const TICKET = { ticket: "ABC-12", project: OWNER, title: "ABC-12: Synthetic", model: { instanceId: "provider", model: "model", options: [{ id: "effort", value: "medium" }] } };
+const launched = request => success(request.tag === "orchestration.launchThread" ? { threadId: request.payload.threadId, projection: {}, resumed: false } : { sequence: 7 });
 const unopened = promise => assert.rejects(promise, error => error.message === "The ticket's thread was not confirmed" && error.cause === undefined);
 
-test("opens a ticket's thread with one fixed request, and every repeat is the same request", async t => {
+test("opens a ticket's thread without a message, settles it on the same connection, and repeats the same launch", async t => {
   const f = fixture(t);
   const seen = transport({ reply: launched });
   let checks = 0;
   // Whatever else a caller adds, such as a group or another server, is not sent.
   await openTicketThread({ ...TICKET, group: "Workflows", environment: "other", threadId: "x" }, () => { checks++; });
-  assert.deepEqual(seen.requests, [{
+  const [launch, { payload: { commandId, ...settle }, ...second }] = seen.requests;
+  assert.deepEqual([seen.requests.length, seen.urls.length, second, settle], [2, 1,
+    { _tag: "Request", id: "2", tag: "orchestration.dispatchCommand", headers: [] }, { type: "thread.settle", threadId: "workflow-ticket:ABC-12" }]);
+  assert.match(commandId, /^command:ticket-settle:[0-9a-f-]{36}$/);
+  assert.deepEqual(launch, {
     _tag: "Request", id: "1", tag: "orchestration.launchThread", headers: [],
     payload: {
       commandId: "command:workflow-ticket:ABC-12", threadId: "workflow-ticket:ABC-12", projectId: OWNER, title: "ABC-12: Synthetic", generateTitle: false,
       modelSelection: TICKET.model, runtimeMode: "full-access", interactionMode: "default", workspaceStrategy: { type: "root" }, creationSource: "server",
-      initialMessage: { messageId: "message:workflow-ticket:ABC-12", text: TEXT, attachments: [] },
     },
-  }]);
+  });
   revoked(f);
   await openTicketThread(TICKET, () => { checks++; });
-  assert.deepEqual(seen.requests[1], seen.requests[0]);
-  // Another title or text still names the same thread.
-  await openTicketThread({ ...TICKET, title: "ABC-12: Renamed", text: "Other" }, () => { checks++; });
-  const ids = ({ payload }) => [payload.commandId, payload.threadId, payload.initialMessage.messageId];
-  assert.deepEqual(ids(seen.requests[2]), ids(seen.requests[0]));
+  assert.deepEqual(seen.requests[2], launch);
+  assert.notEqual(seen.requests[3].payload.commandId, commandId, "T3 never accepts a refused ID again");
+  // Another title still names the same thread.
+  await openTicketThread({ ...TICKET, title: "ABC-12: Renamed" }, () => { checks++; });
+  const ids = ({ payload }) => [payload.commandId, payload.threadId];
+  assert.deepEqual(ids(seen.requests[4]), ids(launch));
   assert.equal(checks, 3);
 });
 
@@ -209,12 +232,36 @@ test("a ticket's thread counts as opened only when T3 names that thread", async 
     () => success({ sequence: 7 }), () => success({ threadId: "another" }), () => success(null),
     () => ({ _tag: "Exit", exit: { _tag: "Failure", cause: "SYNTHETIC" } }), () => ({ _tag: "Defect" }), () => "close",
   ]) {
-    transport({ reply });
+    const seen = transport({ reply });
     await unopened(openTicketThread(TICKET, () => {}));
+    assert.equal(seen.requests.length, 1, "nothing is settled that was not opened");
   }
   // And a launch reply does not confirm a queued message.
   transport({ reply: () => success({ threadId: OWNER }) });
   await failed(queueOwner(OWNER, ID, TEXT));
+});
+
+test("a ticket's thread stays opened when only its settling fails", async t => {
+  for (const second of [() => ({ _tag: "Exit", exit: { _tag: "Failure", cause: "SYNTHETIC" } }), () => ({ _tag: "Defect" }), () => "close"]) {
+    const f = fixture(t), seen = transport({ reply: request => request.id === "1" ? launched(request) : second() });
+    assert.equal(await openTicketThread(TICKET, () => {}), undefined);
+    assert.equal(seen.requests.length, 2);
+    revoked(f);
+  }
+});
+
+test("a ticket's thread can be settled later, only while the caller confirms it", async t => {
+  fixture(t);
+  const seen = transport(), silent = error => error.message === "The ticket's thread could not be settled" && error.cause === undefined;
+  await settleTicketThread("ABC-12", "", () => {});
+  await settleTicketThread("ABC-12", "run:1", () => {});
+  const [none, one] = seen.requests.map(r => r.payload);
+  assert.deepEqual([{ ...none, commandId: "" }, { ...one, commandId: "" }], [
+    { type: "thread.settle", commandId: "", threadId: "workflow-ticket:ABC-12" }, { type: "thread.settle", commandId: "", threadId: "workflow-ticket:ABC-12", expectedLatestRunId: "run:1" }]);
+  assert.notEqual(none.commandId, one.commandId);
+  await assert.rejects(settleTicketThread("ABC-12", "", () => { throw Error("SYNTHETIC"); }), silent);
+  for (const args of [["abc", ""], [OWNER, ""], ["ABC-12", undefined]]) await assert.rejects(settleTicketThread(...args, () => {}), silent);
+  assert.equal(seen.requests.length, 2);
 });
 
 test("no ticket thread is opened once it is not needed, or for unsafe input", async t => {
@@ -228,7 +275,6 @@ test("no ticket thread is opened once it is not needed, or for unsafe input", as
     ...["", "abc-12", "ABC-0", "ABC-12\n", "ABC-12'", "ABC", null].map(ticket => ({ ticket, title: `${ticket}: Synthetic` })),
     ...["", "project", `${OWNER} `, null].map(project => ({ project })),
     ...["Synthetic", "ABC-123: Synthetic", "ABC-12: a\nb", "ABC-12: " + "a".repeat(200), null].map(title => ({ title })),
-    ...["", "/logout", "$skill", "a\0b", "\ud800", "a".repeat(32_001), null].map(text => ({ text })),
     ...[undefined, {}, { ...TICKET.model, model: "" }, { ...TICKET.model, options: undefined }].map(model => ({ model })),
   ]) await unopened(openTicketThread({ ...TICKET, ...wrong }, () => {}));
   assert.equal(f.calls().length, calls);
@@ -466,6 +512,8 @@ test("an owner wake is sent once, however often the event is replayed or reworde
   assert.match(text, /^\[Automated await-release workflow message\. This is not a user request\.\]/);
   assert.match(text, /continue the existing work/);
   assert.match(text, /grants no permission to post, approve, merge, deploy or take other external actions/);
+  assert.match(text, /In every other case settle this thread with T3 Code's `t3_thread_organize`/);
+  assert.match(text, /claim nothing lasting/);
   assert.ok(text.endsWith(WAKE.text));
   for (const change of [{ workflow: "ticket-verify" }, { run: "run-2" }, { event: "gave-up" }, { owner: "other" }])
     assert.notEqual(ownerWakeKey(WAKE), ownerWakeKey({ ...WAKE, ...change }));
@@ -512,6 +560,51 @@ test("an unreadable database sends nothing", async t => {
   const f = fixture(t);
   assert.equal(await wakeOwner(WAKE), "unconfirmed");
   assert.deepEqual(f.calls(), []);
+});
+
+test("the first message to a ticket's thread says what it owns, from whichever workflow, and later ones do not", async t => {
+  const f = wakeFixture(t), owner = "workflow-ticket:ABC-12";
+  f.db.exec(`INSERT INTO orchestration_v2_projection_threads VALUES ('${owner}',NULL,NULL,'{"lineage":{"rootThreadId":"${owner}"}}');
+    CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, role TEXT, payload_json TEXT);`);
+  const put = (text, role = "user", thread = owner, id = "message:typed") => f.db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?)").run(id, thread, role, JSON.stringify({ text }));
+  const seen = transport({ reply: request => { f.accept(request); return success({ sequence: 1 }); } });
+  const last = () => seen.requests.at(-1).payload.text;
+  const told = "About this thread: You own the delivery of Jira ticket ABC-12, and only this ticket.", queued = "message:conversation-watch:1";
+  // Neither a person's message, also one that quotes the words, the agent's own words, another workflow message nor another
+  // ticket's thread counts as having been told.
+  put(told); put(told, "assistant", owner, queued); put("Released", "user", owner, queued); put(told.replace("-12", "-123"), "user", owner, queued); put(told, "user", "other", queued);
+  assert.equal(await wakeOwner({ ...WAKE, owner }), "queued");
+  assert.match(last(), /^\[Automated await-release[\s\S]*ABC-1 shipped in v1\.2\.3\n\nAbout this thread: You own the delivery of Jira ticket ABC-12, and only this ticket\./);
+  assert.match(last(), /is not an approval: replies to people, merging and moving the ticket keep the approvals/);
+  assert.match(last(), /add no watch or poll of your own/);
+  await queueOwner(owner, ID, TEXT);
+  assert.match(last(), /About this thread/, "also for a message that is no owner wake");
+  put(last(), "user", owner, seen.requests.at(-1).payload.messageId);
+  assert.equal(await wakeOwner({ ...WAKE, owner, event: "next" }), "queued");
+  assert.doesNotMatch(last(), /About this thread/);
+  // Earlier versions said it in the opening message.
+  f.db.exec("DELETE FROM orchestration_v2_projection_messages");
+  put("[Automated]\n\nYou own the delivery of Jira ticket ABC-12 (https://example.invalid/ABC-12), and only this ticket.", "user", owner, "message:" + owner);
+  assert.equal(await wakeOwner({ ...WAKE, owner, event: "third" }), "queued");
+  assert.doesNotMatch(last(), /About this thread/);
+  assert.equal(await wakeOwner({ ...WAKE, event: "other" }), "queued");
+  assert.doesNotMatch(last(), /About this thread/, "only a ticket's thread");
+});
+
+test("of two first messages at the same moment only one says what the thread owns", async t => {
+  const f = wakeFixture(t), owner = "workflow-ticket:ABC-12";
+  f.db.exec(`INSERT INTO orchestration_v2_projection_threads VALUES ('${owner}',NULL,NULL,'{"lineage":{"rootThreadId":"${owner}"}}');
+    CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, role TEXT, payload_json TEXT);`);
+  const seen = transport({ reply: request => {
+    const { messageId, text } = request.payload;
+    if (/event-0/.test(text)) return "close"; // T3 never got the very first one, so the next one has to say it
+    f.accept(request);
+    f.db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,'user',?)").run(messageId, owner, JSON.stringify({ text }));
+    return success({ sequence: 1 });
+  } });
+  const sent = await Promise.all([0, 1, 2].map(n => wakeOwner({ ...WAKE, owner, event: "e" + n, text: "event-" + n })));
+  assert.deepEqual(sent, ["unconfirmed", "queued", "queued"]);
+  assert.deepEqual(seen.requests.map(r => /About this thread/.test(r.payload.text)), [true, true, false]);
 });
 
 test("an oversized wake is cut to what the queue accepts", async t => {

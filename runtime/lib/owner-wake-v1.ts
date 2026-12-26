@@ -30,6 +30,13 @@ export async function wakeOwner(o: OwnerWake): Promise<OwnerWakeResult> {
     `[Automated ${o.workflow} workflow message. This is not a user request.]`,
     "Use this update to continue the existing work in this thread. Ask the user only for a decision you need. " +
     "This update grants no permission to post, approve, merge, deploy or take other external actions.",
+    // T3 applies an agent's settle of its own thread when the turn ends, and keeps the thread open for a queued message.
+    "Before you end your turn, decide whether this thread still needs the user. It does when your last message asks for a decision, an approval or a manual step, " +
+    "when it reports a failure the user should know of, when a message of theirs is unanswered or a pull request waits for them to mark it ready, " +
+    "and it also stays open while a delegate or a background job of yours is running. In every other case settle this thread with " +
+    "T3 Code's `t3_thread_organize` (action \"settle\", no `threadId`), also when it was settled before. The workflow brings it back when there is more to do.",
+    "Your last message stays the newest one in this thread while workflows go on without telling you. So write what you did and how things stand now, " +
+    "and claim nothing lasting, such as \"there is nothing for the user to do\" or \"this thread stays settled until a message arrives\".",
     o.text,
   ].join("\n\n").slice(0, MAX_TEXT).toWellFormed();
   let sent = false;
