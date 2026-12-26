@@ -230,10 +230,12 @@ def worker_budget(source):
 # The launcher runs the root control file. The running worker loaded its copy at
 # startup and never reloads it. Only the switch from one of these reviewed
 # copies to the current one is allowed. The first checked the primary's version,
-# the second its process and route. The current one adds the full stop.
+# the second its process and route, the third added the full stop. The current
+# one also works while the worker is not running.
 CONTROL_BEFORE = ("9140f40834cbfd4e16cb94315f70d318099fb5e95c25eb44bf80e2e79ce4c229",
-                  "8c67645fde56d740aa5ff35384815f88d871dc0c5dd1886667557f4b14f078aa")
-CONTROL_AFTER = "f3db2ca6cf4b8664067727b5c2fdb4de35fad74da93501d7352e10dfd17f88dc"
+                  "8c67645fde56d740aa5ff35384815f88d871dc0c5dd1886667557f4b14f078aa",
+                  "f3db2ca6cf4b8664067727b5c2fdb4de35fad74da93501d7352e10dfd17f88dc")
+CONTROL_AFTER = "b42c48ed6e80c7c3685260d0ac3e5ceb51ebec5bee4253430d6ceb0ef441ef36"
 
 
 def compatible_control(before, candidate):

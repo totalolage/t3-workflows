@@ -105,13 +105,43 @@ class OnlineInstall(unittest.TestCase):
         save(self.data / "server-runtime.json", self.server)
 
     def earlier_control(self, copy=0):
-        """Rebuild one of the pinned earlier launchers: 0 is the original, 1 the last one without the full stop."""
+        """Rebuild one of the pinned earlier launchers: 0 is the original, 1 the last one without the full stop, 2 the last one that needs a running worker."""
         file = self.live / online.CONTROL
         current = file.read_bytes()
         def cut(source, first, last, put=b""):
             start = source.index(first)
             return source[:start] + put + source[source.index(last, start):]
-        old = cut(current, b"import { execFile }", b"import { serve }")
+        old = cut(current, b"// Only what is certainly not there", b"export function preflight(")
+        old = cut(old, b"// A worker whose records may not be read", b"export const servers = ")
+        for new, before in (
+                (b"import { realpathSync,statSync }", b"import { existsSync,realpathSync }"), (b"|| recorded(s));", b'|| exists(join(s.root, "userdata/statev2.sqlite")));')):
+            self.assertEqual(old.count(new), 1, new)
+            old = old.replace(new, before)
+        old = old.replace(b"exists(", b"existsSync(")
+        for new, before in (
+                (b", workerProcessExists, listening }", b", workerProcessExists }"), (b"preflight(root,worker=true)", b"preflight(root)"),
+                (b"worker?verifyWorker(root):null", b"verifyWorker(root)"),
+                (b"link && (port===link.port || port===link.workerPort || identity(root)===link.environment))", b"port===link.port || port===link.workerPort || identity(root)===link.environment)"),
+                (b"checkedRelease(root,active,worker) {\n  if(worker) {\n    verifyWorker(root);\n    workerIdle(root);\n  }", b"checkedRelease(root,active) {\n  verifyWorker(root);\n  workerIdle(root);"),
+                (b"    const worker=await workerRuns(root);\n    gate.release(", b"    gate.release("), (b"checkedRelease(root,active,worker));", b"checkedRelease(root,active));"),
+                (b"    const worker=await workerRuns(root);\n", b""), (b"{link,providers,retiring,held}=preflight(root,worker)", b"{link,providers,retiring,held}=preflight(root)"),
+                (b"    if(worker) await probe(link);", b"    await probe(link);"),
+                (b"!worker?{running:0,current:existsSync(file)?gate.ledger():initialLedger()}\n      :existsSync(file)", b"existsSync(file)"),
+                (b'worker:worker?"ready":"not running"', b'worker:"ready"'), (b"if(worker) workerIdle(root);", b"workerIdle(root);"),
+                (b"current=preflight(root,worker)", b"current=preflight(root)")):
+            self.assertEqual(old.count(new), 1, new)
+            old = old.replace(new, before)
+        if copy < 2: old = self.without_full_stop(old, copy, cut)
+        self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE[copy])
+        self.assertEqual(hashlib.sha256(current).hexdigest(), online.CONTROL_AFTER)
+        file.write_bytes(old)
+        save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
+        save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
+        self.initial = self.receipt.read_bytes()
+        return old, current
+
+    def without_full_stop(self, old, copy, cut):
+        old = cut(old, b"import { execFile }", b"import { serve }")
         old = cut(old, b"// The full stop:", b"export async function control(")
         old = cut(old, b"  const disarm=", b'  if(action==="disarm"')
         for new, before in ((b", rows, workerHome, workerProcessExists }", b", rows }"), (b"inspect, stop [--now],", b"inspect,"), (b"root=t3home(),on={})", b"root=t3home())"),
@@ -122,13 +152,7 @@ class OnlineInstall(unittest.TestCase):
             b'  const versionInfo=read(join(root,"userdata/server-runtime.json"));\n'
             b'  if(versionInfo.serverVersion!==version || versionInfo.host!=="127.0.0.1" || identity(root)===link.environment)\n'
             b'    throw Error("Incompatible main T3 runtime");\n')
-        self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE[copy])
-        self.assertEqual(hashlib.sha256(current).hexdigest(), online.CONTROL_AFTER)
-        file.write_bytes(old)
-        save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
-        save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
-        self.initial = self.receipt.read_bytes()
-        return old, current
+        return old
 
     def open(self, n):
         self.db.execute("INSERT INTO workflow_runs VALUES(?, 'demo', ?, ?, NULL, 'waiting')", (n, n, f"demo@{n}"))
@@ -426,8 +450,17 @@ class OnlineInstall(unittest.TestCase):
         self.install()
         self.assert_verified(1,2)
         self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
-        # The two earlier copies cannot follow each other any more.
-        self.assertFalse(online.compatible_control(*online.CONTROL_BEFORE))
+        # The earlier copies cannot follow each other any more.
+        self.assertFalse(any(online.compatible_control(a, b) for a in online.CONTROL_BEFORE for b in online.CONTROL_BEFORE if a != b))
+
+    def test_the_control_with_the_full_stop_learns_to_work_without_the_worker(self):
+        old, new = self.earlier_control(2)
+        self.assertIn(b"fullStop", old)
+        self.assertNotIn(b"workerRuns", old)
+        self.release(2)
+        self.install()
+        self.assert_verified(1,2)
+        self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
 
     def test_control_exception_is_one_exact_transition(self):
         old, new = self.earlier_control()

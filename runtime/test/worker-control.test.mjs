@@ -114,6 +114,59 @@ test("launcher checks the local primary and pins only the worker version", async
   assert.throws(()=>preflight(f.root),/unsafe/);
   f.write(path,peer);
   preflight(f.root);
+  // Without the worker: no process, another process with its number, or no data at all. The main server is checked all the same.
+  const {workerRuns,control:installedControl}=await import(pathToFileURL(join(installed,"support/worker/control.mjs")));
+  const runs=(ready=true)=>workerRuns(f.root,async()=>ready);
+  assert.deepEqual([await runs(),await runs(false)],[true,false]);
+  for(const value of [null,{},{pid:peer.pid},{...peer,pid:"1234"},{...peer,pid:1},{...peer,port:0},{...peer,port:"31671"}]) {
+    f.write(path,value);
+    await assert.rejects(runs(),/Unreadable worker descriptor/);
+    await assert.rejects(installedControl(["check"],f.root),/Unreadable worker descriptor/);
+  }
+  // A folder that may not be read, the worker's or the switch's, is no proof either.
+  const {servers,fullStop}=await import(pathToFileURL(join(installed,"support/worker/control.mjs")));
+  const locked=async(folder,look)=>{ const dir=join(f.root,folder); chmodSync(dir,0); try {await look();} finally {chmodSync(dir,0o700);} };
+  writeFileSync(join(f.root,"workflow-worker/userdata/statev2.sqlite"),"",{flag:"a"});
+  await locked("workflow-worker/userdata",async()=>{
+    await assert.rejects(runs(),{code:"EACCES"});
+    for(const action of ["check","arm"]) await assert.rejects(installedControl([action],f.root),{code:"EACCES"});
+    const worker=servers(f.root).filter(x=>x.worker), lines=[];
+    assert.equal(worker.length,1);
+    assert.equal(await fullStop({on:{print:x=>lines.push(x),list:worker}}),false);
+    assert.match(lines.at(-1),/^NOT COMPLETE: a server could not be read/);
+  });
+  await locked("workflow-safety",()=>assert.rejects(installedControl(["disarm"],f.root),{code:"EACCES"}));
+  f.write(path,{...peer,pid:exited.pid});
+  assert.equal(await runs(),false);
+  assert.throws(()=>preflight(f.root),{code:"ESRCH"});
+  assert.equal(preflight(f.root,false).link,null);
+  primary({host:"0.0.0.0"});
+  assert.throws(()=>preflight(f.root,false),/Incompatible main T3 runtime/);
+  primary({serverVersion:"0.1.17"});
+  const said=[], log=console.log; console.log=x=>said.push(x);
+  try {
+    const armed=()=>JSON.parse(readFileSync(join(f.root,"workflow-safety/budget.json"),"utf8")).armed;
+    const at=Date.now()/1000, windows={weekly:[80,at+60000,at],"5h":[70,at+600,at]};
+    f.write(f.quota,{data:{Claude:windows,Codex:{weekly:windows.weekly}}});
+    const lease={token:"left",step:"old",provider:"codex",run:id,spent:true};
+    f.primary.prepare("INSERT INTO workflow_runs(run_id,ended_at) VALUES(?,'2026-01-01')").run(id);
+    f.primary.prepare("INSERT INTO workflow_steps VALUES(?,'budget/admit/old','completed',?,'step',NULL,NULL,NULL)").run(id,JSON.stringify(JSON.stringify(lease)));
+    f.write("workflow-safety/budget.json",{version:2,armed:true,active:[lease],blocked:[{token:"b",step:"old",provider:"codex"}],calls:[],failedAt:{}});
+    for(const gone of [false,true]) {
+      if(gone) rmSync(join(f.root,"workflow-worker"),{recursive:true});
+      await installedControl(["check"],f.root);
+      const seen=JSON.parse(said.at(-1));
+      assert.deepEqual([seen.worker,seen.armed,seen.running],["not running",true,0]);
+      await installedControl(["disarm"],f.root);
+      assert.equal(armed(),false);
+      if(!gone) {
+        await assert.rejects(installedControl(["arm"],f.root),/open permits/);
+        await installedControl(["release","left"],f.root); // what an old run left there does not close the switch for good
+      }
+      await installedControl(["arm"],f.root);
+      assert.equal(armed(),true);
+    }
+  } finally { console.log=log; }
   // First-time setup still needs the original primary.
   f.write("userdata/settings.json",{workflowsEnabled:false});
   assert.throws(()=>enroll(f.root),/Expected a local T3 0\.1\.16 server/);

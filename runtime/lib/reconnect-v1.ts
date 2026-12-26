@@ -101,14 +101,14 @@ export function reconnectingSteps(host: typeof T3, status?: StatusReporter) {
           return yield* expire();
         if (optional) {
           const attempt = yield* host.step.try(key, opts, body);
-          if (attempt.outcome === "done" || !disconnected(attempt.reason)) {
+          if (attempt.outcome === "done" || !waitsOut(attempt.reason)) {
             if (n && status) yield* status.restore();
             return attempt;
           }
         } else {
           const returns = Schema.Union([Schema.Struct({ _tag: Schema.Literals([marker]) }), opts.returns]);
           const result = yield* host.step(key, { ...opts, returns }, Effect.catch(body, (e: unknown) =>
-            disconnected(e) ? Effect.succeed({ _tag: marker }) : Effect.fail(e)));
+            waitsOut(e) ? Effect.succeed({ _tag: marker }) : Effect.fail(e)));
           if (result?._tag !== marker) {
             if (n && status) yield* status.restore();
             return result;
@@ -130,6 +130,22 @@ export function reconnectingSteps(host: typeof T3, status?: StatusReporter) {
   );
 }
 
+// GitHub's limit on requests lifts by itself, within the hour. It refuses the account for that long, not the request.
+// Only a line of gh that says just that counts. A refusal can quote the same words, for example from a branch name.
+const limited = /^(?:Error: )?(?:failed to [\w ]+: )?(?:gh: |GraphQL: |HTTP 403: )?(?:API rate limit (?:already )?exceeded|You have exceeded a secondary rate limit)\b/im;
+// A lost connection or that limit: what a step waits out. This stays below reconnectingSteps, because the installer
+// compares everything above it with the copy the second server runs.
+export function waitsOut(error: unknown): boolean {
+  let e = error as any;
+  for (let depth = 0; e && depth < 8; depth++, e = e.cause) {
+    const raw = String(e.message ?? e);
+    // A request over several lines may quote the limit. What GitHub answered follows the last "failed: ".
+    if (limited.test(raw.replace(/^(?:Error: )?(?:gh|exangelos|git|t3)\b[^]* failed: /, ""))) return true;
+    if (refused({ message: raw, code: e.code })) return false;
+  }
+  return disconnected(error);
+}
+
 // onEnd runs inside a single stock T3 step. Nesting workflow sleeps inside
 // that step is forbidden. Retry only repeatable, ownership-checked cleanup.
 // A restart re-enters onEnd and reads the current state from scratch.
@@ -139,7 +155,7 @@ export const cleanupWhenOnline = (
 ) => Effect.gen(function* () {
   for (let n = 1; ; n++) {
     const done = yield* Effect.catch(Effect.map(run(), () => true), (error: unknown) =>
-      disconnected(error) ? Effect.succeed(false) : Effect.fail(error));
+      waitsOut(error) ? Effect.succeed(false) : Effect.fail(error));
     if (done) return;
     yield* wait(retryDelay(n));
   }

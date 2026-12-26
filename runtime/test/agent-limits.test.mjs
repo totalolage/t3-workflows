@@ -19,7 +19,7 @@ const codex = { instanceId: "codex", model: "m" }, claude = { instanceId: "claud
 
 // Each step has the turns that T3 gives it: T3 starts a failed one once more, in a new thread unless the step continues one.
 // A step without turns fails before T3 opened a thread.
-async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () => {}, settleFails = () => false, call = "try", status } = {}) {
+async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () => {}, after = () => {}, settleFails = () => false, call = "try", status } = {}) {
   const root = mkdtempSync(join(tmpdir(), "agent-limits-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "userdata")); mkdirSync(join(root, "caches/delegation-quota"), { recursive: true });
@@ -36,7 +36,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ armed })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null };
   w.arm(true);
   const iso = () => new Date(w.now).toISOString();
-  w.thread = (id, step, path = "") => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, workflowRun: { runId: "run", step } }));
+  w.thread = (id, step, path = "", parent, kind = "subagent", root = parent) => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, ...(step && { workflowRun: { runId: "run", step } }), ...(parent && { lineage: { parentThreadId: parent, rootThreadId: root, relationshipToParent: kind } }) }));
   w.turn = (thread, x, provider = "codex") => {
     const n = db.prepare("SELECT count(*) n FROM orchestration_v2_projection_runs WHERE thread_id=?").get(thread).n + 1, id = `${thread}:${n}`, started = iso();
     w.now += x.take ?? 100;
@@ -48,8 +48,8 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   const quotas = () => { const s = w.now / 1000; writeFileSync(join(root, "caches/delegation-quota/windows-v2.json"), JSON.stringify({ data: { Codex: { weekly: [quota.codex?.(w.now) ?? 80, s + 9e5, s - (quota.age ?? 1)] }, Claude: { weekly: [80, s + 9e5, s - 1], "5h": [80, s + 9e3, s - 1] } } })); };
   const once = name => { assert.ok(!w.keys.has(name), "a step name is used twice: " + name); w.keys.add(name); };
   const record = (name, value) => db.prepare("INSERT INTO workflow_steps VALUES ('run',?,'step','completed',1,NULL,?,?)").run(name, JSON.stringify({ outcome: "done", value }), iso());
-  const step = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); return run(body); });
-  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); try { const value = await run(body); record(name, value); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
+  const step = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); const value = await run(body); after(name, w); return value; });
+  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); try { const value = await run(body); record(name, value); after(name, w); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
   let opened = 0;
   const host = { step, stop: reason => lazy(async () => { w.stopped = reason; throw Error(reason); }),
     sleep: (name, d) => lazy(async () => { once(name); w.sleeps.push([name, d.ms]); w.now += d.ms; }),
@@ -90,6 +90,142 @@ test("a turn that works is sent once and carries its receipt", async t => {
   assert.deepEqual([w.settled, w.sleeps], [["t1"], []]);
   const plain = await scene(t, {}, { call: "must" });
   assert.deepEqual([plain.result.value, plain.result.receipt.end], [7, "done"]);
+});
+
+test("a step may allow subagents and name its permission mode, also when it is continued", async t => {
+  const plain = await scene(t, {});
+  assert.deepEqual([plain.sent[0].runtimeMode, "delegates" in plain.sent[0]], ["auto", false]);
+  const w = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { delegates: true, runtimeMode: "full-access" } });
+  assert.deepEqual(w.names, ["job", "job/continue-1"]);
+  assert.deepEqual([w.sent[0].brief, w.sent[0].runtimeMode], ["TASK", "full-access"]);
+  for (const s of w.sent) { assert.doesNotMatch(s.brief, /Work alone/); assert.ok(!("delegates" in s)); }
+  assert.ok(!("runtimeMode" in w.sent[1]), "a continued thread keeps its mode");
+});
+
+test("a workflow checks again after a wait, right before the turn, and may refuse it", async t => {
+  const checks = answer => { const seen = []; return [seen, x => lazy(async () => { seen.push(x); return answer(x); })]; };
+  let [seen, recheck] = checks(() => "never asked");
+  const direct = await scene(t, {}, { options: { recheck } });
+  assert.deepEqual([direct.result.outcome, seen, "recheck" in direct.sent[0]], ["done", [], false], "no wait, no check");
+
+  const low = { quota: { codex: now => (now < T0 + HOUR ? 0 : 80) } };
+  [seen, recheck] = checks(() => "issue closed");
+  const refused = await scene(t, {}, { ...low, options: { recheck } });
+  assert.deepEqual([refused.sent, seen], [[], [{ step: "job", begun: false }]]);
+  assert.deepEqual([refused.result.outcome, refused.result.reason, refused.result.refused, refused.result.receipt.state], ["failed", "issue closed", true, "unsent"]);
+
+  [seen, recheck] = checks(() => "");
+  const w = await scene(t, { job: [limit(HOUR, MIN)] }, { ...low, options: { recheck } });
+  assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1"]]);
+  assert.deepEqual(seen, [{ step: "job", begun: false }, { step: "job/continue-1", begun: true }]);
+
+  [seen, recheck] = checks(x => (x.begun ? "claim lost" : ""));
+  const lost = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { recheck } });
+  assert.deepEqual([lost.names, lost.result.refused, lost.result.receipt.state, lost.result.thread], [["job"], true, "finished", { threadId: "t1" }]);
+
+  [seen, recheck] = checks(() => "");
+  await scene(t, { job: [limit(HOUR, MIN)] }, { options: { recheck, fallback: claude } });
+  assert.deepEqual(seen, [{ step: "job/fallback", begun: true }]);
+});
+
+test("a check that outlasts the time for the step starts nothing", async t => {
+  let world;
+  const w = await scene(t, {}, { quota: { codex: now => (now < T0 + 30_000 ? 0 : 80) }, before: (_, x) => { world = x; },
+    options: { notAfter: T0 + 2 * HOUR, recheck: () => lazy(async () => { world.now += 3 * HOUR; return ""; }) } });
+  assert.deepEqual([w.sent, w.result.expired], [[], true]);
+});
+
+test("a start that the check delayed has to be allowed once more, and is checked again after another wait", async t => {
+  const seen = [], order = [];
+  let world;
+  const w = await scene(t, {}, { quota: { codex: now => (now < T0 + 30_000 ? 0 : 80) },
+    before: (name, x) => { world = x; if (name.startsWith("limits/ready/4/")) x.arm(true); },
+    options: { recheck: x => lazy(async () => { seen.push(x.step); order.push(world.now); if (seen.length === 1) { world.now += HOUR; world.arm(false); } return ""; }) } });
+  assert.deepEqual([w.result.outcome, w.names, seen], ["done", ["job"], ["job", "job/2"]]);
+  assert.ok(w.sent[0].at >= order[1] && order[1] > order[0] + HOUR, "nothing is sent while agents are switched off");
+});
+
+test("a fallback keeps the options of the step, and one that is refused does not hide the work done", async t => {
+  const w = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { fallback: claude, delegates: true, runtimeMode: "full-access" } });
+  assert.deepEqual([w.sent[1].name, w.sent[1].runtimeMode], ["job/fallback", "full-access"]);
+  assert.doesNotMatch(w.sent[1].brief, /Work alone/);
+  const refused = await scene(t, { job: [limit(HOUR, MIN)] }, { options: { fallback: claude, recheck: () => lazy(async () => "claim lost") } });
+  assert.deepEqual([refused.names, refused.result.refused, refused.result.receipt.thread, refused.result.receipt.state, refused.result.thread], [["job"], true, "t1", "finished", { threadId: "t1" }]);
+});
+
+// T3 files a subagent's thread under the same run and step as the thread that started it.
+for (const [end, first, wait] of [["limited", limit(2 * HOUR, MIN), 2 * HOUR], ["cut", crash("transport_error", MIN), 0]])
+  test(`a ${end} step continues its own thread, not that of a subagent that worked longer`, async t => {
+    const w = await scene(t, { job: [{ ...first, hold: x => { x.thread("reviewer", "job", "/r", "t1"); x.turn("reviewer", { take: 0 });
+      x.db.prepare("UPDATE orchestration_v2_projection_runs SET requested_at=? WHERE thread_id='reviewer'").run(new Date(T0 - 9 * HOUR).toISOString()); } }] }, { options: { delegates: true } });
+    assert.deepEqual([w.result.outcome, w.names, w.sent[1].thread], ["done", ["job", "job/continue-1"], { threadId: "t1" }]);
+    assert.ok(w.sent[1].at - w.sent[0].at >= wait);
+    assert.doesNotMatch(w.sent[1].brief, /also started in/);
+    assert.equal(turnReceipt(w.root, { run: "run", step: "job" }).thread, "t1");
+  });
+
+for (const continued of [false, true])
+  test(`a subagent at work holds the continuation back${continued ? " of a continued thread" : ""}, and one that hit a limit is settled`, async t => {
+    let world;
+    const begin = x => { world = x; x.thread("busy", "job", "", "t1"); x.turn("busy", { status: "running", take: 0 }); x.thread("spent", "job", "", "t1"); x.turn("spent", limit(HOUR, 0)); };
+    const finish = name => { if (name === `limits/after/3/${continued ? "job/continue-1" : "job"}`) world.db.prepare("UPDATE orchestration_v2_projection_runs SET status='completed', completed_at=? WHERE thread_id='busy'").run(new Date(world.now).toISOString()); };
+    const cut = { ...crash("transport_error", MIN), hold: begin };
+    const w = await scene(t, continued ? { job: [crash("transport_error", MIN)], "job/continue-1": [cut] } : { job: [cut] }, { before: finish, options: { delegates: true } });
+    const last = w.sent.at(-1);
+    assert.deepEqual([w.result.outcome, last.name, last.thread], ["done", continued ? "job/continue-2" : "job/continue-1", { threadId: "t1" }]);
+    assert.equal(w.sleeps.filter(([name]) => name.startsWith("limits/look/")).length, 2);
+    assert.ok(w.settled.includes("spent"));
+  });
+
+for (const [who, busy] of [["a fork of the step's thread", "fork"], ["a subagent of such a fork", "forks"]]) test(`${who} is left alone`, async t => {
+  const fork = turn => ({ hold: x => { x.thread("fork", "", "", "t1", "fork"); x.thread("forks", "", "", "fork", "subagent", "t1"); x.turn(busy, { ...turn, take: 0 }); } });
+  const first = crash("transport_error", MIN);
+  for (const turn of [{ status: "running" }, limit(HOUR)]) {
+    const w = await scene(t, { job: [first], "job/continue-1": [{ ...first, ...fork(turn) }] });
+    assert.deepEqual([w.result.outcome, w.names.length, w.settled], ["done", 3, ["t1"]]);
+    assert.ok(!w.sleeps.some(([name]) => name.startsWith("limits/look/")));
+    const direct = await scene(t, { job: [fork(turn)] });
+    assert.deepEqual([direct.result.outcome, direct.settled], ["done", ["t1"]]);
+  }
+});
+
+test("a subagent that hangs does not hold the step back for good", async t => {
+  const w = await scene(t, { job: [{ ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } }] },
+    { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });
+  assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1"]]);
+  assert.ok(w.sent[1].at - w.sent[0].at >= 6 * HOUR && w.sent[1].at - w.sent[0].at < 7 * HOUR);
+});
+
+test("nor one that hangs while the continuation gets no turn", async t => {
+  const stuck = { ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } };
+  const w = await scene(t, { job: [stuck], "job/continue-1": [] }, { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });
+  assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1", "job/continue-2"]]);
+  assert.ok(w.sent[2].at - w.sent[0].at >= 6 * HOUR && w.sent[2].at - w.sent[0].at < 7 * HOUR);
+});
+
+test("a subagent of a subagent holds its thread back as well", async t => {
+  const w = await scene(t, { job: [crash("transport_error", MIN)], "job/continue-1": [{ ...crash("transport_error", MIN), hold: x => {
+    x.thread("child", "", "", "t1"); x.turn("child", { take: 0 }); x.thread("grandchild", "", "", "child", "subagent", "t1"); x.turn("grandchild", { status: "running", take: 0 }); } }] },
+    { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });
+  assert.equal(w.result.outcome, "done");
+  assert.ok(w.sent[2].at - w.sent[1].at >= 6 * HOUR);
+});
+
+test("a limited subagent of a continued thread is settled, whatever step it is filed under", async t => {
+  let before;
+  const w = await scene(t, { job: [crash("transport_error", MIN)], "job/continue-1": [{ ...crash("transport_error", MIN), hold: x => { x.thread("spent", "", "", "t1"); x.turn("spent", limit(HOUR, 0)); } }],
+    "job/continue-2": [{ hold: x => { before = x.settled.includes("spent"); } }] });
+  assert.deepEqual([w.result.outcome, before], ["done", true], "settled before the thread goes on");
+});
+
+test("a turn that the thread got during the check is not taken for the step's own", async t => {
+  let world;
+  const w = await scene(t, { job: [crash("transport_error", MIN)] }, { before: (_, x) => { world = x; },
+    options: { recheck: () => lazy(async () => { world.turn("t1", { take: 0 }); return ""; }), cuts: 1 } });
+  assert.equal(w.result.outcome, "done");
+  world.db.prepare("DELETE FROM orchestration_v2_projection_runs WHERE run_id='t1:3'").run();
+  world.db.prepare("UPDATE workflow_steps SET status='failed' WHERE name='job/continue-1'").run();
+  assert.equal(turnReceipt(w.root, { run: "run", step: "job/continue-1", thread: "t1" }).state, "unsent");
 });
 
 test("a usage limit settles both threads, waits for the reset and continues the one that worked", async t => {
@@ -217,6 +353,52 @@ test("no turn starts after its deadline", async t => {
   assert.deepEqual([over.names, over.result.expired, over.result.receipt.state], [[], true, "unsent"]);
 });
 
+test("no turn starts when the deadline passes while the machine load is sampled", async t => {
+  for (const ready of [true, false]) {
+    let clock;
+    const w = await scene(t, {}, { options: { notAfter: T0 + 100 }, before: (_, world) => { clock = world; }, on: { load: async () => { clock.now += 300; return { ready }; } } });
+    assert.deepEqual([w.names, w.sleeps, w.result.outcome, w.result.expired], [[], [], "failed", true]);
+  }
+});
+
+test("no turn starts when the deadline passes while the status goes back to normal", async t => {
+  const start = async take => {
+    let samples = 0;
+    return scene(t, {}, { options: { notAfter: T0 + MIN + 200 }, on: { load: async () => ({ ready: ++samples > 1 }) },
+      status: w => ({ hold: () => lazy(async () => {}), restore: () => lazy(async () => { w.now += take; }) }) });
+  };
+  const late = await start(300), intime = await start(100);
+  assert.deepEqual([late.names, late.result.outcome, late.result.expired, late.result.receipt.state], [[], "failed", true, "unsent"]);
+  assert.deepEqual([intime.names, intime.result.outcome], [["job"], "done"]);
+});
+
+test("no turn starts when the deadline passes while T3 journals the last check", async t => {
+  const start = (take, sent = false) => scene(t, {}, { options: { notAfter: T0 + 200, once: true, fallback: claude }, after: (name, w) => {
+    if (name !== "limits/ready/1/job") return;
+    w.now += take;
+    if (sent) w.db.prepare("INSERT INTO workflow_steps VALUES ('run','job','agent','running',1,NULL,NULL,NULL)").run();
+  } });
+  const late = await start(300), intime = await start(100), replayed = await start(300, true);
+  assert.deepEqual([late.names, late.result.outcome, late.result.expired, late.result.receipt.state], [[], "failed", true, "unsent"]);
+  assert.deepEqual([intime.names, intime.result.outcome], [["job"], "done"]);
+  assert.deepEqual([replayed.names, replayed.result.outcome], [["job"], "done"]); // T3 answers a step that it has started from its journal
+});
+
+test("a late start waits for T3's records when they cannot be read", async t => {
+  for (const sent of [false, true]) {
+    let world, pauses = 0;
+    const table = (from, to) => world.db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+    const w = await scene(t, {}, { options: { notAfter: T0 + 200, once: true, fallback: claude }, after: (name, x) => {
+      if (name !== "limits/ready/1/job") return;
+      world = x; x.now += 300;
+      if (sent) x.db.prepare("INSERT INTO workflow_steps VALUES ('run','job','agent','running',1,NULL,NULL,NULL)").run();
+      table("workflow_steps", "hidden");
+    }, on: { pause: async () => { await new Promise(done => setTimeout(done, 0)); if (++pauses === 3) table("hidden", "workflow_steps"); } } });
+    assert.ok(pauses >= 3);
+    assert.deepEqual([w.names, w.result.outcome, !!w.result.expired], sent ? [["job"], "done", false] : [[], "failed", true]);
+  }
+});
+
 test("a new thread needs a model, and only this server is supported", async t => {
   // A continued one keeps its own model, as other tests show.
   const none = await scene(t, {}, { options: { model: undefined } });
@@ -258,6 +440,14 @@ test("a thread whose work is over is put away, whatever came of it", async t => 
   assert.deepEqual((await scene(t, { job: [{ status: "running" }] }, { options: { notAfter: T0 + HOUR } })).settled, []);
 });
 
+test("the host's quota policy opens neither the switch nor a low quota here", async t => {
+  const allow = w => writeFileSync(join(w.root, "workflow-safety/quota-policy.json"), JSON.stringify({ maxAgeSeconds: 21600, requireClaude5h: false, staleAction: "ask", allowGemini: true }), { mode: 0o600 });
+  const off = await scene(t, {}, { before: (_, w) => { allow(w); w.arm(w.now >= T0 + 2 * HOUR); } });
+  assert.ok(off.sent[0].at >= T0 + 2 * HOUR);
+  const low = await scene(t, {}, { before: (_, w) => allow(w), quota: { codex: now => (now < T0 + 5 * HOUR ? 3 : 90) } });
+  assert.ok(low.sent[0].at >= T0 + 5 * HOUR);
+});
+
 test("nothing starts while agents are switched off", async t => {
   // Until a time, or until the switch was set at all.
   const held = off => ({ before: (name, w) => { if (w.now < T0 + HOUR) off(w); else w.arm(true); } });
@@ -295,6 +485,21 @@ test("another model takes over where the caller allows it", async t => {
   assert.deepEqual((await scene(t, {}, { options: unsent, quota: low })).names, ["job/fallback"]);
   const stays = await scene(t, { job: [limit(HOUR), limit(HOUR)] }, { options: unsent });
   assert.deepEqual(stays.names, ["job", "job/continue-1"]);
+});
+
+test("a step that runs once is not started again, and only another model can take over", async t => {
+  const once = { once: true }, both = { once: true, fallback: claude };
+  // T3's own second start happens inside the first step. Nothing may follow it.
+  for (const [turns, end] of [[[limit(HOUR), limit(HOUR)], "limit"], [[limit(null), limit(null)], "limit"], [[crash(), crash()], "cut"], [[{ empty: true }], "done"], [[], ""]]) {
+    const w = await scene(t, { job: turns }, { options: once });
+    assert.deepEqual([w.names, w.sleeps, w.result.outcome, w.result.receipt.end], [["job"], [], "failed", end]);
+  }
+  const cut = await scene(t, { job: [crash(), crash()] }, { options: both });
+  assert.deepEqual([cut.names, cut.result.outcome], [["job"], "failed"]);
+  const moved = await scene(t, { job: [limit(HOUR), limit(HOUR)] }, { options: both });
+  assert.deepEqual([moved.names, moved.result.outcome], [["job", "job/fallback"], "done"]);
+  const out = await scene(t, { job: [limit(HOUR), limit(HOUR)], "job/fallback": [limit(HOUR), limit(HOUR)] }, { options: both });
+  assert.deepEqual([out.names, out.sleeps, out.result.outcome, [...new Set(out.settled)].length], [["job", "job/fallback"], [], "failed", 4]);
 });
 
 test("a later reader learns what became of a step", async t => {
