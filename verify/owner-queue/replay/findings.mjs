@@ -1,5 +1,6 @@
 // The findings of the model, replayed on the real code: conversation-watch-v2.ts, delivery.ts and owner-queue.ts.
-// Only T3 is a stand-in: its workflow runtime (runtime/test/support/mock.mjs), its database, its login and its socket.
+// The harness simulates T3 (its workflow runtime, database, login and socket), Exangelos and the classifier. The workflow
+// runtime and Exangelos are in runtime/test/support/mock.mjs.
 //   node --test verify/owner-queue/replay/findings.mjs
 // Each test states what should hold. The findings are corrected, and each of their tests fails on the code before that. A test
 // for a new finding that is still open gets `{ todo: "open" }`, so that it does not fail the suite, until the correction.
@@ -114,7 +115,7 @@ const together = () => {
   return again;
 };
 const PAYLOAD = { connector: "slack", selection: LINK, intent: "The state of the build", ownerThread: OWNER, until: new Date(now + 6 * 3600_000).toISOString() };
-const start = (s, wakes, run = RUN) => runWorkflow(WATCH, "conversationWatchV38", PAYLOAD,
+const start = (s, wakes, run = RUN) => runWorkflow(WATCH, "conversationWatchV40", PAYLOAD,
   { now, store: s.store, wakes: wakes.map(([minutes, wake]) => ({ at: now + minutes * 60_000, wake })) }, run);
 function outside(options) {
   const world = makeWorld({ threads: { [OWNER]: [] }, subjectOf: () => SUBJECT, ...options });

@@ -54,7 +54,7 @@ export const planSubscription = (p: ReleaseInput): Plan => {
 const str = (x: unknown): string | null => (typeof x === "string" && x.trim() !== "" ? x : null);
 const pl = (e: WakeEventLike) => (e.payload && typeof e.payload === "object" ? (e.payload as Record<string, unknown>) : {});
 
-// The version a Jira fixVersions name stands for: "SDK 11.70.0" -> "11.70.0".
+// The version a Jira fixVersions name stands for: "Kit 42.70.0" -> "42.70.0".
 export const versionToken = (name: string) => name.match(/\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?/)?.[0] ?? name.trim();
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

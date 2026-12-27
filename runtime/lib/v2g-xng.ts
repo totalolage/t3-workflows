@@ -1,6 +1,6 @@
 // Effect helpers for conversation-watch and await-release. Run inside a step or onEnd.
 import { execFile } from "node:child_process";
-import { beforeThreadCommand } from "./model-budget-v1.ts";
+import { beforeThreadCommand } from "./operation-exec-v2.ts";
 import { exec, listSubs, ownSubs, targetOf, LIVE_STATES, T3_CLI, GH, EXANGELOS } from "./exangelos.ts";
 import { leasePrefix, releaseNext, type Lease } from "./v2h-pure.ts";
 import { carriesFix, matchingTag } from "./v2g-release.ts";
@@ -56,9 +56,8 @@ export const similarIds = (r: Ran): string[] => {
 
 // Idempotent like v1's subscribe (a retried step finds the subscription it already made), and it resolves the
 // connector's canonical subject (e.g. slack:<hash>), the identity of the conversation.
-// Exangelos refuses a near-duplicate of an open subscription and names it. When the named subscription belongs to
-// another live run of the same workflow, the result carries that run's id in `duplicateOf` (the caller skips);
-// any other refusal is an error.
+// A refusal is an error. Exangelos refuses a near-duplicate only for the same target, which names the run, so it never
+// tells of another run: `duplicateOf` stays null here, and only cw4-xng.ts fills it.
 export const subscribeV2 = (opts: {
   runId: string;
   workflow: string;
@@ -80,21 +79,7 @@ export const subscribeV2 = (opts: {
     if (opts.until) args.push("--until", opts.until);
     if (opts.similarOk?.length) args.push("--similar-ok", opts.similarOk.join(","));
     const r = yield* execResult(EXANGELOS, args);
-    if (!r.ok) {
-      // Only the daemon's structured refusal names similar subscriptions. Ids that merely appear somewhere in the text
-      // (an echoed command line, another message) never count.
-      const named = similarIds(r);
-      if (named.length) {
-        for (const s of yield* listSubs) {
-          const target = s.wakeTarget;
-          const [otherRun, otherWorkflow] = String(target?.sessionId ?? "").split("/");
-          if (named.includes(String(s.id)) && target?.harness === "t3-workflow" && otherWorkflow === opts.workflow && otherRun !== opts.runId && LIVE_STATES.includes(s.state?._tag)) {
-            return { id: "", created: false, subject: "", duplicateOf: otherRun };
-          }
-        }
-      }
-      return yield* Effect.fail(new Error(`exangelos ${args.slice(0, 3).join(" ")} failed: ${failureText(r, 600)}`));
-    }
+    if (!r.ok) return yield* Effect.fail(new Error(`exangelos ${args.slice(0, 3).join(" ")} failed: ${failureText(r, 600)}`));
     const parsed = JSON.parse(r.out);
     const id = parsed.id ?? parsed.subscription?.id ?? parsed.subscriptionId;
     if (!id) return yield* Effect.fail(new Error(`subscribe printed no id: ${r.out.slice(0, 300)}`));

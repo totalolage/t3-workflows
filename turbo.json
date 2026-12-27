@@ -12,14 +12,11 @@
     "HOME",
     "REAL_HOME",
     "SHELL",
-    "TMPDIR",
-    "T3WF_PREVIOUS_GUARD"
+    "TMPDIR"
   ],
   "tasks": {
     "test": {
       "dependsOn": [
-        "test:admission",
-        "test:admission-retry",
         "test:agent-limits",
         "test:await-release",
         "test:conversation-context",
@@ -28,12 +25,9 @@
         "test:dotfiles-repair",
         "test:flows",
         "test:machine-load",
-        "test:model-budget",
         "test:operation-progress",
         "test:operation-watch",
         "test:owner-queue",
-        "test:parallel-budget",
-        "test:pending-batch",
         "test:pure",
         "test:quota-v1",
         "test:reconnect",
@@ -46,7 +40,6 @@
         "test:status-utilities",
         "test:status1",
         "test:validate-at-sha",
-        "test:worker-activity",
         "test:worker-control",
         "test:tasks",
         "test:registry",
@@ -57,21 +50,6 @@
         "test:dotfiles-installer"
       ],
       "cache": false
-    },
-    "test:admission": {
-      "inputs": [
-        "runtime/test/admission.test.mjs",
-        "runtime/lib/**",
-        "runtime/support/**",
-        "runtime/conversation-watch-support/**",
-        "runtime/test/support/**"
-      ]
-    },
-    "test:admission-retry": {
-      "inputs": [
-        "runtime/**",
-        ".test/previous/**"
-      ]
     },
     "test:agent-limits": {
       "inputs": [
@@ -145,15 +123,6 @@
         "runtime/test/support/**"
       ]
     },
-    "test:model-budget": {
-      "inputs": [
-        "runtime/test/model-budget.test.mjs",
-        "runtime/lib/**",
-        "runtime/support/**",
-        "runtime/conversation-watch-support/**",
-        "runtime/test/support/**"
-      ]
-    },
     "test:operation-progress": {
       "inputs": [
         "runtime/test/operation-progress.test.mjs",
@@ -176,25 +145,6 @@
     "test:owner-queue": {
       "inputs": [
         "runtime/test/owner-queue.test.mjs",
-        "runtime/lib/**",
-        "runtime/support/**",
-        "runtime/conversation-watch-support/**",
-        "runtime/test/support/**"
-      ]
-    },
-    "test:parallel-budget": {
-      "inputs": [
-        "runtime/test/parallel-budget.test.mjs",
-        "runtime/lib/**",
-        "runtime/support/**",
-        "runtime/conversation-watch-support/**",
-        "runtime/test/support/**"
-      ]
-    },
-    "test:pending-batch": {
-      "inputs": [
-        "runtime/test/pending-batch.test.mjs",
-        "runtime/conversation-watch-v2.ts",
         "runtime/lib/**",
         "runtime/support/**",
         "runtime/conversation-watch-support/**",
@@ -310,15 +260,6 @@
         "!runtime/lib/prd*.ts",
         "!runtime/lib/prr*.ts",
         "!runtime/lib/v2*.ts"
-      ]
-    },
-    "test:worker-activity": {
-      "inputs": [
-        "runtime/test/worker-activity.test.mjs",
-        "runtime/lib/**",
-        "runtime/support/**",
-        "runtime/conversation-watch-support/**",
-        "runtime/test/support/**"
       ]
     },
     "test:worker-control": {

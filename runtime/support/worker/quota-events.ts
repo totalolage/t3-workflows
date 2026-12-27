@@ -1,5 +1,5 @@
 // Newest local quota readings from stock T3 provider logs, for use as an overlay on the shared cache.
-// Reads bounded tails of recent events.*.log files in each home. Observation time is the timestamp
+// Reads bounded tails of recent events.*.log files. Observation time is the timestamp
 // on the log line itself; file times only choose which recent files to read.
 // Only trust decoded incoming protocol envelopes from the provider adapter.
 import { closeSync, fstatSync, openSync, readSync, readdirSync, lstatSync } from "node:fs";
@@ -9,10 +9,10 @@ export const RESERVE_PERCENT = 5;
 export type Reading = { remaining: number; reset: number | null; observed: number };
 export type LocalReadings = Map<string, Map<string, Reading>>;
 
-const LOG_DIRS = ["userdata/logs/provider", "workflow-worker/userdata/logs/provider"];
+const LOGS = "userdata/logs/provider";
 const GLOBAL_LOG = "events._global.log";
 const MAX_AGE_SECONDS = 6 * 3600;
-const MAX_FILES_PER_HOME = 8;
+const MAX_FILES = 8;
 const TAIL_BYTES = 256 * 1024;
 const TOTAL_BYTES = 4 * 1024 * 1024;
 const MAX_LINE_BYTES = 64 * 1024;
@@ -146,7 +146,7 @@ function recentLogs(dir: string, now: number): string[] {
     }
   }
   recent.sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-  return [...global, ...recent.slice(0, MAX_FILES_PER_HOME).map(([, name]) => name)].map(name => join(dir, name));
+  return [...global, ...recent.slice(0, MAX_FILES).map(([, name]) => name)].map(name => join(dir, name));
 }
 
 // Returns bytes consumed. Only the tail is read; a partial first line is dropped.
@@ -180,16 +180,14 @@ function scanTail(path: string, limit: number, now: number, best: LocalReadings)
   }
 }
 
-// Newest trusted reading per provider and window across both homes. Missing or unreadable
+// Newest trusted reading per provider and window. Missing or unreadable
 // logs contribute nothing. Never throws.
 export function readLocalReadings(root: string, now: number): LocalReadings {
   const best: LocalReadings = new Map();
   let budget = TOTAL_BYTES;
-  for (const dir of LOG_DIRS) {
-    for (const path of recentLogs(join(root, dir), now)) {
-      if (budget <= 0) return best;
-      budget -= scanTail(path, Math.min(budget, TAIL_BYTES), now, best);
-    }
+  for (const path of recentLogs(join(root, LOGS), now)) {
+    if (budget <= 0) return best;
+    budget -= scanTail(path, Math.min(budget, TAIL_BYTES), now, best);
   }
   return best;
 }

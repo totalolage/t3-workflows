@@ -9,6 +9,7 @@ const {file, accepted, release} = setRegistry();
 install({liveRegistry:true});
 globalThis.__SC = { now: 0 };
 const { wrapWorkflow } = await import("../lib/retire-v1.ts");
+const { safeRuntime } = await import("../lib/runtime-v1.ts");
 const workflow = wrapWorkflow(T3.workflow);
 
 test("the complete read-only snapshot stops before calling the original body", async () => {
@@ -83,4 +84,13 @@ test("a missing, corrupt, public or foreign registry cannot admit a run", async 
     chmodSync(file,0o644);
     assert.throws(() => entry.body({}, {id:"fresh"}));
   } finally { chmodSync(file,0o600); writeFileSync(file,source); }
+});
+
+test("the shared runtime hands out no agent, whatever host it wraps", () => {
+  assert.equal(typeof T3.agent.try, "function", "the host has one");
+  for (const host of [T3, { ...T3, __proto__: T3 }, Object.create(T3)]) {
+    const runtime = safeRuntime(host);
+    assert.deepEqual([runtime.agent, { ...runtime }.agent, Object.keys(runtime.tracking({}))], [undefined, undefined, ["step"]]);
+    assert.equal(runtime.stop, T3.stop, "the rest of the host passes through");
+  }
 });

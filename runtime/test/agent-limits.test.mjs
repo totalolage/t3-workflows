@@ -320,6 +320,27 @@ test("a task that never reached an agent is sent again as it was", async t => {
   assert.deepEqual([later.result.receipt.state, later.result.receipt.thread], ["finished", "t1"]);
 });
 
+const noWorktree = () => ({ failure: { class: "validation_error", code: "workspace_preparation_failed", message: "Workspace preparation failed: git fetch origin failed" }, take: 5000 });
+test("a task whose worktree could not be made was not sent, and starts again as it was", async t => {
+  const w = await scene(t, { job: [noWorktree(), noWorktree()] });
+  assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1"]]);
+  assert.ok(w.sent.every(s => s.brief === w.sent[0].brief && !s.thread), "a new thread gets the original task");
+  const never = await scene(t, { job: [noWorktree(), noWorktree()], "job/continue-1": [noWorktree(), noWorktree()] }, { options: { cuts: 1 } });
+  const { outcome, thread, receipt } = never.result;
+  assert.deepEqual([outcome, thread, receipt.state, receipt.end, receipt.thread, receipt.turn, never.names.length], ["failed", undefined, "unsent", "", "", "", 2]);
+  assert.match(receipt.error, /git fetch origin failed/);
+  assert.equal(turnReceipt(never.root, { run: "run", step: "job" }).state, "unsent");
+});
+test("T3's second start counts when only the first one had no worktree", async t => {
+  const w = await scene(t, { job: [noWorktree(), crash()] });
+  assert.deepEqual([w.names, w.sent[1].thread.threadId], [["job", "job/continue-1"], "t2"]);
+  assert.match(w.sent[1].brief, /^An interruption cut off your work/);
+});
+test("a step that runs once is not started again without a worktree either", async t => {
+  const w = await scene(t, { job: [noWorktree(), noWorktree()] }, { options: { once: true } });
+  assert.deepEqual([w.result.outcome, w.result.receipt.state, w.names], ["failed", "unsent", ["job"]]);
+});
+
 test("a turn that still runs is waited for, never sent twice", async t => {
   let looks = 0;
   const finish = w => w.db.prepare("UPDATE orchestration_v2_projection_runs SET status='completed', completed_at=? WHERE status='running'").run(new Date(w.now).toISOString());

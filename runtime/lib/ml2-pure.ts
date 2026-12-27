@@ -1,6 +1,6 @@
 // Monitor lifecycle, version 2: how a monitoring workflow reads a pause or cancel on its own subscription, and when it
 // may resume one by itself. Pure: no T3 globals, so node:test imports it directly. Used by conversation-watch v12,
-// await-release v5 and jira-dependency v2. Earlier versions never load it. Replaces ml1-pure.ts, which nothing loads.
+// await-release v5 and an overlay. Earlier versions never load it. Replaces ml1-pure.ts, which nothing loads.
 // The T3 server caches imported helpers: a changed rule needs a new file name (ml3-pure.ts) or a server restart.
 //
 // Exangelos states (packages/domain/src/Subscription.ts at 02a57f6):

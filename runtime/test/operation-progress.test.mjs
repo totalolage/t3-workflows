@@ -11,6 +11,10 @@ const HOME = mkdtempSync(join(tmpdir(), "op-progress-"));
 process.env.T3CODE_HOME = HOME;
 const { activeOperations } = await import("../lib/operation-progress-v2.ts");
 
+// What an overlay adds for a workflow of its own.
+const { rules, readRules } = await import("../lib/operation-rules-v1.ts");
+const commands = { ...rules.commands, "example-drive": ["post-push-", "restack-push-", "ci-push-", "merge-do-"] };
+
 const DB = join(HOME, "userdata", "statev2.sqlite");
 const ROOT = join(HOME, "validate-at-sha");
 const now = Date.now();
@@ -39,7 +43,7 @@ let n = 0;
 const item = (thread, turn, status, updated) => items.push([`i${n++}`, thread, turn, n, "command_execution", status, updated,
   JSON.stringify({ command: "SECRET-COMMAND", text: "SECRET-MESSAGE" })]);
 
-run("r-agent", "pr-drive");
+run("r-agent", "example-drive");
 step("r-agent", "fix-1", "agent", { thread: "th-a", turn: "turn-a", attempts: 2, started: ago(50) });
 item("th-a", "turn-a", "completed", ago(40));
 item("th-a", "turn-a", "failed", ago(30));
@@ -49,16 +53,16 @@ item("th-a", "continued", "running", ago(2));
 item("th-other", "other", "running", ago(1));
 item("th-a", "turn-old", "completed", ago(1)); // same thread, earlier turn
 item("th-other", "turn-a", "completed", ago(1)); // same turn id, other thread
-run("r-wait", "ticket-verify", "waiting");
+run("r-wait", "example-check", "waiting");
 step("r-wait", "verify-1", "agent", { thread: "th-w", turn: null, started: ago(45) });
 step("r-wait", "wake-3", "wait");
-run("r-paused", "ticket-verify", "paused");
+run("r-paused", "example-check", "paused");
 step("r-paused", "verify-1", "agent", { thread: "th-p", turn: "t" });
-run("r-done", "pr-drive", "completed", ago(1));
+run("r-done", "example-drive", "completed", ago(1));
 step("r-done", "fix-1", "agent", { thread: "th-d", turn: "t" });
-run("r-ended", "pr-drive", "running", ago(1));
+run("r-ended", "example-drive", "running", ago(1));
 step("r-ended", "fix-1", "agent", { thread: "th-e", turn: "t" });
-run("r-mixed", "pr-drive");
+run("r-mixed", "example-drive");
 step("r-mixed", "fix-0", "agent", { status: "completed", thread: "th-m", turn: "t", ended: ago(10) });
 step("r-mixed", "fix-2", "agent", { status: "running", thread: "th-m", turn: "t2" });
 step("r-mixed", "fix-3", "agent", { status: "running", thread: "th-m", turn: "t3", ended: ago(5) });
@@ -66,15 +70,15 @@ run("r-self1", "operation-watch");
 step("r-self1", "check-1", "agent", { thread: "th-s", turn: "t" });
 run("r-self2", "operation-check");
 step("r-self2", "assess", "agent", { thread: "th-s2", turn: "t" });
-run("r-cmd", "pr-drive");
-for (const name of ["post-push-4-1", "restack-push-6-3782", "ci-push-2", "merge-do-9", "fetch-pr-1", "classify-1"]) step("r-cmd", name, "step", { attempts: 6 });
+run("r-cmd", "example-drive");
+for (const name of ["post-push-4-1", "restack-push-6-2", "ci-push-2", "merge-do-9", "fetch-pr-1", "classify-1"]) step("r-cmd", name, "step", { attempts: 6 });
 step("r-cmd", "merge-do-wait", "wait");
 run("r-cw", "conversation-watch", "waiting");
 step("r-cw", "classify-3", "step");
 step("r-cw", "post-push-1", "step");
 run("r-dot", "dotfiles-repair");
 step("r-dot", "reconcile", "step");
-run("r-cmd-done", "pr-drive", "completed", ago(1));
+run("r-cmd-done", "example-drive", "completed", ago(1));
 step("r-cmd-done", "merge-do-1", "step");
 
 const values = rows => rows.map(r => `(${r.map(q).join(",")})`).join(",");
@@ -115,18 +119,18 @@ const digest = () => createHash("sha256").update(readFileSync(DB)).digest("hex")
 
 test("lists exactly the active agent, command and validation operations", async () => {
   const before = digest();
-  const ops = await activeOperations();
+  const ops = await activeOperations(commands);
   assert.equal(digest(), before, "the database is unchanged");
   const keys = ops.map(o => `${o.workflow}/${o.run}/${o.step}`).sort();
   assert.deepEqual(keys, [
     "dotfiles-repair/r-dot/reconcile",
-    "pr-drive/r-agent/fix-1",
-    "pr-drive/r-cmd/ci-push-2",
-    "pr-drive/r-cmd/merge-do-9",
-    "pr-drive/r-cmd/post-push-4-1",
-    "pr-drive/r-cmd/restack-push-6-3782",
-    "pr-drive/r-mixed/fix-2",
-    "ticket-verify/r-wait/verify-1",
+    "example-check/r-wait/verify-1",
+    "example-drive/r-agent/fix-1",
+    "example-drive/r-cmd/ci-push-2",
+    "example-drive/r-cmd/merge-do-9",
+    "example-drive/r-cmd/post-push-4-1",
+    "example-drive/r-cmd/restack-push-6-2",
+    "example-drive/r-mixed/fix-2",
     "validate-at-sha/v-early/validation",
     "validate-at-sha/v-fresh/validation",
     "validate-at-sha/v-noprogress/validation",
@@ -137,18 +141,37 @@ test("lists exactly the active agent, command and validation operations", async 
   assert.doesNotMatch(JSON.stringify(ops), /SECRET/);
 });
 
+test("without a rule, a shell step of another workflow is not listed", async () => {
+  const listed = (await activeOperations()).filter(o => o.kind === "command").map(o => o.workflow);
+  assert.deepEqual(listed, ["dotfiles-repair"]);
+});
+
+test("an overlay adds its rules in a file, and a wrong file is refused", () => {
+  const file = new URL(`file://${join(HOME, "operation-rules.json")}`);
+  const read = body => { writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body)); return readRules(file); };
+  const none = { commands: { "dotfiles-repair": ["reconcile"] }, intervals: [] };
+  assert.deepEqual(readRules(new URL("./missing.json", file)), none);
+  assert.deepEqual(read({}), none);
+  const intervals = [{ workflow: "example-drive", step: "report-", minutes: 5 }];
+  assert.deepEqual(read({ commands: { "example-drive": ["push-"] }, intervals }), { commands: { ...none.commands, "example-drive": ["push-"] }, intervals });
+  for (const wrong of ["{", [], null, { command: {} }, { commands: [] }, { commands: { "example-drive": "push-" } }, { commands: { "example-drive": [] } },
+    { commands: { "example-drive": [""] } }, { commands: { "dotfiles-repair": ["other"] } }, { intervals: {} }, { intervals: [null] },
+    { intervals: [{ workflow: "example-drive", step: "", minutes: 5 }] }, { intervals: [{ workflow: "example-drive", step: "a", minutes: 0 }] }])
+    assert.throws(() => read(wrong), JSON.stringify(wrong));
+});
+
 test("agent counters include continuation turns and exclude earlier and unrelated turns", async () => {
   const ops = await activeOperations();
   const a = ops.find(o => o.run === "r-agent");
-  assert.deepEqual(a, { workflow: "pr-drive", run: "r-agent", step: "fix-1", attempt: 2, thread: "th-a", turn: "turn-a",
+  assert.deepEqual(a, { workflow: "example-drive", run: "r-agent", step: "fix-1", attempt: 2, thread: "th-a", turn: "turn-a",
     startedAt: ago(50), kind: "agent", lastActivityAt: ago(2), items: 5, failed: 1, running: 3, quietMinutes: null });
   const w = ops.find(o => o.run === "r-wait");
   assert.deepEqual([w.kind, w.thread, w.turn, w.items, w.failed, w.running, w.lastActivityAt], ["agent", "th-w", null, 0, 0, 0, null]);
 });
 
 test("long commands carry step identity and no activity", async () => {
-  const c = (await activeOperations()).find(o => o.step === "restack-push-6-3782");
-  assert.deepEqual(c, { workflow: "pr-drive", run: "r-cmd", step: "restack-push-6-3782", attempt: 6, thread: null, turn: null,
+  const c = (await activeOperations(commands)).find(o => o.step === "restack-push-6-2");
+  assert.deepEqual(c, { workflow: "example-drive", run: "r-cmd", step: "restack-push-6-2", attempt: 6, thread: null, turn: null,
     startedAt: ago(60), kind: "command", lastActivityAt: null, items: 0, failed: 0, running: 0, quietMinutes: null });
 });
 
@@ -170,30 +193,23 @@ test("a missing database rejects instead of reporting nothing", async () => {
   try { await assert.rejects(activeOperations(), /sqlite3 failed/); } finally { process.env.T3CODE_HOME = saved; }
 });
 
-test("linked steps use the peer's exact turn and fail quiet on a mismatched identity", async () => {
-  const peer = join(HOME, "workflow-worker/userdata");
-  const config = join(HOME, "workflow-safety");
+test("a step that ran on another server has no activity, and nothing of that server is read", async () => {
+  const peer = join(HOME, "workflow-worker/userdata"), config = join(HOME, "workflow-safety");
   mkdirSync(peer, { recursive:true }); mkdirSync(config, { recursive:true });
   writeFileSync(join(HOME,"userdata/environment-id"),"local");
   writeFileSync(join(peer,"environment-id"),"peer");
   writeFileSync(join(config,"worker.json"),JSON.stringify({environment:"peer"}));
-  const remote = join(peer,"statev2.sqlite");
-  execFileSync("/usr/bin/sqlite3",[remote,`CREATE TABLE orchestration_v2_projection_threads(thread_id,payload_json);
+  execFileSync("/usr/bin/sqlite3",[join(peer,"statev2.sqlite"),`CREATE TABLE orchestration_v2_projection_threads(thread_id,payload_json);
     CREATE TABLE orchestration_v2_projection_turn_items(thread_id,run_id,status,updated_at);
     INSERT INTO orchestration_v2_projection_threads VALUES('th-a','{"workflowRun":{"runId":"r-agent","environmentId":"local"}}');
-    INSERT INTO orchestration_v2_projection_turn_items VALUES('th-a','turn-a','running','2026-01-02T00:00:00Z'),
-      ('th-a','continued','failed','2026-01-03T00:00:00Z');`]);
+    INSERT INTO orchestration_v2_projection_turn_items VALUES('th-a','turn-a','running','2026-01-02T00:00:00Z');`]);
   const read = async () => (await activeOperations()).find(op => op.run==="r-agent");
-  sql("UPDATE workflow_steps SET environment_id='peer' WHERE run_id='r-agent'");
+  const here = await read();
   try {
-    const good = await read();
-    assert.equal(good.items,1);
-    assert.equal(good.running,1);
-    assert.equal(good.failed,0);
-    assert.equal(good.lastActivityAt,"2026-01-02T00:00:00Z");
-    writeFileSync(join(peer,"environment-id"),"other");
-    const unavailable = await read();
-    assert.equal(unavailable.lastActivityAt,null);
-    assert.equal(unavailable.items,0);
+    sql("UPDATE workflow_steps SET environment_id='peer' WHERE run_id='r-agent'");
+    const there = await read();
+    assert.deepEqual([there.lastActivityAt,there.items,there.running,there.failed],[null,0,0,0]);
+    sql("UPDATE workflow_steps SET environment_id='local' WHERE run_id='r-agent'");
+    assert.deepEqual(await read(),here);
   } finally { sql("UPDATE workflow_steps SET environment_id=NULL WHERE run_id='r-agent'"); }
 });

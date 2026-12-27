@@ -1,4 +1,3 @@
-import { beforeThreadCommand } from "./model-budget-v1.ts";
 // Shared command execution for steps and cleanup.
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +8,11 @@ import { execFile } from "node:child_process";
 export const EXANGELOS = ["/opt/homebrew/bin/exangelos", homedir() + "/.local/bin/exangelos", "/usr/local/bin/exangelos"]
   .find(path => existsSync(path)) ?? "/opt/homebrew/bin/exangelos";
 export const T3_CLI = join(process.env.T3CODE_HOME || join(homedir(), ".t3"), "workflow-safety", "stock-0.1.16", "t3");
+// An owner's thread gets a message only through owner-wake-v1.ts or a conversation match, an agent only through limitedAgent.
+export function beforeThreadCommand(args: string[]) {
+  if (args.some((arg, i) => arg === "thread" && ["send", "start"].includes(args[i + 1])))
+    throw Error("Direct workflow thread dispatch is disabled. Use a report, a decision or an agent step.");
+}
 
 const execute = (cmd: string, args: string[], opts: { env?: Record<string, string>; timeout?: number }) =>
   Effect.tryPromise({

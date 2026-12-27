@@ -34,10 +34,10 @@ test("planSubscription: repo supports a pattern, branches, both, and a bare sha"
 });
 
 test("versionToken and tagMatchesVersion: the version inside a name, never a prerelease of it", () => {
-  assert.equal(versionToken("SDK 11.70.0"), "11.70.0");
-  assert.equal(versionToken("11.70.0-rc.1"), "11.70.0-rc.1");
+  assert.equal(versionToken("Kit 42.70.0"), "42.70.0");
+  assert.equal(versionToken("42.70.0-rc.1"), "42.70.0-rc.1");
   assert.equal(versionToken("next"), "next");
-  for (const tag of ["v1.2.3", "1.2.3", "pkg@1.2.3", "release/1.2.3", "mic-lib_v1.2.3"]) assert.equal(tagMatchesVersion(tag, "1.2.3"), true, tag);
+  for (const tag of ["v1.2.3", "1.2.3", "pkg@1.2.3", "release/1.2.3", "example-lib_v1.2.3"]) assert.equal(tagMatchesVersion(tag, "1.2.3"), true, tag);
   for (const tag of ["1.2.3-rc.1", "v1.2.30", "11.2.3", "1.2.4", "x1.2.3"]) assert.equal(tagMatchesVersion(tag, "1.2.3"), false, tag);
   assert.equal(tagMatchesVersion("v1.2.3", ""), false);
   assert.equal(matchingTag("1.2.3", ["v1.2.2", "v1.2.3-rc.1", "v1.2.3"]), "v1.2.3");
@@ -55,7 +55,7 @@ test("classify (jira with sha): only release.found completes; a fixVersions chan
 test("classify (jira without sha): a fixVersions change is a plan, never a release; dropped versions are named", () => {
   const p = { kind: "jira", jira: "DEMO-1", repo: "o/r" } as const;
   const fv = (fromString: string | null, toString: string | null) => ev("field.changed", { fieldId: "fixVersions", fromString, toString });
-  assert.deepEqual(classify(p, fv(null, "SDK 11.70.0")), { do: "plan", added: ["11.70.0"], removed: [] });
+  assert.deepEqual(classify(p, fv(null, "Kit 42.70.0")), { do: "plan", added: ["42.70.0"], removed: [] });
   assert.deepEqual(classify(p, fv("v1.2.3", null)), { do: "plan", added: [], removed: ["1.2.3"] }); // withdrawn
   assert.deepEqual(classify(p, fv("v1.2.3", "v2.0.0")), { do: "plan", added: ["2.0.0"], removed: ["1.2.3"] }); // replaced
   assert.deepEqual(classify(p, fv("v1.2.3", "v1.2.3, v2.0.0")), { do: "plan", added: ["2.0.0"], removed: [] }); // a full list
@@ -89,6 +89,6 @@ test("carriesFix: behind and identical contain the sha; ahead and diverged do no
 });
 
 test("globMatches follows the connector: * is any run, ? is one character, the rest is literal", () => {
-  for (const [glob, name] of [["*", "release/1.2"], ["v11.7?.?", "v11.74.0"], ["release/*", "release/4/x"]]) assert.equal(globMatches(glob, name), true, glob);
-  for (const [glob, name] of [["v1.*", "v11.0"], ["v11.7?.?", "v11.7.0"], ["v1", "v1.0"]]) assert.equal(globMatches(glob, name), false, glob);
+  for (const [glob, name] of [["*", "release/1.2"], ["v42.7?.?", "v42.74.0"], ["release/*", "release/4/x"]]) assert.equal(globMatches(glob, name), true, glob);
+  for (const [glob, name] of [["v1.*", "v11.0"], ["v42.7?.?", "v42.7.0"], ["v1", "v1.0"]]) assert.equal(globMatches(glob, name), false, glob);
 });

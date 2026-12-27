@@ -2,11 +2,11 @@
 // against its agent or insert steps in an existing journal.
 import { createHash } from "node:crypto";
 import type { Operation } from "./operation-progress-v2.ts";
+import { rules } from "./operation-rules-v1.ts";
 
 export const minute = 60_000;
-export function interval(op: Operation) {
-  if (op.workflow === "meeting-prep-occurrence" && op.step.startsWith("report-")) return 5 * minute;
-  return 30 * minute;
+export function interval(op: Operation, special = rules.intervals) {
+  return (special.find(r => op.workflow === r.workflow && op.step.startsWith(r.step))?.minutes ?? 30) * minute;
 }
 export function identity(op: Operation) {
   return createHash("sha256").update(JSON.stringify([

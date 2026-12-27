@@ -70,10 +70,10 @@ const toMs = (d) => {
 };
 
 // A scenario is { now, wakes: [{ at, wake }], runs?, askChoice?(name, opts), agentValue?(name, opts, n) }.
-// agentValue may return { __fail: "reason" } to make agent.try fail.
+// agentValue may return { __fail: "reason" } to make agent.try fail, and with { __fail, receipt } name what became of the turn.
 // Scenario tests exercise the underlying workflows with unlimited simulated quota.
-// The budget suite exercises the real adapter with isolated files and a fake clock.
-let budgetMock;
+// The agent-limits suite exercises the real adapter with isolated files and a fake clock.
+let hooks;
 export function install({ liveRegistry = false } = {}) {
   globalThis.__deliverConversation = async d => {
     // Like deliverMatch, it checks the subscription itself. The caller does not.
@@ -89,7 +89,7 @@ export function install({ liveRegistry = false } = {}) {
     (activeWorld.wakes ??= []).push(o);
     return activeWorld.ownerWake?.(o) ?? "queued";
   };
-  budgetMock ??= registerHooks({ resolve(specifier, context, next) {
+  hooks ??= registerHooks({ resolve(specifier, context, next) {
     if (specifier === "./conversation-watch-support/delivery.ts") return {
       shortCircuit: true,
       url: "data:text/javascript,export const deliverMatch=d=>globalThis.__deliverConversation(d)",
@@ -105,10 +105,6 @@ export function install({ liveRegistry = false } = {}) {
     if (specifier.endsWith("/agent-limits-v1.ts")) return {
       shortCircuit: true,
       url: "data:text/javascript,export const limitedAgent=host=>host.agent,providerOf=()=>'',quotaLow=()=>false",
-    };
-    if (specifier.endsWith("/model-budget-v1.ts")) return {
-      shortCircuit: true,
-      url: "data:text/javascript,export const guardedAgent=host=>host.agent,beforeThreadCommand=()=>{}",
     };
     return next(specifier, context);
   }});
@@ -182,7 +178,7 @@ export function install({ liveRegistry = false } = {}) {
   }), {
     try: (n, o) => mk(async () => {
       const d = await runE(doAgent(n, o));
-      return d.value?.__fail ? { outcome: "failed", reason: d.value.__fail } : { outcome: "done", value: d.value, thread: d.thread };
+      return d.value?.__fail ? { outcome: "failed", reason: d.value.__fail, receipt: { state: "finished", end: "cut", error: d.value.__fail, ...d.value.receipt } } : { outcome: "done", value: d.value, thread: d.thread };
     }),
   });
   Object.assign(globalThis, { T3, Effect, Schema, Option, Duration, Schedule });

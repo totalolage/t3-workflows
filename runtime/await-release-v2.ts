@@ -50,7 +50,7 @@ import { classify, globMatches, planSubscription, versionToken } from "./lib/v2g
 import { guardSubscribe, pullBacklog, recordCancel, upkeepRelease } from "./lib/ml2-xng.ts";
 import { actionBy, backlogRange, isBacklog, isCancelled, isHeld, isLifecycle, isStalled, RESUMED, stopWho, whoText } from "./lib/ml2-pure.ts";
 
-const { workflow, tracking, wait, title, tags, stop, skip, store } = safeRuntime(T3);
+const { workflow, tracking, wait, title, tags, stop, store } = safeRuntime(T3);
 
 const RETRY = { times: 4, schedule: Schedule.exponential("10 seconds") };
 const NAME = "await-release";
@@ -62,8 +62,8 @@ const Payload = Schema.Struct({
   kind: Schema.Literals(["jira", "repo"]),
   jira: Schema.optional(Schema.String),
   repo: Schema.optional(Schema.String), // owner/repo
-  pattern: Schema.optional(Schema.String), // tag/release glob, e.g. "v11.7?.?"
-  branches: Schema.optional(Schema.Array(Schema.String)), // branch globs, e.g. ["release/4.45*"]
+  pattern: Schema.optional(Schema.String), // tag/release glob, e.g. "v42.7?.?"
+  branches: Schema.optional(Schema.Array(Schema.String)), // branch globs, e.g. ["release/1.45*"]
   sha: Schema.optional(Schema.String), // the fix commit
   workflows: Schema.optional(Schema.Array(Schema.String)), // release workflow files for an early workflow.started
   intent: Schema.String,
@@ -208,10 +208,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   const options = { runId: run.id, workflow: NAME, channel, connector: spec.connector, args: [...spec.args], intent: `${p.intent} (workflow ${NAME})`, until: p.until, similarOk: p.replaces ? [...p.replaces] : undefined };
   const sub = yield* step("subscribe", { reconnect: setupRead, returns: Sub2, retry: RETRY },
     guardSubscribe({ workflow: NAME, runId: run.id, connector: spec.connector }, subscribeV2(options)));
-  if (sub.duplicateOf) {
-    yield* status("done", "Already watched by another run");
-    return yield* skip(`run ${sub.duplicateOf} already waits for ${label(p)}`);
-  }
   const owner = spec.ownerThread;
   const quietNote = (name: string, text: string, level: "info" | "warn" = "info") =>
     workflowNote({ thread: owner, workflow: NAME, runId: run.id, step: name, inbox: false }, text, level);
@@ -579,4 +575,4 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return record;
 });
 
-export const awaitReleaseV23 = workflow(NAME, { version: 23, payload: Payload, onEnd }, body);
+export const awaitReleaseV25 = workflow(NAME, { version: 25, payload: Payload, onEnd }, body);

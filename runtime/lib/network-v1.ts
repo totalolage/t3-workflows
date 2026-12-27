@@ -1,5 +1,5 @@
 // Cheap local negative signal only. An assigned interface doesn't establish
-// internet access. Check this just before model admission, never on a timer.
+// internet access. Check this just before an agent starts, never on a timer.
 import { networkInterfaces } from "node:os";
 
 type Addresses = Record<string, ReadonlyArray<{ internal: boolean; address: string }> | undefined>;

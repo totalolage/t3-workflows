@@ -113,7 +113,7 @@ test("threshold: a check past timeoutMinutes runs to its own end and passes; the
 });
 test("threshold: a check inside the threshold has no progress record", async () => {
   const { dir, sha } = repo();
-  // pr-drive passed timeoutMinutes 360 before it was told to omit it; that payload is still accepted
+  // callers once passed timeoutMinutes 360; that payload is still accepted
   const r = await go({ worktree: dir, sha, command: "true", timeoutMinutes: 360 });
   assert.equal(r.result.verdict, "pass");
   assert.equal(r.result.progress, null);

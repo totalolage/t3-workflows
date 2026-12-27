@@ -14,7 +14,7 @@ const slackExcerpts = (events) => excerpts(events, { connector: "slack" });
 // Same parse the existing flow tests use on the brief.
 const briefEvents = (brief) => JSON.parse(brief.split("New events:\n```json\n").at(-1).split("\n```")[0]);
 const briefTopics = (brief) => JSON.parse(brief.split("Topics: ")[1].split("\n")[0]);
-const three = slackExcerpts([wake(11, "lunch"), wake(12, "Vault ready"), wake(13, "those three are ready")]);
+const three = slackExcerpts([wake(11, "lunch"), wake(12, "Shelf ready"), wake(13, "those three are ready")]);
 
 test("PR and Jira links keep only their identifiers, never query or secret parts", () => {
   const [e] = slackExcerpts([wake(1,
@@ -90,14 +90,14 @@ test("excerpt text is redacted and capped at 2000 characters", () => {
 });
 
 test("the brief ends with the excerpts as the only fenced json block, in batch order", () => {
-  const batch = slackExcerpts([wake(7, "Vault ready"), wake(3, "Builder green"), wake(9, "those three are ready")]);
-  const brief = classificationBrief("slack", ["Dashboard Builder only"], [], batch);
+  const batch = slackExcerpts([wake(7, "Shelf ready"), wake(3, "Planner green"), wake(9, "those three are ready")]);
+  const brief = classificationBrief("slack", ["Gardening Planner only"], [], batch);
   assert.equal(brief.match(/```json\n/g).length, 1);
   assert.ok(brief.endsWith("\n```"));
   const events = briefEvents(brief);
   assert.deepEqual(events.map(e => e.event), [1, 2, 3]);
   assert.deepEqual(events.map(e => e.number), [7, 3, 9]);
-  assert.deepEqual(events.map(e => e.summary), ["Vault ready", "Builder green", "those three are ready"]);
+  assert.deepEqual(events.map(e => e.summary), ["Shelf ready", "Planner green", "those three are ready"]);
   assert.match(brief, /READ ONLY/);
   assert.match(brief, /without a ticket number/);
   assert.match(brief, /Use only supplied excerpts/);
@@ -129,7 +129,7 @@ test("an ownerless watch is one topic", () => {
 
 test("earlier excerpts are the last 12, sanitized, capped and on one line", () => {
   const recent = Array.from({ length: 15 }, (_, i) => `earlier ${i} token: hunter2 ${"y".repeat(900)}`);
-  recent.push(`saved-chart Vault ${SLACK_PERMALINK}`);
+  recent.push(`potted-herb Shelf ${SLACK_PERMALINK}`);
   const brief = classificationBrief("slack", ["Topic"], recent, []);
   const line = brief.split("\n").find(l => l.startsWith("Earlier excerpts for context only, never report these: "));
   assert.ok(line);
@@ -137,7 +137,7 @@ test("earlier excerpts are the last 12, sanitized, capped and on one line", () =
   const list = JSON.parse(line.slice(line.indexOf("[")));
   assert.equal(list.length, 12);
   assert.ok(list.every(s => s.length <= 800));
-  assert.ok(list.at(-1).startsWith("saved-chart Vault "));
+  assert.ok(list.at(-1).startsWith("potted-herb Shelf "));
 });
 
 test("lookups are off by default and bounded when enabled", () => {
@@ -154,14 +154,14 @@ test("lookups are off by default and bounded when enabled", () => {
 
 test("matches resolve to zero-based indices in a stable order, with uncertainty kept", () => {
   const out = resolveMatches(three, [
-    { topic: "T2", event: 3, summary: "Vault ready", uncertain: false },
-    { topic: "T1", event: 1, summary: "Builder green", uncertain: false },
-    { topic: "T2", event: 1, summary: "Builder mentioned", uncertain: true },
+    { topic: "T2", event: 3, summary: "Shelf ready", uncertain: false },
+    { topic: "T1", event: 1, summary: "Planner green", uncertain: false },
+    { topic: "T2", event: 1, summary: "Planner mentioned", uncertain: true },
   ], 2);
   assert.deepEqual(out, [
-    { topic: 0, event: 0, summary: "Builder green", uncertain: false },
-    { topic: 1, event: 0, summary: "Builder mentioned", uncertain: true },
-    { topic: 1, event: 2, summary: "Vault ready", uncertain: false },
+    { topic: 0, event: 0, summary: "Planner green", uncertain: false },
+    { topic: 1, event: 0, summary: "Planner mentioned", uncertain: true },
+    { topic: 1, event: 2, summary: "Shelf ready", uncertain: false },
   ]);
 });
 
@@ -239,11 +239,11 @@ test("a non-array matches value and an empty batch resolve to nothing", () => {
 });
 
 test("the brief's event positions map back to batch events through resolveMatches", () => {
-  const batch = slackExcerpts([wake(21, "lunch"), wake(22, "Vault ready"), wake(23, "those three are ready")]);
-  const brief = classificationBrief("slack", ["Builder", "Vault"], ["earlier: Builder fails"], batch);
+  const batch = slackExcerpts([wake(21, "lunch"), wake(22, "Shelf ready"), wake(23, "those three are ready")]);
+  const brief = classificationBrief("slack", ["Planner", "Shelf"], ["earlier: Planner fails"], batch);
   // A stand-in classifier answers with the event positions it reads from the brief.
-  const answer = briefEvents(brief).flatMap(e => /Vault|ready/.test(e.summary)
-    ? [{ topic: "T2", event: e.event, summary: `Vault: ${e.summary}`, uncertain: !/Vault/.test(e.summary) }]
+  const answer = briefEvents(brief).flatMap(e => /Shelf|ready/.test(e.summary)
+    ? [{ topic: "T2", event: e.event, summary: `Shelf: ${e.summary}`, uncertain: !/Shelf/.test(e.summary) }]
     : []);
   const resolved = resolveMatches(batch, answer, 2);
   assert.deepEqual(resolved.map(m => [m.topic, m.event, m.uncertain]), [[1, 1, false], [1, 2, true]]);

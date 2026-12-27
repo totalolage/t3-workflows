@@ -7,7 +7,7 @@ import { identity, minute, interval, due } from "../lib/operation-watch-v1.ts";
 
 const now = Date.parse("2026-12-15T16:00:00Z");
 const ago = mins => new Date(now - mins * minute).toISOString();
-const op = { workflow: "pr-drive", step: "fix-1", run: "secret-run", attempt: 1, startedAt: ago(60),
+const op = { workflow: "example-drive", step: "fix-1", run: "secret-run", attempt: 1, startedAt: ago(60),
   kind: "agent", thread: "secret-thread", turn: "secret-turn", lastActivityAt: ago(65),
   items: 15, failed: 1, running: 0, quietMinutes: null };
 let active = [];
@@ -42,8 +42,11 @@ test("per-attempt thresholds and repeat checks never race an active checker", ()
   assert.equal(due(op, now, [{ status: "skipped", startedAt: ago(29) }]), false);
   assert.equal(due(op, now, [{ status: "skipped", startedAt: ago(30) }]), true);
   for (const status of ["running","waiting","paused"]) assert.equal(due(op, now, [{ status, startedAt: ago(50) }]), false);
-  assert.equal(interval({workflow:"meeting-prep-occurrence",step:"report-1"}), 5 * minute);
-  assert.equal(interval({workflow:"meeting-prep",step:"other"}), 30 * minute);
+  const special = [{ workflow: "example-report", step: "report-", minutes: 5 }];
+  assert.equal(interval({workflow:"example-report",step:"report-1"}, special), 5 * minute);
+  assert.equal(interval({workflow:"example-report",step:"other"}, special), 30 * minute);
+  assert.equal(interval({workflow:"example-report-2",step:"report-1"}, special), 30 * minute);
+  assert.equal(interval({workflow:"example-report",step:"report-1"}), 30 * minute);
 });
 
 test("clock schedules checks only for eligible workers, using stable keys and excluding itself", async () => {
@@ -114,7 +117,7 @@ test("unchanged observations are silent and a possible stall reveals no identifi
   const [stamp] = statusTrail(__LOG);
   assert.equal(stamp.value.state,"blocked");
   assert.equal(stamp.value.now,"No recent activity detected");
-  assert.doesNotMatch(JSON.stringify(stamp), /secret|fix-1|pr-drive/);
+  assert.doesNotMatch(JSON.stringify(stamp), /secret|fix-1|example-drive/);
   await end(check,"skip");
   assert.deepEqual(statusTrail(__LOG),[stamp]);
 });

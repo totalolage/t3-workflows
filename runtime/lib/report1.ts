@@ -60,10 +60,3 @@ const journal = (o: NoteOwner, text: string, level: ReportLevel) =>
 
 // Journals `note/<slug>`. Sends nothing. `o.thread`, when given, is recorded as the owner.
 export const note = (o: NoteOwner, text: string, level: ReportLevel = "info") => journal(o, text, level);
-
-// Admission may have no owner. Keep its bounded, identifier-only diagnostic
-// in the caller's journal, with the same passive schema as any other report.
-export function admissionNote(host: typeof T3, slug: string, text: string, level: "failed" | "warn", inbox: boolean) {
-  return host.step("note/" + slug, { returns: noteSchema() }, Effect.sync(() =>
-    record({ step: slug, inbox }, text, level)));
-}

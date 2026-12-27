@@ -136,7 +136,6 @@ export function omittedInbox(source, shared = new Map()) {
   let writes = 0;
   for (const { name, alias, file } of importsOf(source)) {
     if (file === "report1.ts" && name === "note") checks.set(alias, { object: true });
-    if (file === "report1.ts" && name === "admissionNote") checks.set(alias, { index: 4 });
     if (shared.get(file)?.has(name)) checks.set(alias, { index: shared.get(file).get(name) });
   }
   for (const [name, { index, object }] of checks) {
