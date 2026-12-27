@@ -3,6 +3,7 @@
 import { acceptsWake, segmentAtCutoff, excerpts, scratchProject, topicText, type Excerpt } from "./conversation-watch-support/events.ts";
 import { classificationBrief, deliveryParts, resolveMatches } from "./conversation-watch-support/context.ts";
 import { deliverMatch, type Delivery } from "./conversation-watch-support/delivery.ts";
+import { openRestarts } from "./conversation-watch-support/earlier.ts";
 import { limitedAgent } from "./lib/agent-limits-v1.ts";
 import { DRONE_RUN } from "./lib/drone1.ts";
 import { acknowledge, persistBatch } from "./lib/pending-v1.ts";
@@ -10,7 +11,8 @@ import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 // Exangelos supplies events and T3 classifies their excerpts.
 // Records its situation in plain words (lib/status1.ts), only from results already journaled. A person's pause is not a
-// status: the subscription shows it. The announce note stays: topic tooling reads it.
+// status: the subscription shows it. A start or an interruption is only a status too: a restored subscription continues
+// from its cursor. The step "original-owner" stays: topic tooling reads it.
 // Monitor lifecycle (lib/ml2-xng.ts): a pause by a person holds the watch with no resume, renew or replacement until a
 // person resumes it; a cancel records itself under monitor-control/conversation-watch/<run>, records a report once and
 // stops with reason "cancelled: ..."; a backlog pause is drained from the stored events, acknowledged, then resumed
@@ -32,6 +34,7 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 // that is no longer live loses it to the next claimant.
 //
 import { note as workflowNote, noteText } from "./lib/report1.ts";
+import { closeNotes, NoteRef } from "./lib/report-end1.ts";
 import { createStatus } from "./lib/status1.ts";
 import { ack, cancelOwn, Wake } from "./lib/exangelos.ts";
 import { Sub2, retireLegacy, Retired, releaseLease, Admission } from "./lib/v2g-xng.ts";
@@ -39,7 +42,7 @@ import { claimLeaseStrict } from "./lib/lease-strict.ts";
 import { msUntilOpen } from "./lib/hours.ts";
 import { subscribePull, cancelMarked } from "./lib/cw4-xng.ts";
 import { conversationArgs, conversationTag } from "./lib/v2h-pure.ts";
-import { Health, finalObservation, guardSubscribe, pullBacklog, recordCancel, retargetUnlessCancelled, upkeepConversation } from "./lib/ml2-xng.ts";
+import { Health, finalObservation, guardSubscribe, pullBacklog, readLifecycle, recordCancel, retargetUnlessCancelled, upkeepConversation } from "./lib/ml2-xng.ts";
 import { actionBy, backlogRange, isBacklog, isCancelled, isHeld, isLifecycle, isStalled, RESUMED, stopWho, whoText } from "./lib/ml2-pure.ts";
 
 const { workflow, tracking, wait, sleep, title, tags, stop, skip, store } = safeRuntime(T3);
@@ -96,7 +99,7 @@ const routes = (id: string) => Effect.gen(function* () {
 // Older parents reference this name. Keep the name closed to new requests while
 // their original, version-pinned handlers drain on online installations.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 22, payload: Schema.Struct({}),
+  version: 24, payload: Schema.Struct({}),
 }, Effect.fn(function* () {
   const status = createStatus("Conversation watch");
   yield* status("done", "Incoming messages no longer create reminders");
@@ -126,10 +129,10 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   const link = /^https:\/\//i.test(p.selection) ? p.selection : "";
   const ownerTags = p.ownerThread ? [`owner:${p.ownerThread}`] : [];
   if (ownerTags.length) yield* tags([NAME, p.connector, ...ownerTags]);
-  if (p.ownerThread) yield* T3.subject(/^https:\/\//i.test(p.selection) ? p.selection : { threadId: p.ownerThread });
+  if (p.ownerThread) yield* T3.subject(link || { threadId: p.ownerThread });
   const admission = { until: p.until, onDeadline: (step: string) => Effect.gen(function* () {
     yield* workflowNote({ workflow: NAME, runId: run.id, step: "setup-gap", thread: p.ownerThread, inbox: true },
-      noteText(`Check ${aboutOf(p)} yourself: it was never watched`, link, "", "The connection did not recover before the watch deadline (" + step + ")."), "warn");
+      noteText(`The watch never started, check yourself: ${aboutOf(p)}`, link, "", "The connection did not recover before the watch deadline (" + step + ")."), "warn");
     yield* status("done", "Could not start the watch before its deadline");
   }) };
   const channel = `wake-${run.id}`;
@@ -160,7 +163,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     const by = actionBy(target);
     yield* step("record-cancel", { returns: Schema.Void }, recordCancel(NAME, run.id, { connector: p.connector, subject: sub.subject, subscription: sub.id, by }));
     yield* workflowNote({ workflow: NAME, runId: run.id, step: "cancelled-before-start", thread: p.ownerThread, inbox: false },
-      `Watch cancelled before intake\n\nExangelos subscription ${sub.id} was cancelled by ${whoText(by)}.`, "warn");
+      noteText(`The watch was cancelled before it started: ${aboutOf(p)}`, `Exangelos subscription ${sub.id} was cancelled by ${whoText(by)}.`), "warn");
     yield* status("done", "Watch cancelled before it started");
     return yield* stop(`cancelled: Exangelos subscription ${sub.id} was cancelled by ${stopWho(by)} before the watch started`);
   }
@@ -176,43 +179,55 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     const owner = store.entry(topicPrefix(run.id) + p.ownerThread, Topic);
     yield* step("initial-topic", { returns: Schema.Void }, Effect.asVoid(owner.update(v =>
       Option.isSome(v) ? v.value : { intent: p.intent, enabled: true })));
+    yield* step("original-owner", { returns: Schema.String }, Effect.succeed(p.ownerThread));
   }
   const direct = (name: string, text: string, level: "info" | "warn", inbox: boolean) =>
     workflowNote({ workflow: NAME, runId: run.id, step: name, thread: p.ownerThread, inbox }, text.slice(0, 3500), level);
-  const statusNote = (name: string, text: string, inbox: boolean) => !shared || name === "announce"
-    ? direct(name, text, name === "announce" ? "info" : "warn", inbox)
-    : Effect.gen(function* () {
-      const topics = yield* step(`notify-${name}`, { returns: Schema.Array(Route) }, routes(run.id));
-      for (const [i, topic] of topics.entries()) {
-        yield* workflowNote({ workflow: NAME, runId: run.id, step: `${name}-${i}`, thread: topic.owner, inbox: inbox && i === 0 }, // one inbox entry, not one per owner
-          text.slice(0, 3500), "warn");
-      }
-    });
+  // Returns the slug of the inbox entry, if there is one.
+  const statusNote = (name: string, text: string, inbox: boolean) => Effect.gen(function* () {
+    if (!shared) {
+      yield* direct(name, text, "warn", inbox);
+      return inbox ? name : null;
+    }
+    const topics = yield* step(`notify-${name}`, { returns: Schema.Array(Route) }, routes(run.id));
+    for (const [i, topic] of topics.entries()) {
+      yield* workflowNote({ workflow: NAME, runId: run.id, step: `${name}-${i}`, thread: topic.owner, inbox: inbox && i === 0 }, // one inbox entry, not one per owner
+        text.slice(0, 3500), "warn");
+    }
+    return inbox && topics.length ? `${name}-0` : null;
+  });
   const gapNote = (name: string, text: string, inbox: boolean) => {
     gap = true;
     return statusNote(name, text, inbox);
   };
-  const missing = `${aboutOf(p)}: messages may be missing`;
-  // The watch ends here, so nothing catches up later. Ask a person once per run, and not again after a request to resume it.
+  const missing = `The last messages may be missing: ${aboutOf(p)}`;
+  // The watch ends here, so nothing catches up later. Ask a person once per run, and not next to an open request to resume it.
   let missedTold = false;
   const missedNote = (name: string, text: string) => {
-    const first = !missedTold && stalls < 2;
-    missedTold = true;
-    return gapNote(name, noteText(`Check ${aboutOf(p)} yourself: messages may have been missed`, link, "", text), first);
+    const first = !missedTold && !resumeAsked;
+    if (first) missedTold = true;
+    return gapNote(name, noteText(`Check for missed messages yourself: ${aboutOf(p)}`, link, "", text), first);
   };
   const conversation = shared ? `the ${p.connector} conversation` : what(p);
-  yield* statusNote("announce", noteText(`Now watching ${aboutOf(p)}`, link, "", `${shared ? "Matched messages go to subscribed threads." : "Updates appear in Reports."} Exangelos ${sub.id}.`), false);
+  // Once this run is seen to watch the conversation, what earlier runs asked for is done. If they can't be read, their reports stay.
+  let watching = false;
+  const restartsOver = Effect.gen(function* () {
+    if (watching) return;
+    watching = true;
+    const restarts = yield* step.try("earlier-reports", { returns: Schema.Array(NoteRef), retry: RETRY },
+      openRestarts({ workflow: NAME, runId: run.id, subject: sub.subject, about: p.ownerThread && (link || p.ownerThread) }));
+    if (restarts.outcome === "done") yield* closeNotes({ runId: run.id, slug: "restarted" }, restarts.value, "The conversation is watched again");
+  });
 
   let current = sub.id;
   let recoveries = 0;
-  let warned = "";
   // An interrupted subscription continues where it stopped, so its messages only arrive late. A replacement reports
   // nothing older than itself: only a person can find those. Ask once until a message arrives (see absorb).
   let replacedTold = false;
   const replacedNote = (name: string) => {
     const first = !replacedTold;
     replacedTold = true;
-    return gapNote(name, noteText(`Check ${aboutOf(p)} yourself: messages may have been missed`, link, "",
+    return gapNote(name, noteText(`Check for missed messages yourself: ${aboutOf(p)}`, link, "",
     `The subscription ended and was replaced by ${current}, which cannot report earlier messages. The watch continues.`), first);
   };
   const handled = new Map<string, number>();
@@ -228,7 +243,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       // A legacy watcher that could not be cancelled keeps delivering next to this one: record a report once.
       if (!retired && retireNo === 1) {
         const left = done2.filter((r) => !r.cancelled).map((r) => `${r.id} (${r.state}${r.note ? `: ${r.note}` : ""})`);
-        yield* statusNote("retire-note", noteText(`${aboutOf(p)}: updates may arrive twice`, `The old Exangelos subscription could not be cancelled and may deliver twice: ${left.join(", ")}. Cancel it by hand (exangelos cancel <id>). This watch retries after its next delivery.`), false);
+        yield* statusNote("retire-note", noteText(`Updates may arrive twice: ${aboutOf(p)}`, `The old Exangelos subscription could not be cancelled and may deliver twice: ${left.join(", ")}. Cancel it by hand (exangelos cancel <id>). This watch retries after its next delivery.`), false);
       }
     }
   });
@@ -286,7 +301,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     const unsorted = result.outcome !== "done";
     if (unsorted && !shared) {
       // Nothing sorts this batch again and no thread is subscribed. Say so once per watch.
-      yield* gapNote(`classifier-failed-${name}`, noteText(`Check ${aboutOf(p)} yourself: new messages were not sorted`, link, "",
+      yield* gapNote(`classifier-failed-${name}`, noteText(`Check the unsorted new messages: ${aboutOf(p)}`, link, "",
         "The new messages could not be classified. The original batch is in the journal."), !unsortedTold);
       unsortedTold = true;
       return false;
@@ -393,6 +408,20 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     if (reason === "until passed") {
       yield* situation("working", "Checking for final messages");
       yield* drain("final", null, "1 second");
+    }
+    // Whatever ends the watch: nothing woke the run if a person resumed or cancelled the subscription after the last check.
+    // So look before leaving a request to resume it open, or saying that it is blocked.
+    let paused = false; // by a person, which is no gap
+    if (stalls || resumeAsked) {
+      const now = yield* step.try("final-lifecycle", { returns: Schema.String, retry: RETRY }, Effect.map(readLifecycle(current), ({ life }) => life.kind));
+      const state = now.outcome === "done" ? now.value : "unknown";
+      paused = state === "held";
+      if (state === "active" || state === "cancelled") {
+        yield* resumeOver("final", state === "active" ? "The subscription is active again" : "The watch was cancelled");
+        stalls = 0;
+      }
+    }
+    if (reason === "until passed") {
       const last = yield* step.try("final-observation", { returns: Schema.String, retry: RETRY }, finalObservation(current));
       if (last.outcome !== "done" || last.value !== "active") gap = true;
       if (last.outcome !== "done" || last.value === "missing") {
@@ -404,6 +433,8 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
         yield* missedNote("final-outage", `Coverage impaired for ${conversation} (${current}). The connector stopped before the deadline. Messages may have been missed.`);
       } else if (last.value.startsWith("outage:")) {
         yield* missedNote("final-outage", `Coverage impaired for ${conversation} (${current}). Connector reads have failed since ${last.value.slice(7)}. The watch has reached its deadline.`);
+      } else if (stalls && !paused) {
+        yield* missedNote("final-blocked", `The subscription ${current} was paused or expired at the deadline and could not be resumed. Later messages were not seen.`);
       }
     }
     const ended = () => situation("done", gap ? "Watch ended; messages may be missing"
@@ -422,6 +453,12 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   let idleChecks = 0;
   let holding = "";
   let stalls = 0; // checks in a row that could not resume the watch
+  let resumeAsked: string | null = null; // the open report that asks a person to resume it
+  const resumeOver = (at: number | "final", reason: string) => Effect.gen(function* () {
+    if (!resumeAsked) return;
+    yield* closeNotes({ runId: run.id, slug: `resume-needed-${at}` }, [resumeAsked], reason);
+    resumeAsked = null;
+  });
   let failures = 0;
   for (let i = 1; i - idleChecks <= MAX_WAKES; i++) {
     const clock = yield* step(
@@ -453,11 +490,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     const failed = health.outcome !== "done";
     if (failed) {
       failures++;
-      if (failures === 1) yield* gapNote(`upkeep-failed-${i}`, noteText(missing, `Coverage impaired for ${conversation} (${current}). The subscription could not be checked. This watch waits up to 15 minutes between attempts. Messages may be missed meanwhile.`), false);
-    } else if (failures) {
-      yield* statusNote(`upkeep-restored-${i}`, noteText(`${aboutOf(p)}: the watch works again`, `Subscription checks work again for ${conversation} (${current}) after ${failures} failed ${failures === 1 ? "check" : "checks"}. Messages during the gap may have been missed.`), false);
-      failures = 0;
-    }
+    } else failures = 0;
     // The run resumed its drained backlog through the checked resume: nothing was missed, so it is simply active.
     const action = raw === RESUMED ? "active" : raw;
     if (action === "until passed") return yield* finish(action);
@@ -465,7 +498,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       // A verified replacement that is paused, cancelled or backlogged: it is the run's subscription from now on.
       recoveries++;
       current = health.value.id;
-      warned = "";
       if (!isCancelled(action)) yield* replacedNote(`recovered-${i}`);
     }
     if (isCancelled(action)) {
@@ -473,7 +505,8 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       // and end. No final read, no replacement.
       const by = actionBy(action);
       yield* step(`record-cancel-${i}`, { returns: Schema.Void }, recordCancel(NAME, run.id, { connector: p.connector, subject: sub.subject, subscription: current, by }));
-      yield* statusNote(`cancelled-${i}`, noteText(`Watch cancelled: ${aboutOf(p)}`, `Exangelos subscription ${current} was cancelled by ${whoText(by)}. This watch has ended and will not subscribe again. To watch again, start a new watch.`), false);
+      yield* statusNote(`cancelled-${i}`, noteText(`The watch was cancelled: ${aboutOf(p)}`, `Exangelos subscription ${current} was cancelled by ${whoText(by)}. This watch has ended and will not subscribe again. To watch again, start a new watch.`), false);
+      yield* resumeOver(i, "The watch was cancelled");
       yield* situation("done", "Conversation watch cancelled");
       return yield* stop(`cancelled: Exangelos subscription ${current} was cancelled by ${stopWho(by)}`);
     }
@@ -499,11 +532,8 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       if (holding !== heading) yield* title(heading);
       holding = heading;
       stalls = isStalled(action) ? stalls + 1 : 0;
-      if (stalls === 1) {
-        yield* gapNote(`resume-blocked-${i}`, noteText(missing, `Exangelos subscription ${current} is paused or expired and this watch could not resume it safely (${action.slice(8)}). It is holding and does not watch new messages until the subscription is resumed. If no person paused it, resume it in Exangelos.`), false);
-      }
-      // It was tried again 15 minutes later: only a person can resume it now.
-      if (stalls === 2) yield* gapNote(`resume-needed-${i}`, noteText(`Resume the watch: ${what(p)}`, `Exangelos subscription ${current} is paused or expired and could not be resumed (${action.slice(8)}). New messages are not seen until you resume it in Exangelos.`), true);
+      // The first blocked check is only a status. It was tried again 15 minutes later: only a person can resume it now.
+      if (stalls === 2 && !resumeAsked) resumeAsked = yield* statusNote(`resume-needed-${i}`, noteText(`Resume the watch: ${aboutOf(p)}`, link, "", `Exangelos subscription ${current} is paused or expired and could not be resumed (${action.slice(8)}). New messages are not seen until you resume it in Exangelos.`), true);
       yield* (isStalled(action) ? situation("blocked", "Conversation watch needs to be resumed") : situation("waiting", "Waiting for new messages"));
       const hold = isStalled(action) ? 900_000 : 3_600_000;
       const woke = yield* wait(`wake-${i}`, { channel, returns: Wake, timeout: Duration.millis(Math.min(left ?? hold, hold)) });
@@ -520,24 +550,22 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       holding = "";
       stalls = 0;
     }
+    // Active, also while its connector can't be read: the subscription continues where it stopped.
+    if (/^(active|retrying|recovered|outage:)/.test(action)) {
+      yield* restartsOver;
+      yield* resumeOver(i, "The subscription is active again");
+    }
     if (health.outcome === "done" && action === "recovered") {
       recoveries++;
       const replaced = health.value.id !== current;
       current = health.value.id;
-      warned = "";
       if (replaced) yield* replacedNote(`recovered-${i}`);
-      else yield* gapNote(`recovered-${i}`, noteText(missing, `Recovered ${conversation} on ${current}. Messages during the interruption may have been missed.`), false);
       continue;
     }
     const outage = action.startsWith("outage:");
-    if (outage && warned !== action) {
-      yield* gapNote(`outage-${i}`, noteText(missing, `Coverage impaired for ${conversation} (${current}). Connector reads have failed since ${action.slice(7)}. Exangelos is still retrying.`), false);
-      warned = action;
-    }
-    if (action === "active" || action === "retrying") warned = "";
     if (!failed && !outage && action !== "retrying" && action !== "active") {
       const reason = `Watch stopped for ${conversation} (${current}): ${action}. Check coverage before relying on this watch.`;
-      yield* gapNote(`failure-${i}`, noteText(`Restart the watch of ${aboutOf(p)}: it stopped early`, link, "", reason), true);
+      yield* gapNote(`failure-${i}`, noteText(`Restart the watch, it stopped early: ${aboutOf(p)}`, link, "", reason), true);
       return yield* finish(reason);
     }
     yield* situation("waiting", failed ? "Waiting to recheck the conversation watch"
@@ -554,11 +582,11 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
     // Gather wakes that arrived together into one batch.
     yield* drain(`${i}`, 20, "20 seconds");
   }
-  yield* statusNote("wake-limit", noteText(`Restart the watch of ${aboutOf(p)}: it reached its limit`, link, "",
+  yield* statusNote("wake-limit", noteText(`Restart the watch, it reached its limit: ${aboutOf(p)}`, link, "",
     `This watch ended after ${MAX_WAKES} waits. New messages are no longer seen. Start a new watch if you still need it.`), true);
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV35 = workflow(NAME, {
-  version: 35, payload: Payload, onEnd,
+export const conversationWatchV37 = workflow(NAME, {
+  version: 37, payload: Payload, onEnd,
 }, body);
