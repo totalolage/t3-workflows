@@ -20,7 +20,7 @@ ENTRY = "online.ts"
 AUDIT = "audit/runtime.json"
 STATE = "audit/online.json"
 PENDING = "online-pending.json"
-HOSTS = ("0.1.16", "0.1.17")
+HOSTS = ("0.1.16", "0.1.17", "0.1.18")
 CONTROL = "support/worker/control.mjs"
 # Kept current in the installation root. Packages of earlier releases have the first one only.
 TOOL = (CONTROL, "support/worker/quota.ts", "support/worker/quota-events.ts")

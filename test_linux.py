@@ -200,24 +200,29 @@ class RuntimeInstall(Home):
 
     def test_update_accepts_each_tested_primary_but_first_setup_does_not(self):
         service = {"host": "0.0.0.0", "origin": "http://127.0.0.1:3773", "port": 3773}
-        self.host({**service, "serverVersion": "0.1.17"})
-        with self.assertRaisesRegex(ValueError, "tested local T3"):
-            self.install()
+        for version in ("0.1.17", "0.1.18"):
+            self.host({**service, "serverVersion": version})
+            with self.assertRaisesRegex(ValueError, "tested local T3"):
+                self.install()
         self.assertFalse((self.safety / "installed.json").exists())
         self.host(service)
         self.install()
         first = self.receipt()
         (self.runtime / "lib/runtime-v1.ts").write_text("export const runtime = 2;\n")
         self.seal()
-        for bad in ({"serverVersion": "0.1.18"}, {"serverVersion": "0.1.17-beta.1"}, {"serverVersion": ["0.1.17"]},
+        for bad in ({"serverVersion": "0.1.19"}, {"serverVersion": "0.1.17-beta.1"}, {"serverVersion": ["0.1.17"]},
                     {"serverVersion": "0.1.17", "origin": "http://10.0.0.5:3773"}):
             self.host({**service, **bad})
             with self.assertRaisesRegex(ValueError, "tested local T3"):
                 self.install()
             self.assertEqual(first, self.receipt())
-        self.host({**service, "serverVersion": "0.1.17"})
-        self.install()
-        self.assertEqual((self.live / "lib/runtime-v1.ts").read_text(), "export const runtime = 2;\n")
+        for number, version in ((2, "0.1.17"), (3, "0.1.18")):
+            text = f"export const runtime = {number};\n"
+            (self.runtime / "lib/runtime-v1.ts").write_text(text)
+            self.seal()
+            self.host({**service, "serverVersion": version})
+            self.install()
+            self.assertEqual((self.live / "lib/runtime-v1.ts").read_text(), text)
         self.assertEqual(self.receipt()["mode"], "runtime")
         self.assert_owned_untouched()
         # The full package keeps its own gate.

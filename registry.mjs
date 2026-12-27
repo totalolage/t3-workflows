@@ -1,4 +1,4 @@
-// Read-only snapshot of the workflow registry of a running stock T3 0.1.16 or 0.1.17 server.
+// Read-only snapshot of the workflow registry of a running stock T3 0.1.16, 0.1.17 or 0.1.18 server.
 // Sessions always come from the pinned stock 0.1.16 CLI.
 // Usage: node registry.mjs <absolute-root> <expected-pid> <expected-port>
 import { spawn } from "node:child_process"
@@ -6,7 +6,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const HOSTS = ["0.1.16", "0.1.17"]
+const HOSTS = ["0.1.16", "0.1.17", "0.1.18"]
 const CLI_VERSION = "0.1.16"
 const SCOPE = "orchestration:read"
 const LIMITS = { total: 30000, step: 10000, cli: 10000 }
