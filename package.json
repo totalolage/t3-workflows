@@ -24,6 +24,7 @@
     "test:reconnect": "cd runtime && node --test --test-reporter=spec test/reconnect.test.mjs",
     "test:release": "cd runtime && node --test --test-reporter=spec test/release.test.ts",
     "test:report1": "cd runtime && node --test --test-reporter=spec test/report1.test.mjs",
+    "test:report-end1": "cd runtime && node --test --test-reporter=spec test/report-end1.test.mjs",
     "test:resume-guard": "cd runtime && node --test --test-reporter=spec test/resume-guard.test.mjs",
     "test:retire-v1": "cd runtime && node --test --test-reporter=spec test/retire-v1.test.mjs",
     "test:runtime-policy": "cd runtime && node --test --test-reporter=spec test/runtime-policy.test.mjs",

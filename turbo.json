@@ -39,6 +39,7 @@
         "test:reconnect",
         "test:release",
         "test:report1",
+        "test:report-end1",
         "test:resume-guard",
         "test:retire-v1",
         "test:runtime-policy",
@@ -239,6 +240,15 @@
     "test:report1": {
       "inputs": [
         "runtime/**"
+      ]
+    },
+    "test:report-end1": {
+      "inputs": [
+        "runtime/test/report-end1.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
       ]
     },
     "test:resume-guard": {

@@ -168,7 +168,9 @@ Each completed `status/<slug>` is a full `t3wf/status` v1 snapshot. Read the lat
 
 Include `watch` only after confirming the subscription channel. `monitorOnly` joins a pure watch to the subscription row. Enable `controls` only when the workflow honours pause, resume and cancel. Set `cancelStopsRun` when cancellation ends monitoring. The frontend gives native decisions, pauses, errors and terminal state priority, including when a forced stop prevents a final record. An ended run has no controls.
 
-Keep durable evidence in notes, such as a release link, coverage gap or handoff. Preserve notes used for routing, including the original subscriber announcement on a shared conversation. A status change alone should never fill the reports inbox. Every note states `inbox`. Use `true` only when a person has to act or asked for that result, and `false` to keep it in the run's history. Write it with `noteText`: a first line of at most 80 characters that says what happened or what to do, then short details.
+Keep durable evidence in notes, such as a release link, coverage gap or handoff. Preserve records used for routing, including the `original-owner` step of a shared conversation. A status change alone should never fill the reports inbox. Every note states `inbox`. Use `true` only when a person has to act or asked for that result, and `false` to keep it in the run's history. Write it with `noteText`: a first line of at most 80 characters that says what happened or what to do, then short details.
+
+A report that is over should leave the inbox by itself. The run that wrote it closes it with [`closeNotes`](runtime/lib/report-end1.ts) as soon as it sees that the matter is settled. A later run finds what earlier runs left open with `openNotes`, inside a named step. Close only for a change that was seen, and leave the report when the state can't be read. The frontend then takes it out of the inbox, and the history keeps it with the reason.
 
 When an awaited event lets a waiting thread continue, call [`wakeOwner`](runtime/lib/owner-wake-v1.ts) once inside a named step. If it does not return `queued`, show the note in the inbox instead.
 
