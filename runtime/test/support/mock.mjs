@@ -76,6 +76,10 @@ const toMs = (d) => {
 let budgetMock;
 export function install({ liveRegistry = false } = {}) {
   globalThis.__deliverConversation = async d => {
+    // Like deliverMatch, it checks the subscription itself. The caller does not.
+    const topic = [...sc().store ?? []].find(([key]) => key === `conversation-watch/topics/${d.run}/${d.owner}`)?.[1];
+    if (!topic?.enabled) return "changed";
+    if (topic.intent !== d.intent) return "reworded";
     if (d.hours && !isOpen(Date.now(),d.hours)) return "closed";
     (activeWorld.deliveries ??= []).push(d);
     return activeWorld.delivery?.(d) ?? "queued";

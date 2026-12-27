@@ -191,18 +191,35 @@ for (const state of ["reworded","unsubscribed","ended","cancelled","moved","rece
   });
 }
 
-for (const accepted of [false,true]) {
-  test("topic edited after dispatch with a lost reply, accepted receipt: "+accepted, async t => {
-    const {d,topic,record} = fixture(t);
+// What can change while a request is on its way, or before a step runs again.
+const CHANGES = {
+  reworded: f => f.topic({enabled:true,intent:"Updated criteria"}),
+  unsubscribed: f => f.topic({enabled:false,intent:f.d.intent}),
+  ended: f => f.db.exec("UPDATE workflow_runs SET ended_at='end'"),
+  "lease moved": f => f.db.exec("UPDATE workflow_store SET value_json='{}' WHERE key LIKE '%/lease/%'"),
+  archived: f => f.db.exec("UPDATE orchestration_v2_projection_threads SET archived_at='now'"),
+  deleted: f => f.db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at='now'"),
+};
+for (const [change,apply] of Object.entries(CHANGES)) {
+  for (const accepted of [false,true]) test(`${change} after dispatch with a lost reply, accepted receipt: ${accepted}`, async t => {
+    const f = fixture(t);
     let attempts = 0;
     globalThis.transport = async (owner,key,text,confirm) => {
       confirm();
       attempts++;
-      topic({enabled:true,intent:"Updated criteria"});
-      if (accepted) record(owner,key);
+      apply(f);
+      if (accepted) f.record(owner,key);
       throw Error("Reply lost after dispatch");
     };
-    assert.equal(await deliverMatch(d),accepted ? "queued" : "unconfirmed");
+    assert.equal(await deliverMatch(f.d),accepted ? "queued" : "unconfirmed");
     assert.equal(attempts,1);
+  });
+
+  test(`a step that runs again finds the receipt first: ${change}`, async t => {
+    const f = fixture(t);
+    assert.equal(await deliverMatch(f.d),"queued");
+    apply(f);
+    assert.equal(await deliverMatch(f.d),"queued");
+    assert.equal(f.sends.length,1);
   });
 }
