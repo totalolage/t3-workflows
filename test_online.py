@@ -409,12 +409,12 @@ class OnlineInstall(unittest.TestCase):
                 self.assertFalse(self.marker.exists())
 
     def test_only_tested_local_hosts(self):
-        for version in ("0.1.16", "0.1.17"):
+        for version in ("0.1.16", "0.1.17", "0.1.18"):
             self.serve(version)
             self.assertEqual(online.identity(self.home), self.server)
         good = self.server
         for change in (*({"serverVersion": v} for v in
-                         ("0.1.15", "0.1.18", "0.1.170", "0.1.17-beta.1", "0.1", "*", "", None, ["0.1.17"])),
+                         ("0.1.15", "0.1.19", "0.1.170", "0.1.180", "0.1.17-beta.1", "0.1", "*", "", None, ["0.1.17"])),
                        {"host": "0.0.0.0"}, {"origin": "http://127.0.0.1:1"}):
             with self.subTest(change=change):
                 save(self.data / "server-runtime.json", {**good, **change})
@@ -533,7 +533,7 @@ class OnlineInstall(unittest.TestCase):
     def test_unsupported_host_changes_nothing(self):
         self.earlier_root()
         before = hashes(self.live)
-        self.serve("0.1.18")
+        self.serve("0.1.19")
         self.release(2)
         with self.assertRaisesRegex(ValueError, "tested local T3"):
             self.install()

@@ -127,8 +127,8 @@ test("prints one compact object and revokes a read-only session", async t => {
   assert.ok(tr.seen.urls[0].startsWith(`ws://127.0.0.1:${PORT}/ws?`))
 })
 
-test("reads either tested server with the pinned 0.1.16 CLI", async t => {
-  for (const serverVersion of ["0.1.16", "0.1.17"]) {
+test("reads every tested server with the pinned 0.1.16 CLI", async t => {
+  for (const serverVersion of ["0.1.16", "0.1.17", "0.1.18"]) {
     const f = fixture(t, { runtime: { serverVersion } })
     assert.equal((await invoke(f, transport({ settings: [true, true] }))).code, 0)
     assert.equal(f.calls().length, 2)
@@ -229,7 +229,7 @@ test("bad session output", async t => {
 
 test("rejects the wrong identity before running the CLI", async t => {
   const cases = {
-    "newer version": { runtime: { serverVersion: "0.1.18" } },
+    "newer version": { runtime: { serverVersion: "0.1.19" } },
     "older version": { runtime: { serverVersion: "0.1.15" } },
     "version suffix": { runtime: { serverVersion: "0.1.17-beta.1" } },
     "version list": { runtime: { serverVersion: ["0.1.17"] } },

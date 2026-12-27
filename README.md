@@ -29,7 +29,7 @@ The [local transport](runtime/conversation-watch-support/owner-queue.ts) uses a 
 
 Clone the [standalone package](https://github.com/totalolage/t3-workflows) and run these commands from its root. If you already manage the package inside dotfiles, use the `t3-workflows` subdirectory instead.
 
-Use Node 24 and Python 3.15. First setup targets the signed T3 Code 0.1.16 macOS app. Online installation and pruning support primary servers 0.1.16 and 0.1.17, whose scheduler and registry contracts have been verified. An upgrade leaves the primary, the pinned 0.1.16 CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
+Use Node 24 and Python 3.15. First setup targets the signed T3 Code 0.1.16 macOS app. Online installation and pruning support primary servers 0.1.16, 0.1.17 and 0.1.18, whose scheduler and registry contracts have been verified. An upgrade leaves the primary, the pinned 0.1.16 CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
 
 ```sh
 ./test.sh
