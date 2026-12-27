@@ -32,7 +32,7 @@ const home = () => process.env.T3CODE_HOME || join(homedir(), ".t3");
 
 const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
 const commandFilter = (commands: typeof rules.commands) => Object.entries(commands)
-  .map(([wf, prefixes]) => `(r.workflow = ${lit(wf)} AND (${prefixes.map(p => `substr(s.name, 1, ${p.length}) = ${lit(p)}`).join(" OR ")}))`)
+  .map(([wf, prefixes]) => `(r.workflow = ${lit(wf)} AND (${prefixes.map(p => `instr(s.name, ${lit(p)}) = 1`).join(" OR ")}))`)
   .join(" OR ");
 
 // T3 can continue a cancelled turn without updating the step's original turn ID.

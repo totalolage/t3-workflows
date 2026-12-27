@@ -73,6 +73,8 @@ step("r-self2", "assess", "agent", { thread: "th-s2", turn: "t" });
 run("r-cmd", "example-drive");
 for (const name of ["post-push-4-1", "restack-push-6-2", "ci-push-2", "merge-do-9", "fetch-pr-1", "classify-1"]) step("r-cmd", name, "step", { attempts: 6 });
 step("r-cmd", "merge-do-wait", "wait");
+run("r-emoji", "example-launch");
+for (const name of ["🚀deploy-1", "🚀check-1", "re-🚀deploy-1"]) step("r-emoji", name, "step");
 run("r-cw", "conversation-watch", "waiting");
 step("r-cw", "classify-3", "step");
 step("r-cw", "post-push-1", "step");
@@ -144,6 +146,11 @@ test("lists exactly the active agent, command and validation operations", async 
 test("without a rule, a shell step of another workflow is not listed", async () => {
   const listed = (await activeOperations()).filter(o => o.kind === "command").map(o => o.workflow);
   assert.deepEqual(listed, ["dotfiles-repair"]);
+});
+
+test("a prefix with an emoji finds its running step", async () => {
+  const listed = (await activeOperations({ "example-launch": ["🚀deploy-"] })).filter(o => o.kind === "command").map(o => o.step);
+  assert.deepEqual(listed, ["🚀deploy-1"]);
 });
 
 test("an overlay adds its rules in a file, and a wrong file is refused", () => {
