@@ -1,81 +1,135 @@
 #!/usr/bin/env node
+// The control tool of an installation: may agents start, and the full stop.
+// The installer publishes this file, quota.ts and quota-events.ts into the installation root. The lib/ and audit/ files there
+// stay at the version of an earlier release, because the versions registered from the root load them. So import from those
+// folders only what their earlier copies export as well (test/support/installed-root). Everything else belongs in this folder,
+// and a new file here in TOOL of online.py.
 import { join,resolve } from "node:path";
-import { realpathSync,statSync } from "node:fs";
+import { lstatSync,readFileSync,realpathSync,renameSync,statSync,writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { serve } from "./run.mjs";
-import { state, cli, prepare, checkSource, identity, create, read, openRuns, settings, version, loopbackPrimary } from "./prepare.mjs";
-import { workerReady, workerIdle, t3home, address, verifyWorker, rows, workerHome, workerProcessExists, listening } from "../../lib/worker-v1.ts";
+import { rows, t3home } from "../../lib/worker-v1.ts";
 import { machineLoad } from "../../lib/machine-load.ts";
-import { budget, initialLedger } from "../../lib/model-budget-v1.ts";
-import { checkQuota, quotaPolicy } from "../../lib/quota-v1.ts";
+import { checkQuota,quotaPolicy } from "./quota.ts";
 import { registry } from "../../lib/retirement-registry.ts";
-import { admissionRun } from "../../lib/worker-evidence-v1.ts";
+import * as audit from "../../audit/check.mjs";
 
+const read=file=>JSON.parse(readFileSync(file,"utf8"));
+const state=root=>join(root,"workflow-safety");
+const settings=root=>read(join(root,"userdata/settings.json"));
+// stock.py puts an executable there on every platform: a Node wrapper for the macOS app bundle, or the copied Linux binary.
+const cli=root=>join(state(root),"stock-0.1.16","t3");
+const address=port=>"http://127.0.0.1:"+port;
+const quote=s=>"'"+String(s).replaceAll("'","''")+"'";
 // Only what is certainly not there counts as missing. A folder that may not be read says nothing.
 const exists=path=>{ try {statSync(path);return true;} catch(e) {if(e.code==="ENOENT") return false; throw e;} };
-
-// Whether the worker runs at all. Workflows that use only the main server do not need it. Its data folder can outlive it, and
-// after a reboot another process can have its number, so its port decides.
-export async function workerRuns(root, ready=listening) {
-  const file=join(workerHome(root),"userdata/server-runtime.json");
-  if(!exists(file)) return false;
-  const {pid,port}=read(file)??{};
-  // A file that says neither does not show that the worker is gone.
-  if(!Number.isSafeInteger(pid) || pid<2 || !Number.isInteger(port) || port<1 || port>65535) throw Error("Unreadable worker descriptor");
-  return workerProcessExists(pid) && await ready(port);
+// After a reboot the PID in a runtime file can belong to another user's process.
+function alive(pid) {
+  try {process.kill(pid,0);return true;}
+  catch(e) {if(e.code==="ESRCH" || e.code==="EPERM") return false; throw e;}
 }
-export function preflight(root,worker=true) {
-  checkSource(undefined, root);
-  const installed=join(root,"workflows");
-  if (realpathSync(installed)!==realpathSync(fileURLToPath(new URL("../../",import.meta.url))))
-    throw Error("Run the installed control tool");
+// The server may listen on every interface, as a Linux service does, only while it publishes its own loopback origin.
+export function loopbackPrimary({host,port,origin}) {
+  return host==="127.0.0.1" || host==="0.0.0.0" && typeof origin==="string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) &&
+    (port===undefined || origin===address(port));
+}
+function privateDir(dir) {
+  const st=lstatSync(dir);
+  if(!st.isDirectory() || (st.mode & 0o077) || st.uid!==process.getuid()) throw Error("Expected an owner-only directory: "+dir);
+}
+
+// ---------- the switch ----------
+// workflow-safety/budget.json, format 2. `armed` says whether agents may start. The rest was the ledger of the second T3 server
+// that earlier releases sent their agents to: `active` holds permits for turns, `blocked` turns that met a usage limit.
+// Installed earlier releases still read this file, so nothing but `armed` is ever changed.
+const file=root=>join(state(root),"budget.json");
+const EMPTY={version:2,armed:false,active:[],blocked:[],calls:[],failedAt:{}};
+function ledger(root,now=Date.now()/1000) {
+  if(!exists(file(root))) return EMPTY;
+  const value=read(file(root)), past=at=>Number.isFinite(at) && at>=0 && at<=now;
+  // The format before 2 had one slot. It is taken over when that is empty and agents are held back.
+  const book=value?.armed===false && value.active===null && !value.blocked && value.version===undefined && Array.isArray(value.calls)
+    ? {...EMPTY,calls:value.calls} : value;
+  if(book?.version!==2 || typeof book.armed!=="boolean" || !Array.isArray(book.active) || !Array.isArray(book.blocked) ||
+     !book.failedAt || typeof book.failedAt!=="object" || Array.isArray(book.failedAt) || !Object.values(book.failedAt).every(past) ||
+     !Array.isArray(book.calls) || !book.calls.every(past)) throw Error("Invalid workflow ledger");
+  const tokens=new Set();
+  for(const entry of [...book.active,...book.blocked]) {
+    if(!entry?.token || !entry.step || !entry.provider || tokens.has(entry.token)) throw Error("Invalid workflow permit");
+    tokens.add(entry.token);
+  }
+  return book;
+}
+// One writer at a time. The lock on this empty database ends with its process, also after a crash or a power loss.
+function setArmed(root,armed,confirm=()=>{}) {
+  const dir=state(root), db=new DatabaseSync(join(dir,"budget-mutex.sqlite"));
+  try {
+    db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+    if(exists(join(dir,"install.lock")) || exists(join(dir,"lock"))) throw Error("Workflow install or legacy budget change in progress");
+    const book=ledger(root);
+    confirm(book);
+    const next=join(dir,randomUUID());
+    writeFileSync(next,JSON.stringify({...book,armed}),{flag:"wx",mode:0o600,flush:true});
+    renameSync(next,file(root));
+  } finally {db.close();}
+}
+// The permits and quota stops still in the file, each with its run. `open`: whether that run is, null when it is not known
+// which run an entry belongs to. It got its run only when a permit was used. Before that only the journal of the run has it:
+// first in budget/readiness/<attempt>/<step>, as the token of the permit or of the quota stop, then in budget/admit/<step>.
+function leftovers(root,book) {
+  const journaled=({step,token})=>{
+    const found=rows(root,`SELECT DISTINCT run_id FROM workflow_steps WHERE (name=${quote("budget/admit/"+step)}
+      OR name>='budget/readiness/' AND name<'budget/readiness0' AND substr(name,-length(${quote("/"+step)}))=${quote("/"+step)})
+      AND status='completed' AND instr(result_json,${quote(token)})>0 LIMIT 2`);
+    return found.length===1 ? found[0].run_id : null;
+  };
+  const entry=(kind,{step,provider,token},run)=>{
+    const [row]=run ? rows(root,`SELECT workflow, ended_at FROM workflow_runs WHERE run_id=${quote(run)}`) : [];
+    return {kind,step,provider,token,run:run??null,workflow:row?.workflow??null,open:run ? !!row && !row.ended_at : null};
+  };
+  return [...book.active.map(x=>entry("permit",x,x.run || journaled(x))),
+    ...book.blocked.map(x=>entry("quota stop",x,x.failure?.run || journaled(x)))];
+}
+function nothingOpen(root,book) {
+  const left=leftovers(root,book), open=left.filter(x=>x.open), unknown=left.filter(x=>x.open===null);
+  const problems=[...new Map(open.map(x=>[x.run,x])).values()].map(x=>`Run ${x.run} (${x.workflow}) is still open and has a ${x.kind} of the `+
+    `second T3 server of earlier releases, for step ${x.step}. Let it end, or cancel it with \`t3 workflow cancel ${x.run}\`.`)
+    .concat(unknown.map(x=>`The ${x.kind} ${x.token} for step ${x.step} names no run, and the journal does not show exactly one that it belongs to.`));
+  if(problems.length) throw Error(problems.join("\n"));
+}
+
+export function preflight(root) {
+  const installed=fileURLToPath(new URL("../../",import.meta.url));
+  const receipt=join(state(root),"installed.json");
+  const mode=exists(receipt) ? read(receipt).mode==="runtime" ? "runtime" : "full" : undefined;
+  // Earlier copies of audit/check.mjs have no drift(). They are only in full installations.
+  const drift=audit.drift ? audit.drift(installed,mode) : audit.changed(read(join(installed,"audit/runtime.json")),audit.inventory(installed));
+  if(drift.length) throw Error("Workflow source drift. Review "+drift.join(", "));
+  if(realpathSync(join(root,"workflows"))!==realpathSync(installed)) throw Error("Run the installed control tool");
   const retired=registry(root);
-  const old=openRuns(root).filter(r=>retired.has(r.id));
-  const link=worker?verifyWorker(root):null;
+  const retiring=rows(root,"SELECT run_id FROM workflow_runs WHERE ended_at IS NULL").filter(r=>retired.has(r.run_id)).length;
   // Desktop updates independently. Check the current local process and route.
-  const primary=read(join(root,"userdata/server-runtime.json"));
-  const {pid,port,origin}=primary;
-  if(!loopbackPrimary(primary) || !Number.isSafeInteger(pid) || pid<2 ||
-     !Number.isInteger(port) || port<1 || port>65535 || origin!==address(port) ||
-     link && (port===link.port || port===link.workerPort || identity(root)===link.environment))
+  const primary=read(join(root,"userdata/server-runtime.json")), {pid,port,origin}=primary;
+  if(!loopbackPrimary(primary) || !Number.isSafeInteger(pid) || pid<2 || !Number.isInteger(port) || port<1 || port>65535 || origin!==address(port))
     throw Error("Incompatible main T3 runtime");
   process.kill(pid,0);
-  const providers={};
-  const file=join(state(root),"budget.json");
-  const failed=exists(file)?budget(root).ledger().failedAt:{};
+  const {failedAt}=ledger(root), providers={};
   const instances={Claude:"claudeAgent",Codex:"codex"};
-  try { if (quotaPolicy(root).allowGemini) instances.Gemini="antigravity"; }
-  catch(error) { providers.policy=error.message; }
-  for (const [p,instance] of Object.entries(instances)) {
-    try {checkQuota(root,[p],Date.now()/1000,failed[instance]??-1);providers[p]="ready";}
-    catch(error) {providers[p]=error.message;}
+  try {if(quotaPolicy(root).allowGemini) instances.Gemini="antigravity";}
+  catch(error) {providers.policy=error.message;}
+  for(const [name,id] of Object.entries(instances)) {
+    try {checkQuota(root,[name],Date.now()/1000,failedAt[id]??-1);providers[name]="ready";}
+    catch(error) {providers[name]=error.message;}
   }
-  return {link,providers,retiring:old.length,held:retired.held};
+  return {providers,retiring,held:retired.held};
 }
 
-async function probe(link) {
-  const response=await fetch(address(link.port)+"/.well-known/t3/environment",
-    {signal:AbortSignal.timeout(3000),redirect:"error"});
-  const data=await response.json();
-  if (!response.ok || data.environmentId!==link.environment || data.serverVersion!==version)
-    throw Error("Unexpected worker descriptor");
-}
-const quote=s=>"'"+s.replaceAll("'","''")+"'";
-function checkedRelease(root,active,worker) {
-  if(worker) {
-    verifyWorker(root);
-    workerIdle(root);
-  }
-  const run=admissionRun(root,active.step,active.token);
-  const [terminal]=rows(root,"SELECT ended_at FROM workflow_runs WHERE run_id="+quote(run));
-  if(!terminal?.ended_at) throw Error("Wait for the owning workflow to end or cancel it first.");
-  if(active.spent && run!==active.run) throw Error("Run identity mismatch");
-}
-// The full stop: ends the turns of all workflow agents on the main server and the worker. Without `now` it only lists them.
+// ---------- the full stop ----------
+// Ends the turns of all workflow agents. Without `now` it only lists them.
 // Runs are not cancelled. T3 takes a stopped turn as ended on purpose and does not start its step again by itself.
 const OPEN = "('queued','preparing','starting','running','waiting')", DAY = 24 * 60 * 60_000;
 const field = (path, of = "t.payload_json") => `CASE WHEN json_valid(${of}) THEN json_extract(${of},'$.${path}') END`;
@@ -99,9 +153,8 @@ const BEHIND = `SELECT p.thread_id FROM ${PROVIDERS} p JOIN ${THREADS} t ON t.th
 const OWED = `SELECT r.run_id, r.thread_id, e.available_at AS at FROM orchestration_v2_effect_outbox e JOIN ${RUNS} r ON r.run_id=${field("sourceRunId", "e.payload_json")}
   WHERE e.effect_type='provider-runtime.continue' AND e.status IN ('pending','running') AND r.run_id=${last("r.thread_id")}
     AND NOT EXISTS (SELECT 1 FROM ${ITEMS} i WHERE i.run_id=r.run_id AND i.type='run_interrupt_request' AND i.status='completed')`;
-// Which of these threads belong to a workflow: it opened them, or an agent of such a thread handed them on. A fork is a
-// person's. On the worker every thread belongs to one.
-const own = (worker, from) => worker ? `own(id) AS (${from})` : `up(id,at) AS (SELECT thread_id, thread_id FROM (${from}) UNION SELECT up.id, ${field("lineage.parentThreadId")}
+// Which of these threads belong to a workflow: it opened them, or an agent of such a thread handed them on. A fork is a person's.
+const own = from => `up(id,at) AS (SELECT thread_id, thread_id FROM (${from}) UNION SELECT up.id, ${field("lineage.parentThreadId")}
     FROM up JOIN ${THREADS} t ON t.thread_id=up.at WHERE ${field("lineage.relationshipToParent")}='subagent'),
   own(id) AS (SELECT up.id FROM up JOIN ${THREADS} t ON t.thread_id=up.at WHERE ${field("workflowRun")} IS NOT NULL)`;
 // A turn that T3 went on with in a new one, after a restart or a usage limit, is still the step's turn. The step keeps the first ID.
@@ -112,10 +165,10 @@ const steps = from => `went(id,at) AS (SELECT run_id, run_id FROM (${from}) UNIO
 const FACTS = `r.run_id AS turn, r.thread_id AS thread, r.status, r.requested_at AS since, ${field("title")} AS title, ${field("workflowRun.workflow")} AS workflow`;
 const JOINED = `FROM ${RUNS} r JOIN ${THREADS} t ON t.thread_id=r.thread_id`;
 
-// What a server still does for workflows: turns that are not over, threads that T3 will resume after a usage limit or go on
+// What the server still does for workflows: turns that are not over, threads that T3 will resume after a usage limit or go on
 // with after a restart, and threads whose agent left something running.
-export function working({ root, worker }, now = Date.now()) {
-  const turns = rows(root, `WITH RECURSIVE ${own(worker, `SELECT DISTINCT thread_id FROM ${RUNS} WHERE status IN ${OPEN}`)}
+export function working({ root }, now = Date.now()) {
+  const turns = rows(root, `WITH RECURSIVE ${own(`SELECT DISTINCT thread_id FROM ${RUNS} WHERE status IN ${OPEN}`)}
     SELECT ${FACTS} ${JOINED} WHERE r.status IN ${OPEN} AND r.thread_id IN (SELECT id FROM own) AND NOT ${HELD} ORDER BY r.requested_at;`)
     .map(x => ({ ...x, kind: "stop" }));
   // A step can continue a thread that is not the workflow's, for example the owner's. There only the step's own turn counts,
@@ -126,7 +179,7 @@ export function working({ root, worker }, now = Date.now()) {
   // Off is T3's default, and T3 leaves defaults out of the file. A thread already set to resume does so either way.
   const recovery = `${field("limitRecovery.runId")} IS r.run_id AND ${field("limitRecovery.resetAt")} IS f.reset`, on = settings(root).autoResumeLimitedThreads === true;
   const limited = rows(root, `WITH RECURSIVE f AS MATERIALIZED (${LIMITED} AND julianday(reset) > julianday('${new Date(now - 30 * DAY).toISOString()}')),
-      ${own(worker, "SELECT DISTINCT thread_id FROM f")}, ${steps("SELECT run_id FROM f")}
+      ${own("SELECT DISTINCT thread_id FROM f")}, ${steps("SELECT run_id FROM f")}
     SELECT ${FACTS}, f.reset, (${recovery}) AS armed
     ${JOINED} JOIN f ON f.run_id=r.run_id WHERE (r.thread_id IN (SELECT id FROM own) OR r.run_id IN (SELECT id FROM step)) AND r.status='failed' AND r.run_id=${last("r.thread_id")}
       AND julianday(f.reset) > julianday(coalesce(r.completed_at,${field("updatedAt")})) AND t.archived_at IS NULL AND t.deleted_at IS NULL
@@ -134,12 +187,12 @@ export function working({ root, worker }, now = Date.now()) {
       AND NOT EXISTS (SELECT 1 FROM ${REQUESTS} q WHERE q.thread_id=r.thread_id AND q.status='pending') GROUP BY r.run_id ORDER BY r.requested_at;`)
     // T3 does not start on a reset that is over for more than a day.
     .filter(x => x.armed || Date.parse(x.reset) > now - DAY).map(x => ({ ...x, kind: "stay" }));
-  const behind = rows(root, `WITH RECURSIVE ${own(worker, BEHIND)} SELECT ${FACTS} ${JOINED} WHERE r.thread_id IN (SELECT id FROM own)
+  const behind = rows(root, `WITH RECURSIVE ${own(BEHIND)} SELECT ${FACTS} ${JOINED} WHERE r.thread_id IN (SELECT id FROM own)
       AND r.run_id=${last("r.thread_id")} AND r.status IN ('completed','failed','interrupted','cancelled') AND t.deleted_at IS NULL ORDER BY r.requested_at;`)
     .map(x => ({ ...x, kind: "stop", behind: 1 }));
   // These are waited for and stopped once they are there. A start that is prevented leaves the step's turn failed, and T3 would
   // notice that up to ten minutes later and start the step once more.
-  const owed = rows(root, `WITH RECURSIVE o AS MATERIALIZED (${OWED}), ${own(worker, "SELECT thread_id FROM o")}, ${steps("SELECT run_id FROM o")}
+  const owed = rows(root, `WITH RECURSIVE o AS MATERIALIZED (${OWED}), ${own("SELECT thread_id FROM o")}, ${steps("SELECT run_id FROM o")}
     SELECT ${FACTS}, o.at, r.thread_id NOT IN (SELECT id FROM own) AS borrowed ${JOINED} JOIN o ON o.run_id=r.run_id
     WHERE (NOT borrowed OR r.run_id IN (SELECT id FROM step)) AND t.deleted_at IS NULL ORDER BY r.requested_at;`)
     .map(x => ({ ...x, kind: "wait" }));
@@ -151,8 +204,7 @@ export function working({ root, worker }, now = Date.now()) {
 // its agent for the result, and holding back new agents prevents neither. With Workflows on (`soon`) that can take minutes: T3
 // may be waiting for something that no longer comes. With Workflows off it happens when Workflows is switched on.
 // T3's wait follows a turn over a restart, but not over a usage limit: there the first turn stays failed, whatever the resumed one did.
-export function restarting({ root, worker }) {
-  if (worker) return []; // the relay refuses them there
+export function restarting({ root }) {
   const soon = settings(root).workflowsEnabled === true;
   return rows(root, `WITH RECURSIVE went(run,name,at) AS (SELECT s.run_id, s.name, s.turn_id FROM workflow_steps s JOIN workflow_runs w ON w.run_id=s.run_id
         WHERE s.kind='agent' AND s.status='running' AND w.ended_at IS NULL
@@ -171,10 +223,10 @@ const command = x => ({ commandId: `command:full-stop:${randomUUID()}`, threadId
 })[x.kind] });
 
 // Sends T3's own commands. What a server refuses shows in the next look.
-export async function send({ root, main, worker }, items) {
+export async function send({ root }, items) {
   const host = read(join(root, "userdata/server-runtime.json"));
-  if (!(worker ? host.host === "127.0.0.1" : loopbackPrimary(host)) || !Number.isInteger(host.port) || !workerProcessExists(host.pid)) throw Error("its T3 server is not running");
-  const t3 = async (...args) => (await promisify(execFile)(cli(main), [...args, "--base-dir", root],
+  if (!loopbackPrimary(host) || !Number.isInteger(host.port) || !alive(host.pid)) throw Error("its T3 server is not running");
+  const t3 = async (...args) => (await promisify(execFile)(cli(root), [...args, "--base-dir", root],
     { env: { HOME: homedir(), PATH: process.env.PATH, T3CODE_HOME: root }, cwd: root, timeout: 20_000 })).stdout;
   const session = JSON.parse(await t3("auth", "session", "issue", "--ttl", "60s", "--label", "Full stop", "--scope", "orchestration:operate", "--json"));
   try {
@@ -194,10 +246,7 @@ export async function send({ root, main, worker }, items) {
   } finally { if (/^[^-]/.test(session.sessionId ?? "")) await t3("auth", "session", "revoke", session.sessionId).catch(() => {}); }
 }
 
-// A worker whose records may not be read stays in the list, so the full stop says that it is not complete.
-const recorded = s => { try { return exists(join(s.root, "userdata/statev2.sqlite")); } catch { return true; } };
-export const servers = (root = t3home()) => [{ name: "main server", root, main: root }, { name: "worker", root: workerHome(root), main: root, worker: true }]
-  .filter(s => !s.worker || recorded(s));
+export const servers = (root = t3home()) => [{ name: "main server", root }];
 
 const line = x => `  ${x.server.name}: ${x.title ?? x.thread}${x.workflow ? ` (${x.workflow})` : ""}, ` + (x.kind === "stay"
   ? `resumes after its usage limit, ${x.reset}` : x.behind ? "its turn is over, but it left something running" : `${x.at ? `T3 goes on with its turn after a restart, ${x.at}` : `${x.status} since ${x.since}`}${x.borrowed ? ", in a thread that is not the workflow's own" : ""}`);
@@ -264,70 +313,38 @@ export async function fullStop({ now = false, disarm, on = {} }) {
   return good;
 }
 export async function control([action,...args],root=t3home(),on={}) {
-  const gate=budget(root);
-  const file=join(state(root),"budget.json");
-  const disarm=()=>{if(exists(file)) gate.setArmed(false);};
+  const disarm=()=>{if(exists(file(root))) setArmed(root,false);};
   if(action==="stop" && (!args.length || args.length===1 && args[0]==="--now")){
     if(!await fullStop({now:args.length===1,disarm,on:{list:servers(root),...on}})) process.exitCode=1;
     return;
   }
   if(action==="disarm" && !args.length){
     disarm();
-    console.log("Admission closed. In-flight work may still complete.");
+    console.log("New agents are held back. Turns that already run go on.");
     return;
   }
   if(action==="inspect" && !args.length){
-    const ledger=exists(file)?gate.ledger():initialLedger();
-    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger.armed,
-      charged:ledger.calls.length, blocked:ledger.blocked.map(({provider,step})=>({provider,step})),
-      leases:ledger.active.map(({step,run,spent,token,provider,uncertain})=>({
-        step,run,spent,lease:token,provider,uncertain:!!uncertain
-      }))},null,2));
-    return;
-  }
-  const runtime=action==="prepare" && args[0]==="--runtime";
-  if(runtime) args=args.slice(1);
-  if(action==="prepare" && [0,2].includes(args.length)){
-    checkSource(undefined, root);
-    if(!exists(cli(root))) throw Error("Install the verified stock runtime first.");
-    const [port,workerPort]=args.length?args.map(Number):[48731,48730];
-    prepare(root,port,workerPort,{runtime});
-    console.log("Worker data prepared. No models enabled.");
-    return;
-  }
-  if(action==="serve") {
-    const pairing=args[0]==="--pair";
-    return serve(root,{ pairing, folders:pairing?args.slice(1):args });
-  }
-  if(action==="release" && args.length===1){
-    const worker=await workerRuns(root);
-    gate.release(args[0],active=>checkedRelease(root,active,worker));
-    console.log("Released the inspected terminal lease. Admission is still closed.");
+    const book=ledger(root);
+    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:book.armed,leftovers:leftovers(root,book)},null,2));
     return;
   }
   if((action==="check" || action==="arm") && !args.length){
-    const worker=await workerRuns(root);
-    const {link,providers,retiring,held}=preflight(root,worker);
-    if(worker) await probe(link);
-    const load=await machineLoad();
-    const {running,current}=!worker?{running:0,current:exists(file)?gate.ledger():initialLedger()}
-      :exists(file)?gate.inspect():{running:workerReady(root,[]),current:initialLedger()};
-    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:current.armed,retiring,held,
-      worker:worker?"ready":"not running",running,reservations:current.active.length,quotaStops:current.blocked.length,
-      unconfirmed:current.active.filter(p=>p.uncertain).length,load,providers},null,2));
+    const {providers,retiring,held}=preflight(root);
+    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger(root).armed,retiring,held,
+      load:await machineLoad(),providers},null,2));
     if(action==="check") return;
-    if(retiring || held) throw Error("Retire the historical runs with model dispatch closed first.");
+    if(retiring || held) throw Error("Retire the historical runs first, while agents are held back.");
     if(!Object.values(providers).includes("ready")) throw Error("No eligible quota readings");
-    if(!exists(file)) create(file,initialLedger());
-    gate.setArmed(true,()=>{
-      if(worker) workerIdle(root);
-      const current=preflight(root,worker);
-      if(current.retiring || current.held) throw Error("Legacy runs still open");
+    privateDir(state(root));
+    setArmed(root,true,book=>{
+      nothingOpen(root,book);
+      const now=preflight(root);
+      if(now.retiring || now.held) throw Error("Legacy runs still open");
     });
-    console.log("Manual admission enabled. Each turn must pass its provider checks.");
+    console.log("Agents may start.");
     return;
   }
-  throw Error("Use prepare [--runtime] [relayPort workerPort], serve [--pair] [project paths], check, inspect, stop [--now], disarm, release <inspected-lease> or arm.");
+  throw Error("Use check, inspect, stop [--now], disarm or arm.");
 }
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   process.umask(0o077);

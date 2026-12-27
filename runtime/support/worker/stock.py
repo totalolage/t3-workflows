@@ -104,7 +104,7 @@ def install_macos(root):
     dest = safety / ("stock-" + VERSION)
     node = Path(shutil.which("node") or "missing").resolve(strict=True)
     if subprocess.check_output([node, "-p", "process.versions.node.split('.')[0]"], text=True).strip() != "24":
-        raise ValueError("Use Node 24 for the stock worker")
+        raise ValueError("Use Node 24 for the stock T3 tools")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
                     '=anchor apple generic and identifier "com.t3tools.t3code" and certificate leaf[subject.OU] = "ARK85ZXQ4Z"',
                     ARCHIVE.parents[2]], check=True)

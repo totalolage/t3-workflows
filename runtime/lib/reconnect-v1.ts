@@ -133,8 +133,7 @@ export function reconnectingSteps(host: typeof T3, status?: StatusReporter) {
 // GitHub's limit on requests lifts by itself, within the hour. It refuses the account for that long, not the request.
 // Only a line of gh that says just that counts. A refusal can quote the same words, for example from a branch name.
 const limited = /^(?:Error: )?(?:failed to [\w ]+: )?(?:gh: |GraphQL: |HTTP 403: )?(?:API rate limit (?:already )?exceeded|You have exceeded a secondary rate limit)\b/im;
-// A lost connection or that limit: what a step waits out. This stays below reconnectingSteps, because the installer
-// compares everything above it with the copy the second server runs.
+// A lost connection or that limit: what a step waits out.
 export function waitsOut(error: unknown): boolean {
   let e = error as any;
   for (let depth = 0; e && depth < 8; depth++, e = e.cause) {

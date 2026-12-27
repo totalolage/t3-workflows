@@ -36,7 +36,7 @@ test("transport detection distinguishes outages from permanent refusals and quot
     "could not verify receipt", "command timed out waiting for tests", "authentication failed", "lease lost", null,
   ]) assert.deepEqual([disconnected(reason), waitsOut(reason)], [false, false], String(reason));
   // GitHub's limit lifts by itself. As gh says it for GraphQL, for REST and for requests that came too fast. Steps wait it
-  // out, while the part shared with the second server keeps calling it a refusal.
+  // out, although it is a refusal and not a lost connection.
   for (const reason of [
     "gh pr view 7 failed: GraphQL: API rate limit already exceeded for user ID 1.", "gh run list failed: failed to get runs: HTTP 403: API rate limit exceeded for user ID 1.", "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
     "gh api graphql failed: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
@@ -166,8 +166,8 @@ test("reject a malformed cutoff before a connector operation",async()=>{
 });
 
 test("command arguments cannot disguise an outage as a refusal or a refusal as an outage", async () => {
-  for (const prefix of ["gh api repos/demo/permission-service/releases/tags/v11.401.0",
-    "gh api repos/example/service/releases/tags/v11.401.0","exangelos subscribe slack --intent authentication review"]) {
+  for (const prefix of ["gh api repos/demo/example-service/releases/tags/v42.401.0",
+    "gh api repos/example/service/releases/tags/v42.401.0","exangelos subscribe slack --intent authentication review"]) {
     clock();
     let calls=0;
     const step=reconnectingSteps(T3);
@@ -277,6 +277,24 @@ test("Exangelos timeout detection never makes commands retry by itself", async (
     assert.equal(calls, 1);
     assert.deepEqual(sleeps(), []);
   }
+});
+
+test("no command starts a T3 thread or sends to one", async () => {
+  const { beforeThreadCommand, operationExec, T3_CLI } = await import("../lib/operation-exec-v2.ts");
+  const { run } = await import("../lib/v2g-xng.ts");
+  for (const action of ["start", "send"]) {
+    assert.throws(() => beforeThreadCommand(["thread", action]), /disabled/);
+    await assert.rejects(operationExec(T3_CLI, ["--json", "thread", action, "t1"]).run(), /disabled/);
+  }
+  beforeThreadCommand(["thread", "show"]);
+});
+
+test("a link-local or loopback address is no network", async () => {
+  const { hasNetwork } = await import("../lib/network-v1.ts");
+  const nic = (address, internal = false) => ({ address, internal });
+  assert.equal(hasNetwork({ lo: [nic("127.0.0.1", true)], en0: [nic("169.254.0.8"), nic("fe80::a")] }), false);
+  assert.equal(hasNetwork({ en0: [nic("192.0.2.1")] }), true);
+  assert.equal(hasNetwork({ en0: [nic("2001:db8::1")] }), true);
 });
 
 test("configured connector reads keep their home and defer only trusted silent timeouts", async () => {

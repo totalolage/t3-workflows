@@ -16,14 +16,13 @@ function cachedRow(raw: unknown): Reading | null {
 }
 
 export class OldObservation extends Error {}
-export class StaleObservationAsk extends Error {}
 
 // Optional host policy. Without the file every value keeps its original default.
 export type QuotaPolicy = {
-  maxAgeSeconds: number; requireClaude5h: boolean; staleAction: "wait" | "ask"; allowGemini: boolean;
+  maxAgeSeconds: number; requireClaude5h: boolean; allowGemini: boolean;
 };
 export const DEFAULT_POLICY: Readonly<QuotaPolicy> =
-  Object.freeze({ maxAgeSeconds: 600, requireClaude5h: true, staleAction: "wait", allowGemini: false });
+  Object.freeze({ maxAgeSeconds: 600, requireClaude5h: true, allowGemini: false });
 const MAX_POLICY_AGE = 6 * 3600;
 
 // The file must be a private regular file owned by this user. Any other
@@ -52,21 +51,11 @@ export function quotaPolicy(root: string): QuotaPolicy {
       policy.maxAgeSeconds = value;
     else if ((key === "requireClaude5h" || key === "allowGemini") && typeof value === "boolean")
       policy[key] = value;
-    else if (key === "staleAction" && (value === "wait" || value === "ask"))
-      policy.staleAction = value;
+    // Only agents on the second server of earlier releases used it. A file that still has it stays valid.
+    else if (key === "staleAction" && (value === "wait" || value === "ask")) continue;
     else throw Error("Invalid quota policy " + JSON.stringify(key).slice(0, 80));
   }
   return policy;
-}
-
-// Quota providers for a T3 provider instance. Undefined means the default
-// selection could be either original provider.
-export function quotaProviders(instance: string | undefined, policy: QuotaPolicy = DEFAULT_POLICY): string[] {
-  if (instance === "codex") return ["Codex"];
-  if (instance === "claudeAgent") return ["Claude"];
-  if (instance === "antigravity" && policy.allowGemini) return ["Gemini"];
-  if (instance === undefined) return ["Claude", "Codex"];
-  throw Error("Unsupported provider");
 }
 
 export function checkQuota(
@@ -74,7 +63,6 @@ export function checkQuota(
   providers: string[],
   now: number,
   newerThan = -1,
-  { allowStale = false }: { allowStale?: boolean } = {},
 ): void {
   if (!Number.isFinite(newerThan) || !Number.isFinite(now) || now < 0 || providers.length === 0)
     throw Error("Invalid quota check");
@@ -93,7 +81,6 @@ export function checkQuota(
   // Only a valid cache is overlaid. Local logs never replace a missing cache.
   const local = readLocalReadings(root, now);
   let stale: string | undefined;
-  let expiredProvider: string | undefined;
   for (const provider of providers) {
     if (provider !== "Claude" && provider !== "Codex" && !(provider === "Gemini" && policy.allowGemini))
       throw Error("Unsupported quota provider");
@@ -136,24 +123,15 @@ export function checkQuota(
       if (remaining <= RESERVE_PERCENT || remaining > 100 || (reset !== null && reset <= observed) || observed < 0 ||
           observed <= newerThan || observed > now)
         throw Error(`Low, expired or stale ${provider} quota window`);
-      const expired = reset !== null && reset <= now;
-      const old = now - observed > policy.maxAgeSeconds;
-      if (expired || old) {
+      if (now - observed > policy.maxAgeSeconds || (reset !== null && reset <= now)) {
         // A window seen only in provider events may have no cache writer.
         // Surface a decision instead of waiting indefinitely for that writer.
         if (provider === "Codex" && name !== "weekly" && !Object.hasOwn(rows,name))
           throw Error(`Low, expired or stale ${provider} quota window`);
-        // An explicit human recovery under staleAction:"ask" can approve one turn
-        // when the reading is only old (never when reset has already passed).
-        if (!expired && allowStale && policy.staleAction === "ask") continue;
-        if (expired) expiredProvider = provider;
-        else stale = provider;
+        stale = provider;
       }
     }
   }
-  // Check all rows before classifying a boot-time cache as merely old. Without
-  // a background cache writer, a host policy can ask a person instead of waiting.
-  if (expiredProvider && policy.staleAction === "ask") throw Error(`Expired ${expiredProvider} quota window. No cache refresh is expected`);
-  if (stale && policy.staleAction === "ask") throw new StaleObservationAsk(`Stale ${stale} quota window. No cache refresh is expected`);
-  if (expiredProvider || stale) throw new OldObservation(`Low, expired or stale ${expiredProvider ?? stale} quota window`);
+  // Check all rows before classifying a boot-time cache as merely old.
+  if (stale) throw new OldObservation(`Low, expired or stale ${stale} quota window`);
 }

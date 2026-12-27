@@ -24,34 +24,6 @@ def save(file, value):
     file.write_bytes(online.encoded(value))
 
 
-def reviewed_control():
-    """The last launcher that an online update may publish, rebuilt from the current one by undoing the Linux support."""
-    source = (setup.HERE / "runtime" / online.CONTROL).read_bytes()
-    for new, before in (
-            (b", version, loopbackPrimary }", b", version }"),
-            (b"{ checkQuota, quotaPolicy }", b"{ checkQuota }"),
-            (b"  checkSource(undefined, root);\n  const installed", b"  checkSource();\n  const installed"),
-            (b'  const primary=read(join(root,"userdata/server-runtime.json"));\n  const {pid,port,origin}=primary;\n  if(!loopbackPrimary(primary) ||',
-             b'  const {host,pid,port,origin}=read(join(root,"userdata/server-runtime.json"));\n  if(host!=="127.0.0.1" ||'),
-            (b'  const instances={Claude:"claudeAgent",Codex:"codex"};\n'
-             b'  try { if (quotaPolicy(root).allowGemini) instances.Gemini="antigravity"; }\n'
-             b'  catch(error) { providers.policy=error.message; }\n'
-             b'  for (const [p,instance] of Object.entries(instances)) {', b'  for (const p of ["Claude","Codex"]) {'),
-            (b"failed[instance]", b'failed[p==="Claude"?"claudeAgent":"codex"]'),
-            (b"send({ root, main, worker }, items)", b"send({ root, main }, items)"),
-            (b'!(worker ? host.host === "127.0.0.1" : loopbackPrimary(host))', b'host.host !== "127.0.0.1"'),
-            (b"(cli(main), [...args,", b"(process.execPath, [cli(main), ...args,"),
-            (b'  const runtime=action==="prepare" && args[0]==="--runtime";\n  if(runtime) args=args.slice(1);\n', b""),
-            (b"    checkSource(undefined, root);\n", b"    checkSource();\n"),
-            (b"    const [port,workerPort]=args.length?args.map(Number):[48731,48730];\n    prepare(root,port,workerPort,{runtime});\n",
-             b"    prepare(root,...(args.length?args.map(Number):[48731,48730]));\n"),
-            (b"prepare [--runtime] [relayPort", b"prepare [relayPort")):
-        if source.count(new) != 1:
-            raise AssertionError(f"Expected once: {new}")
-        source = source.replace(new, before)
-    return source
-
-
 def hashes(tree):
     return setup.manifest(setup.source_files(tree, checkout=True))
 
@@ -73,6 +45,8 @@ class OnlineInstall(unittest.TestCase):
                            origin="http://127.0.0.1:54321")
         save(self.data / "server-runtime.json", self.server)
         save(self.data / "settings.json", dict(workflowsEnabled=True, autoResumeLimitedThreads=True))
+        (self.data / "environment-id").write_text("primary")
+        # What the second server of earlier releases left behind.
         self.peer = self.home / "workflow-worker/userdata/server-runtime.json"
         self.peer.parent.mkdir(parents=True)
         save(self.peer, {"pid": os.getpid()})
@@ -132,58 +106,30 @@ class OnlineInstall(unittest.TestCase):
         self.server = {**self.server, "serverVersion": version}
         save(self.data / "server-runtime.json", self.server)
 
-    def earlier_control(self, copy=0):
-        """Rebuild one of the pinned earlier launchers: 0 is the original, 1 the last one without the full stop, 2 the last one that needs a running worker."""
-        current = reviewed_control()
-        def cut(source, first, last, put=b""):
-            start = source.index(first)
-            return source[:start] + put + source[source.index(last, start):]
-        old = cut(current, b"// Only what is certainly not there", b"export function preflight(")
-        old = cut(old, b"// A worker whose records may not be read", b"export const servers = ")
-        for new, before in (
-                (b"import { realpathSync,statSync }", b"import { existsSync,realpathSync }"), (b"|| recorded(s));", b'|| exists(join(s.root, "userdata/statev2.sqlite")));')):
-            self.assertEqual(old.count(new), 1, new)
-            old = old.replace(new, before)
-        old = old.replace(b"exists(", b"existsSync(")
-        for new, before in (
-                (b", workerProcessExists, listening }", b", workerProcessExists }"), (b"preflight(root,worker=true)", b"preflight(root)"),
-                (b"worker?verifyWorker(root):null", b"verifyWorker(root)"),
-                (b"link && (port===link.port || port===link.workerPort || identity(root)===link.environment))", b"port===link.port || port===link.workerPort || identity(root)===link.environment)"),
-                (b"checkedRelease(root,active,worker) {\n  if(worker) {\n    verifyWorker(root);\n    workerIdle(root);\n  }", b"checkedRelease(root,active) {\n  verifyWorker(root);\n  workerIdle(root);"),
-                (b"    const worker=await workerRuns(root);\n    gate.release(", b"    gate.release("), (b"checkedRelease(root,active,worker));", b"checkedRelease(root,active));"),
-                (b"    const worker=await workerRuns(root);\n", b""), (b"{link,providers,retiring,held}=preflight(root,worker)", b"{link,providers,retiring,held}=preflight(root)"),
-                (b"    if(worker) await probe(link);", b"    await probe(link);"),
-                (b"!worker?{running:0,current:existsSync(file)?gate.ledger():initialLedger()}\n      :existsSync(file)", b"existsSync(file)"),
-                (b'worker:worker?"ready":"not running"', b'worker:"ready"'), (b"if(worker) workerIdle(root);", b"workerIdle(root);"),
-                (b"current=preflight(root,worker)", b"current=preflight(root)")):
-            self.assertEqual(old.count(new), 1, new)
-            old = old.replace(new, before)
-        if copy < 2: old = self.without_full_stop(old, copy, cut)
-        self.assertEqual(hashlib.sha256(old).hexdigest(), online.CONTROL_BEFORE[copy])
-        self.assertEqual(hashlib.sha256(current).hexdigest(), online.CONTROL_AFTER)
-        (self.live / online.CONTROL).write_bytes(old)
-        (self.base / online.CONTROL).write_bytes(current)
+    # What the root of an earlier release has and this one does not: the second server's code and the libraries it shared.
+    GONE = {"support/worker/prepare.mjs": "export const prepare = 1\n", "support/worker/relay.mjs": "export {}\n",
+            "support/worker/run.mjs": 'import "./prepare.mjs"\n', "lib/model-budget-v1.ts": "export const guardedAgent = 1\n"}
+    OLD_CONTROL = b'import { prepare } from "./prepare.mjs"\nimport { guardedAgent } from "../../lib/model-budget-v1.ts"\n'
+
+    def earlier(self, tree):
+        """Give a tree the files of an earlier release. Its library copies are the real ones."""
+        shutil.copytree(setup.HERE / "runtime/test/support/installed-root", tree, dirs_exist_ok=True)
+        for path, text in self.GONE.items():
+            (tree / path).write_text(text)
+        (tree / online.CONTROL).write_bytes(self.OLD_CONTROL)
+        for path in online.TOOL[1:]:
+            (tree / path).unlink()
+
+    def earlier_root(self):
+        new = (self.live / online.CONTROL).read_bytes()
+        self.earlier(self.live)
         save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
         save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
         self.initial = self.receipt.read_bytes()
-        return old, current
+        return self.OLD_CONTROL, new
 
-    def without_full_stop(self, old, copy, cut):
-        old = cut(old, b"import { execFile }", b"import { serve }")
-        old = cut(old, b"// The full stop:", b"export async function control(")
-        old = cut(old, b"  const disarm=", b'  if(action==="disarm"')
-        for new, before in ((b", rows, workerHome, workerProcessExists }", b", rows }"), (b"inspect, stop [--now],", b"inspect,"), (b"root=t3home(),on={})", b"root=t3home())"),
-                            (b"    disarm();\n", b"    if(existsSync(file)) gate.setArmed(false);\n")):
-            self.assertEqual(old.count(new), 1)
-            old = old.replace(new, before)
-        if not copy: old = cut(old, b"  // Desktop updates independently.", b"  const providers={};",
-            b'  const versionInfo=read(join(root,"userdata/server-runtime.json"));\n'
-            b'  if(versionInfo.serverVersion!==version || versionInfo.host!=="127.0.0.1" || identity(root)===link.environment)\n'
-            b'    throw Error("Incompatible main T3 runtime");\n')
-        return old
-
-    def open(self, n):
-        self.db.execute("INSERT INTO workflow_runs VALUES(?, 'demo', ?, ?, NULL, 'waiting')", (n, n, f"demo@{n}"))
+    def open(self, n, status="waiting"):
+        self.db.execute("INSERT INTO workflow_runs VALUES(?, 'demo', ?, ?, NULL, ?)", (n, n, f"demo@{n}", status))
         self.db.execute("INSERT INTO workflow_waits VALUES(?)", (n,))
         self.db.execute("INSERT INTO workflow_pool_places VALUES(?)", (n,))
         self.db.commit()
@@ -202,7 +148,7 @@ class OnlineInstall(unittest.TestCase):
         self.assertEqual(versions, sorted(f"demo@{v}" for v in wanted))
         self.assertFalse(self.marker.exists())
 
-    def test_waiting_run_and_busy_worker_unchanged(self):
+    def test_waiting_run_switch_and_settings_unchanged(self):
         self.open(1)
         original = (self.live / "sample.ts").read_bytes()
         (self.base / "AGENTS.md").write_text("Use the active inventory")
@@ -216,6 +162,7 @@ class OnlineInstall(unittest.TestCase):
         self.assertEqual((self.live / "AGENTS.md").read_text(), "Use the active inventory")
         self.assertEqual(self.db.execute("SELECT * FROM workflow_waits").fetchall(), [(1,)])
         self.assertEqual(starting, [p.read_bytes() for p in watched])
+        self.assertFalse((self.safe / "cutover.json").exists(), "only a first installation starts the list of retired runs")
         same = self.receipt.read_bytes()
         self.install()
         online.cleanup(self.home)
@@ -261,9 +208,11 @@ class OnlineInstall(unittest.TestCase):
             self.install()
         self.assertEqual(hashes(self.live), {})
         self.assertFalse(self.marker.exists())
+        self.assertFalse((self.safe / "cutover.json").exists())
         self.serve("0.1.16")
         self.install()
         self.assert_verified(1)
+        self.assertEqual(setup.config(self.safe / "cutover.json")["ids"], [])
 
     def test_cancelled_run_keeps_only_registered_end_work(self):
         self.open(1)
@@ -382,40 +331,82 @@ class OnlineInstall(unittest.TestCase):
         self.assertEqual(self.initial, self.receipt.read_bytes())
         self.assertFalse(self.marker.exists())
 
-    def test_corrupt_worker_code_and_orphan_journal_are_refused(self):
+    def test_orphan_journal_is_refused(self):
         self.release(2)
         self.open(7)
         with self.assertRaisesRegex(ValueError, "unknown required"):
             self.install()
-        self.close(7)
-        for key in ("lib/worker-v1.ts","support/worker/control.mjs","lib/model-budget-v1.ts"):
-            file = self.base / key
-            original = file.read_bytes()
-            file.write_bytes(b"// changed\n" + original)
-            self.release(2)
-            with self.assertRaisesRegex(ValueError, "Worker interface"):
-                self.install()
-            file.write_bytes(original)
         self.assertEqual(self.initial, self.receipt.read_bytes())
         self.assertFalse(self.marker.exists())
 
-    def test_preflight_is_an_exact_exception_and_all_shared_worker_code_stays_pinned(self):
-        path = self.base / "lib/model-budget-v1.ts"
-        original = path.read_bytes()
-        start = original.index(b"  async function startupDelay(")
-        end = original.index(b"  function reserve(", start)
-        self.assertEqual(online.worker_budget(original), b"reviewed:" + original[:start] + original[end:])
-        path.write_bytes(original[:start] + original[end:])
-        with self.assertRaisesRegex(ValueError, "Worker interface"):
-            online.compatible_worker(self.live, self.base)
-        for at in (start, start + 35, end - 3, end, original.index(b"function consume("),
-                   original.index(b"function finish("), original.index(b"function change<")):
-            with self.subTest(at=at):
-                path.write_bytes(original[:at] + b"/*drift*/" + original[at:])
-                with self.assertRaisesRegex(ValueError, "Worker interface"):
-                    online.compatible_worker(self.live, self.base)
-        path.write_bytes(original)
-        online.compatible_worker(self.live, self.base)
+    def test_update_from_a_release_with_the_second_server_keeps_every_open_run(self):
+        """As installed today: definitions at the root and in a release folder, both with the code that this release drops."""
+        def guarded(version):
+            entry = self.base / "sample.ts"
+            self.release(version)
+            entry.write_text('import "./lib/model-budget-v1.ts";\n' + entry.read_text())
+            (self.base / "audit/WORKFLOWS.md").write_bytes(subprocess.check_output(
+                ["node", "--no-warnings", "audit/inventory.mjs"], cwd=self.base))
+            save(self.base / online.AUDIT, online.audit_hashes(hashes(self.base)))
+        new = {path: (self.base / path).read_bytes() for path in setup.source_files(self.base)}
+        self.earlier(self.base)
+        guarded(1)
+        shutil.rmtree(self.live)
+        shutil.copytree(self.base, self.live)
+        save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
+        self.last = (self.live / "sample.ts").read_bytes()
+        self.open(1, "waiting")
+        for version, status in ((2, "paused"), (3, "running")):
+            guarded(version)
+            self.install()
+            self.open(version, status)
+        self.db.execute("INSERT INTO cluster_messages VALUES ('Workflow/demo@2', NULL, 2), ('Workflow/-/DurableClock', 0, 1)")
+        self.db.commit()
+        dump, before, earlier = list(self.db.iterdump()), setup.config(self.receipt), hashes(self.live)
+        kept = [self.budget, self.peer, self.data / "settings.json"]
+        starting = [p.read_bytes() for p in kept]
+
+        for path in setup.source_files(self.base):
+            (self.base / path).unlink()
+        for path, data in new.items():
+            (self.base / path).write_bytes(data)
+        self.release(4)
+        self.assertFalse(any((self.base / path).exists() for path in self.GONE))
+        self.install()
+        self.assert_verified(1, 2, 3, 4)
+        after, now = setup.config(self.receipt), hashes(self.live)
+        # Each open run still has its own definition, from the same files: at the root as well as in the release folders.
+        self.assertEqual(sorted(after["retained"], key=lambda r: r["source"]),
+                         sorted([*before["retained"], *before["current"].values()], key=lambda r: r["source"]))
+        replaced = {path for path, was in earlier.items() if now.get(path) != was}
+        self.assertEqual(replaced, {online.CONTROL, online.ENTRY, online.AUDIT, online.STATE, "audit/WORKFLOWS.md"})
+        for path in online.TOOL:
+            self.assertEqual((self.live / path).read_bytes(), new[path])
+        self.assertEqual((dump, starting), (list(self.db.iterdump()), [p.read_bytes() for p in kept]))
+        # The paused run keeps its handler for as long as it is open, however often old versions are removed.
+        self.db.execute("UPDATE cluster_messages SET processed=1")
+        for n in (1, 3):
+            self.close(n)
+        online.cleanup(self.home)
+        self.assert_verified(2, 4)
+        # The root's control tool goes on working next to what is left of the earlier libraries.
+        online.check_control(self.live)
+
+    def test_control_must_load_with_the_libraries_that_stay_at_the_root(self):
+        control, library = self.base / online.CONTROL, self.base / "lib/worker-v1.ts"
+        source, shared = control.read_text(), library.read_text()
+        for change, lib in (('import "../../lib/fresh.ts";\n', "lib/fresh.ts"),
+                            ('import { fresh } from "../../lib/worker-v1.ts";\n', "lib/worker-v1.ts")):
+            with self.subTest(change=change):
+                control.write_text(source + change)
+                (self.base / lib).write_text((shared if lib == "lib/worker-v1.ts" else "") + "export const fresh = 1;\n")
+                self.release(2)
+                online.check_control(self.base)  # complete in itself
+                before = hashes(self.live)
+                with self.assertRaisesRegex(ValueError, "does not load with the installed libraries"):
+                    self.install()
+                self.assertEqual((before, self.initial), (hashes(self.live), self.receipt.read_bytes()))
+                self.assertFalse(self.marker.exists())
 
     def test_only_tested_local_hosts(self):
         for version in ("0.1.16", "0.1.17"):
@@ -457,7 +448,7 @@ class OnlineInstall(unittest.TestCase):
             REGISTRY(self.home, self.server)
 
     def test_root_control_is_published_for_the_launcher(self):
-        old, new = self.earlier_control()
+        old, new = self.earlier_root()
         self.serve("0.1.17")
         self.open(1)
         watched = [self.data / "settings.json", self.data / "server-runtime.json", self.budget, self.peer]
@@ -467,66 +458,13 @@ class OnlineInstall(unittest.TestCase):
         self.assert_verified(1,2)
         self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
         receipt = setup.config(self.receipt)
-        self.assertEqual(receipt["files"][online.CONTROL], online.CONTROL_AFTER)
+        self.assertEqual(receipt["files"][online.CONTROL], hashlib.sha256(new).hexdigest())
         self.assertEqual((self.safe / receipt["previous"] / "runtime" / online.CONTROL).read_bytes(), old)
         self.assertEqual(starting, [p.read_bytes() for p in watched])
-        # No later release can put the earlier control back.
-        (self.base / online.CONTROL).write_bytes(old)
-        self.release(3)
-        with self.assertRaisesRegex(ValueError, "Worker interface"):
-            self.install()
-        self.assertEqual(setup.config(self.receipt), receipt)
-        self.assertFalse(self.marker.exists())
-
-    def test_the_last_control_gets_the_full_stop(self):
-        old, new = self.earlier_control(1)
-        self.assertNotIn(b"fullStop", old)
-        self.release(2)
-        self.install()
-        self.assert_verified(1,2)
-        self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
-        # The earlier copies cannot follow each other any more.
-        self.assertFalse(any(online.compatible_control(a, b) for a in online.CONTROL_BEFORE for b in online.CONTROL_BEFORE if a != b))
-
-    def test_the_control_with_the_full_stop_learns_to_work_without_the_worker(self):
-        old, new = self.earlier_control(2)
-        self.assertIn(b"fullStop", old)
-        self.assertNotIn(b"workerRuns", old)
-        self.release(2)
-        self.install()
-        self.assert_verified(1,2)
-        self.assertEqual((self.live / online.CONTROL).read_bytes(), new)
-
-    def test_control_exception_is_one_exact_transition(self):
-        old, new = self.earlier_control()
-        online.compatible_worker(self.live, self.base)
-        control = self.base / online.CONTROL
-        for data in (new + b"\n", b"// drift\n" + new, old + b"\n",
-                     new.replace(b"  process.kill(pid,0);", b"")):
-            control.write_bytes(data)
-            with self.assertRaisesRegex(ValueError, "Worker interface"):
-                online.compatible_worker(self.live, self.base)
-            with self.assertRaisesRegex(ValueError, "Unreviewed"):
-                online.planned_files(setup.config(self.receipt), hashes(self.base), {}, [])
-        control.write_bytes(new)
-        # The exception does not cover the rest of the worker, or an edited
-        # starting point.
-        for path in ("support/worker/prepare.mjs", "support/worker/run.mjs", "support/worker/relay.mjs",
-                     "support/worker/stock.py", "lib/worker-v1.ts"):
-            with self.subTest(path=path):
-                file = self.base / path
-                original = file.read_bytes()
-                file.write_bytes(original + b"\n")
-                with self.assertRaisesRegex(ValueError, "Worker interface"):
-                    online.compatible_worker(self.live, self.base)
-                file.write_bytes(original)
-        (self.live / online.CONTROL).write_bytes(old + b"\n")
-        with self.assertRaisesRegex(ValueError, "Worker interface"):
-            online.compatible_worker(self.live, self.base)
 
     def interrupted_control(self, stop):
         """Stop the real publication at one rename, then return the known contents."""
-        contents = self.earlier_control()
+        contents = self.earlier_root()
         self.serve("0.1.17")
         self.release(2)
         real = os.replace
@@ -585,7 +523,7 @@ class OnlineInstall(unittest.TestCase):
         self.assertEqual(self.initial, self.receipt.read_bytes())
 
     def test_host_update_during_publication_is_not_confirmed(self):
-        self.earlier_control()
+        self.earlier_root()
         self.release(2)
         def replaced(root, server):
             state = self.snapshot(root, server)
@@ -600,7 +538,7 @@ class OnlineInstall(unittest.TestCase):
         self.assert_verified(1,2)
 
     def test_unsupported_host_changes_nothing(self):
-        self.earlier_control()
+        self.earlier_root()
         before = hashes(self.live)
         self.serve("0.1.18")
         self.release(2)
@@ -748,6 +686,15 @@ class OnlineInstall(unittest.TestCase):
         first, next_pair = pair(1), pair(2)
         self.assertEqual(first["sample.ts"]["requires"], ["child@1"])
         self.assertNotEqual(first["sample.ts"]["digest"], next_pair["sample.ts"]["digest"])
+
+    def test_optional_overlay_data_is_part_of_identity_when_present(self):
+        parent, data = self.base / "sample.ts", self.base / "rules.json"
+        parent.write_text('const rules = new URL("./rules.json", import.meta.url);\n' + parent.read_text())
+        def digest(text):
+            if text is not None:
+                data.write_text(text)
+            return online.describe(self.base, hashes(self.base))["sample.ts"]["digest"]
+        self.assertEqual(len({digest(None), digest("{}"), digest('{"a":1}')}), 3)
 
     def test_slow_registry_answer_is_asked_again_only_while_publishing(self):
         self.release(2)

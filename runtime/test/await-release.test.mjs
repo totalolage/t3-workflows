@@ -18,7 +18,7 @@ for (const owner of [undefined, "owner1"]) {
   test(`await-release records a release brief as a workflow note (owner: ${!!owner})`, async () => {
     const world = makeWorld({ threads: { owner1: [] }, subscribeOutputHasSubject: true });
     routeExec(world);
-    const result = await runWorkflow(AR, "awaitReleaseV24", {
+    const result = await runWorkflow(AR, "awaitReleaseV26", {
       ...watch, then: { ownerThread: owner, project: "/fixture", brief },
     }, { now, wakes: [{ at: now + 1, wake: tag() }] });
     assert.equal(result.error, null);
@@ -48,7 +48,7 @@ test("Jira plan verification stays deterministic when the published tag appears 
   });
   routeExec(world);
   const planned = wake(1, "field.changed", { payload: { fieldId: "fixVersions", field: "Fix Version", toString: "1.2.3" } });
-  const result = await runWorkflow(AR, "awaitReleaseV24", {
+  const result = await runWorkflow(AR, "awaitReleaseV26", {
     kind: "jira", jira: "ABC-1", repo: "o/r", intent: "Release evidence", then: { ownerThread: "owner1", brief },
   }, { now, wakes: [{ at: now + 1, wake: planned }] });
   assert.equal(result.error, null);
@@ -63,7 +63,7 @@ test("v8 leaves unverified release claims pending and records the full manual br
   routeExec(world);
   const event = wake(3, "tag.created", { payload: { name: "v1.2.3" } });
   const followUp = "\\n🚀\n".repeat(900);
-  const result = await runWorkflow(AR, "awaitReleaseV24", {
+  const result = await runWorkflow(AR, "awaitReleaseV26", {
     ...watch, then: { ownerThread: "owner1", brief: followUp },
   }, { now, wakes: [
     { at: now + 1, wake: { ...tag(), source: undefined } },
@@ -92,7 +92,7 @@ const go = async (payload, { wakes = [], ...options } = {}) => {
   if (options.ownerWake) world.ownerWake = options.ownerWake;
   if (options.setup) options.setup(world);
   routeExec(world);
-  const r = await runWorkflow(AR, "awaitReleaseV24", { intent: "Know when the fix ships", then: THEN, ...payload },
+  const r = await runWorkflow(AR, "awaitReleaseV26", { intent: "Know when the fix ships", then: THEN, ...payload },
     { now, wakes: wakes.map(([ms, w]) => ({ at: now + ms, wake: w })) });
   assert.equal(r.error, null);
   for (const n of notesOf(r)) {
@@ -167,7 +167,7 @@ test("jira without a sha and with empty fixVersions says that it depends on that
   assert.match(announce.text, /no fixVersions[\s\S]*depends on someone filling in that field/);
   assert.equal(announce.inbox, false);
   assert.deepEqual(x.wakes.map(w => w.event), ["gave-up"]);
-  const filled = wake(1, "field.changed", { payload: { fieldId: "fixVersions", fromString: null, toString: "SDK 1.2.3" } });
+  const filled = wake(1, "field.changed", { payload: { fieldId: "fixVersions", fromString: null, toString: "Kit 1.2.3" } });
   const y = await go(PLAN, { gh: published, wakes: [[2 * H, filled]] });
   assert.equal(y.r.result.version, "v1.2.3");
   assert.deepEqual(y.wakes.map(w => w.event), ["release"]);
@@ -175,12 +175,12 @@ test("jira without a sha and with empty fixVersions says that it depends on that
 });
 
 test("jira without a sha treats the current fixVersions as planned: already published completes at once, otherwise it waits", async () => {
-  const x = await go(PLAN, { gh: published, fixVersions: ["SDK 1.2.3"] });
+  const x = await go(PLAN, { gh: published, fixVersions: ["Kit 1.2.3"] });
   assert.equal(x.r.result.version, "v1.2.3");
   assert.deepEqual(names(x.r, "wait"), []);
   assert.deepEqual(x.wakes.map(w => w.event), ["release"]);
   assert.ok(!x.notes.some(n => n.slug === "announce"));
-  const late = await go(PLAN, { fixVersions: ["SDK 1.2.3"], gh: args => (Date.now() >= now + 2 * H ? published(args) : "") });
+  const late = await go(PLAN, { fixVersions: ["Kit 1.2.3"], gh: args => (Date.now() >= now + 2 * H ? published(args) : "") });
   assert.equal(late.r.result.version, "v1.2.3");
   assert.ok(names(late.r, "wait").length >= 2);
   assert.equal(late.wakes.length, 1);
@@ -226,17 +226,17 @@ test("fixVersions that could not be read at the start are read again every hour"
     if (cmd === "exangelos" && args[0] === "show" && Date.now() < now + hours * H) throw Error("no baseline");
     return exec(cmd, args);
   }; } });
-  const x = await go(PLAN, unreadUntil(2, ["SDK 1.2.3"]));
+  const x = await go(PLAN, unreadUntil(2, ["Kit 1.2.3"]));
   assert.equal(x.r.result.version, "v1.2.3");
   assert.match(x.notes.find(n => n.slug === "announce").text, /repeated every hour/);
   assert.deepEqual(x.wakes.map(w => w.event), ["release"]);
   const empty = await go({ ...PLAN, until: until(5) }, unreadUntil(2, []));
   assert.equal(empty.notes.filter(n => n.slug.startsWith("limits-")).length, 1);
   assert.match(empty.wakes[0].text, /has no fixVersions/);
-  const never = await go({ ...PLAN, until: until(5) }, unreadUntil(99, ["SDK 1.2.3"]));
+  const never = await go({ ...PLAN, until: until(5) }, unreadUntil(99, ["Kit 1.2.3"]));
   assert.match(never.wakes[0].text, /The versions planned in Jira could not be read\./);
   // An event during the gap still counts.
-  const named = wake(1, "field.changed", { payload: { fieldId: "fixVersions", fromString: null, toString: "SDK 1.2.3" } });
+  const named = wake(1, "field.changed", { payload: { fieldId: "fixVersions", fromString: null, toString: "Kit 1.2.3" } });
   assert.equal((await go({ ...PLAN, until: until(5) }, { ...unreadUntil(99, []), wakes: [[H / 2, named]] })).r.result.version, "v1.2.3");
 });
 

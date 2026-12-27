@@ -163,7 +163,7 @@ def build(tree, files, expected):
 
 def loopback_primary(host):
     """The primary may listen on every interface only while it publishes its
-    loopback origin. The worker and relay keep requiring 127.0.0.1."""
+    loopback origin."""
     if host.get("host") == "127.0.0.1":
         return True
     origin = host.get("origin")
@@ -196,13 +196,11 @@ def stopped(root, versions=("0.1.16",)):
     budget = safety / "budget.json"
     if os.path.lexists(budget):
         gate = config(budget)
-        clear = (gate.get("version") == 2 and gate.get("active") == [] and gate.get("blocked") == []
+        # What the second server of earlier releases left there belongs to runs, and inactive() refuses while one is open.
+        known = (gate.get("version") == 2 and type(gate.get("active")) is list and type(gate.get("blocked")) is list
                  or "version" not in gate and gate.get("active", False) is None and not gate.get("blocked"))
-        require(gate.get("armed") is False and clear,
-                "Close admission and reconcile the existing lease first")
+        require(gate.get("armed") is False and known, "Hold back new agents with `control.mjs disarm` first")
     require(not os.path.lexists(safety / "lock"), "Budget change in progress")
-    require(not os.path.lexists(root / "workflow-worker/userdata/server-runtime.json"),
-            "Stop the workflow worker before replacing its source")
     return safety
 
 
@@ -239,6 +237,37 @@ def inactive(root):
     finally:
         conn.close()
     return safety
+
+
+def enroll(root, shared=False):
+    """Give a new home its empty list of retired runs. Every workflow reads it before it does anything.
+
+    In a shared, runtime-only home the open runs belong to workflows that this package does not own."""
+    safety = root / "workflow-safety"
+    file = safety / "cutover.json"
+    if os.path.lexists(file):
+        return
+    require(not any(os.path.lexists(safety / name) for name in ("legacy.json", "retirement-verified.json")),
+            "The list of retired runs is missing. Restore the original cutover.json")
+    if not shared:
+        db = sqlite3.connect((root / "userdata/statev2.sqlite").as_uri() + "?mode=ro", uri=True)
+        try:
+            require(db.execute("SELECT 1 FROM workflow_runs WHERE ended_at IS NULL LIMIT 1").fetchone() is None,
+                    "Finish open runs on the previous release before setup")
+        finally:
+            db.close()
+    environment = (root / "userdata/environment-id").read_text().strip()
+    require(environment, "This T3 has no environment ID yet")
+    # The digest as retirement-registry.ts computes it, over what JSON.stringify writes.
+    digest = hashlib.sha256(json.dumps([environment, []], separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    with tempfile.NamedTemporaryFile("w", dir=safety, delete=False) as out:
+        json.dump({"environment": environment, "ids": [], "digest": digest}, out)
+        out.flush()
+        os.fsync(out.fileno())
+    try:
+        os.link(out.name, file)  # never over one that appeared meanwhile
+    finally:
+        os.unlink(out.name)
 
 
 def current(tree, safety, adopt):
@@ -344,6 +373,8 @@ def install_locked(root, files, expected, adopt, safety):
             build(stage, files, expected)
             inactive(root)
             exact(current(tree, safety, adopt), prior, "Live files changed during staging")
+            if not os.path.lexists(safety / "installed.json"):
+                enroll(root)
             backup = safety / ("previous-" + uuid.uuid4().hex)
             replace(tree, stage, backup, root, expected, prior)
         print(f"Installed with Workflows disabled. Previous source in {backup}")
@@ -426,8 +457,8 @@ def runtime_stopped(root):
             "Disable Workflows before installing the shared runtime. A runtime-only installation has no online path")
     receipt = root / "workflow-safety/installed.json"
     if os.path.lexists(receipt) and config(receipt).get("mode") == "runtime":
-        # An update keeps the pinned worker, its CLI and its enrollment. Only the
-        # first setup still needs a 0.1.16 primary, for `prepare`.
+        # An update keeps the pinned CLI. Only the first setup needs a 0.1.16
+        # primary, as a full one does.
         from online import HOSTS
         return stopped(root, HOSTS)
     return stopped(root)
@@ -481,8 +512,8 @@ def replace_runtime(tree, staged, backup, root, expected, before, *, recheck=run
 def install_runtime(root, files):
     """Install the shared runtime next to workflows this package does not own.
 
-    No workflow source is replaced, so unrelated open runs do not block it. The
-    worker, admission ledger and Workflows switch must still be off."""
+    No workflow source is replaced, so unrelated open runs do not block it. New
+    agents must be held back and the Workflows switch must be off."""
     chosen, audit = runtime_selection(files)
     expected = manifest(chosen) | {"audit/runtime.json": hashlib.sha256(audit).hexdigest()}
     with install_guard(root) as safety:
@@ -498,6 +529,7 @@ def install_runtime_locked(root, chosen, audit, expected, safety):
         tree = root / "workflows"
         tree.mkdir(mode=0o700, exist_ok=True)
         prior = runtime_current(tree, safety)
+        enroll(root, shared=True)
         if prior == expected:
             verify_runtime(tree, expected)
             print("Already installed")

@@ -3,15 +3,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkQuota, OldObservation } from "../lib/quota-v1.ts";
-import { readLocalReadings } from "../lib/quota-events.ts";
+import { checkQuota, OldObservation } from "../support/worker/quota.ts";
+import { readLocalReadings } from "../support/worker/quota-events.ts";
 
 const now = 100_000;
 const weekly = [80, now + 60_000, now];
 const fiveHours = [70, now + 600, now];
 
 const ROOT_LOGS = "userdata/logs/provider";
-const WORKER_LOGS = "workflow-worker/userdata/logs/provider";
 const CLAUDE = { provider: "claudeAgent", protocol: "claude-agent-sdk.query" };
 const CODEX = { provider: "codex", protocol: "codex.app-server" };
 
@@ -111,13 +110,13 @@ test("denies missing or malformed cache contents", t => {
   assert.throws(() => checkQuota(root, ["Codex"], now), /Invalid Codex quota window/);
 });
 
-test("a fresh local reading overlays a stale cache from either home", t => {
+test("a fresh local reading overlays a stale cache", t => {
   const { root, write } = fixture(t);
   write({ Claude: { weekly: [80, now + 60_000, now - 700], "5h": [70, now + 600, now - 700] } });
   stale(() => checkQuota(root, ["Claude"], now));
 
   fixtureLogs(root, ROOT_LOGS, { "events.synthetic-a.log": [record(now - 30, CLAUDE, claude({ seven_day: claudeWindow(0.1, now + 60_000) }))] });
-  fixtureLogs(root, WORKER_LOGS, { "events.synthetic-b.log": [record(now - 20, CLAUDE, claude({ five_hour: claudeWindow(0.3, now + 600) }))] });
+  fixtureLogs(root, ROOT_LOGS, { "events.synthetic-b.log": [record(now - 20, CLAUDE, claude({ five_hour: claudeWindow(0.3, now + 600) }))] });
   assert.doesNotThrow(() => checkQuota(root, ["Claude"], now));
 });
 
@@ -188,14 +187,14 @@ test("an expired rejection is ignored and the cache stands", t => {
   assert.doesNotThrow(() => checkQuota(root, ["Claude"], now));
 });
 
-test("a newer positive reading in either home supersedes an older rejection", t => {
+test("a newer positive reading in another log supersedes an older rejection", t => {
   const { root, write } = fixture(t);
   write({ Claude: { weekly: [80, now + 60_000, now - 700], "5h": [70, now + 600, now - 700] } });
   fixtureLogs(root, ROOT_LOGS, { "events.synthetic.log": [record(now - 300, CLAUDE, claude({ seven_day: rejected(now + 3600) }))] });
   deny(() => checkQuota(root, ["Claude"], now), /Low, expired or stale Claude quota window/);
 
-  fixtureLogs(root, WORKER_LOGS, {
-    "events.synthetic.log": [
+  fixtureLogs(root, ROOT_LOGS, {
+    "events.synthetic-b.log": [
       record(now - 10, CLAUDE, claude({ seven_day: claudeWindow(0.1, now + 60_000), five_hour: claudeWindow(0.3, now + 600) })),
     ],
   });
@@ -324,7 +323,7 @@ test("the global log is read even when it is older than the eight most recent", 
   deny(() => checkQuota(root, ["Claude"], now), /Low, expired or stale Claude quota window/);
 });
 
-test("only the eight most recent logs per home are read", t => {
+test("only the eight most recent logs are read", t => {
   const rejectionLine = record(now - 15, CLAUDE, claude({ seven_day: rejected(now + 3600) }));
   const scenario = (rejectionMtime) => {
     const { root, write } = fixture(t);
@@ -341,7 +340,7 @@ test("only the eight most recent logs per home are read", t => {
   deny(() => checkQuota(scenario(now - 5).root, ["Claude"], now), /Low, expired or stale Claude quota window/);
 });
 
-test("an unreadable log directory and a missing home are ignored", t => {
+test("an unreadable log directory is ignored", t => {
   const { root, write } = fixture(t);
   write({ Claude: healthyCache() });
   mkdirSync(join(root, "userdata/logs"), { recursive: true });
@@ -349,22 +348,20 @@ test("an unreadable log directory and a missing home are ignored", t => {
   assert.doesNotThrow(() => checkQuota(root, ["Claude"], now));
 });
 
-test("a newer reading in the worker home beats an older one in the primary home", t => {
-  const { root, write } = fixture(t);
-  write({ Claude: { weekly: [80, now + 60_000, now - 700], "5h": [70, now + 600, now - 700] } });
-  fixtureLogs(root, ROOT_LOGS, { "events.synthetic.log": [record(now - 50, CLAUDE, claude({ seven_day: rejected(now + 3600) }))] });
-  fixtureLogs(root, WORKER_LOGS, {
-    "events.synthetic.log": [record(now - 5, CLAUDE, claude({ seven_day: claudeWindow(0.1, now + 60_000), five_hour: claudeWindow(0.3, now + 600) }))],
-  });
-  assert.doesNotThrow(() => checkQuota(root, ["Claude"], now));
-});
-
-test("readings at the same instant resolve to the more restrictive balance across homes", t => {
+test("readings at the same instant resolve to the more restrictive balance across logs", t => {
   const { root, write } = fixture(t);
   write({ Claude: { weekly: [80, now + 60_000, now - 700], "5h": healthyCache()["5h"] } });
-  fixtureLogs(root, ROOT_LOGS, { "events.synthetic.log": [record(now - 5, CLAUDE, claude({ seven_day: claudeWindow(0.1, now + 60_000) }))] });
-  fixtureLogs(root, WORKER_LOGS, { "events.synthetic.log": [record(now - 5, CLAUDE, claude({ seven_day: claudeWindow(0.95, now + 60_000) }))] });
+  const log = used => [record(now - 5, CLAUDE, claude({ seven_day: claudeWindow(used, now + 60_000) }))];
+  fixtureLogs(root, ROOT_LOGS, { "events.synthetic-a.log": log(0.1), "events.synthetic-b.log": log(0.95), "events.synthetic-c.log": log(0.1) });
   deny(() => checkQuota(root, ["Claude"], now), /Low, expired or stale Claude quota window/);
+});
+
+test("the logs of the second server that earlier releases used no longer count", t => {
+  const { root, write } = fixture(t);
+  write({ Claude: { weekly: [80, now + 60_000, now - 700], "5h": [70, now + 600, now - 700] } });
+  fixtureLogs(root, "workflow-worker/userdata/logs/provider", { "events.synthetic.log": [
+    record(now - 5, CLAUDE, claude({ seven_day: claudeWindow(0.1, now + 60_000), five_hour: claudeWindow(0.3, now + 600) }))] });
+  stale(() => checkQuota(root, ["Claude"], now));
 });
 
 test("a malformed cache row is never replaced by a local reading", t => {
@@ -392,7 +389,7 @@ test("a provider absent from the cache is filled only by fresh local windows", t
   write({ Codex: { weekly } });
   fixtureLogs(root, ROOT_LOGS, { "events.synthetic.log": [record(now - 5, CLAUDE, claude({ seven_day: claudeWindow(0.1, now + 60_000) }))] });
   assert.throws(() => checkQuota(root, ["Claude"], now), /Missing Claude quota window/);
-  fixtureLogs(root, WORKER_LOGS, { "events.synthetic.log": [record(now - 5, CLAUDE, claude({ five_hour: claudeWindow(0.3, now + 600) }))] });
+  fixtureLogs(root, ROOT_LOGS, { "events.synthetic-b.log": [record(now - 5, CLAUDE, claude({ five_hour: claudeWindow(0.3, now + 600) }))] });
   assert.doesNotThrow(() => checkQuota(root, ["Claude"], now));
 });
 
@@ -458,7 +455,7 @@ test("Codex sparse limit flags survive missing windows and later null metadata",
     const {root,write}=fixture(t);
     write({Codex:{weekly:[75,now+6000,now-90]}});
     const low=record(now-25,CODEX,codexPayload({},flag));
-    fixtureLogs(root,WORKER_LOGS,{"events.hit.log":[low]});
+    fixtureLogs(root,ROOT_LOGS,{"events.hit.log":[low]});
     const check=()=>checkQuota(root,["Codex"],now);
     deny(check,/Low, expired or stale Codex/);
     const fresh={primary:codexWindow(10080,25,now+6000)};
@@ -515,7 +512,7 @@ test("a missing Codex limit ID cannot authorize a turn or clear a spend stop", t
   const sparse={limitId:null,spendControlReached:false,primary:codexWindow(10080,0,now+600)};
   fixtureLogs(root,ROOT_LOGS,{"events.unspecified.log":[record(now-5,CODEX,codexPayload(sparse))]});
   assert.doesNotThrow(check);
-  fixtureLogs(root,WORKER_LOGS,{"events.stop.log":[record(now-10,CODEX,codexPayload({limitId:null,spendControlReached:true}))]});
+  fixtureLogs(root,ROOT_LOGS,{"events.stop.log":[record(now-10,CODEX,codexPayload({limitId:null,spendControlReached:true}))]});
   deny(check,/Low, expired or stale Codex/);
   write({Codex:{}});
   assert.throws(check);

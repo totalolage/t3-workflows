@@ -124,7 +124,7 @@ class Install(unittest.TestCase):
         save(self.data / "settings.json", {})
         for ledger in ({"armed":True}, {"armed":False,"active":{"step":"one"}}, {"armed":False,"active":None,"blocked":"limit"}):
             save(self.safety / "budget.json", ledger)
-            with self.assertRaisesRegex(ValueError, "admission"):
+            with self.assertRaisesRegex(ValueError, "Hold back new agents"):
                 self.install()
         (self.safety / "budget.json").unlink()
         self.db.execute("INSERT INTO workflow_runs VALUES(?,NULL)", ("a"*32,))
@@ -139,16 +139,18 @@ class Install(unittest.TestCase):
             self.install()
         self.assertFalse(self.live.exists())
 
-    def test_drained_parallel_ledger_only(self):
+    def test_ledger_format_and_closed_switch(self):
         file = self.safety / "budget.json"
         state = {"version":2, "armed":False, "active":[], "blocked":[], "calls":[], "failedAt":{}}
         for change in ({"version":3}, {"armed":True}, {"active":None}, {"blocked":None},
-                       {"active":[{"token":"pending"}]}, {"blocked":[{"token":"limit"}]}):
+                       {"version":1}):
             save(file, {**state, **change})
-            with self.assertRaisesRegex(ValueError, "admission"):
+            with self.assertRaisesRegex(ValueError, "Hold back new agents"):
                 self.install()
             self.assertFalse((self.safety / "install.lock").exists())
             self.assertFalse((self.safety / "installed.json").exists())
+        # What the second server left there does not matter once no run is open.
+        state = {**state, "active":[{"token":"pending"}], "blocked":[{"token":"limit"}]}
         save(file, state)
         self.install()
         self.assertEqual(pkg.config(file), state)
@@ -186,18 +188,44 @@ class Install(unittest.TestCase):
             self.db.commit()
         self.install()
 
-    def test_install_excludes_budget_changes_and_live_worker(self):
+    def test_install_excludes_budget_changes(self):
         lock = self.safety / "lock"
         lock.mkdir()
         with self.assertRaisesRegex(ValueError, "Budget change"):
             self.install()
+        self.assertFalse(self.live.exists())
         lock.rmdir()
+        # A runtime file that the second server of earlier releases left behind does not matter.
         runtime = self.root / "workflow-worker/userdata/server-runtime.json"
         runtime.parent.mkdir(parents=True)
         save(runtime, {"pid": os.getpid()})
-        with self.assertRaisesRegex(ValueError, "Stop the workflow worker"):
-            self.install()
-        self.assertFalse(self.live.exists())
+        self.install()
+
+    def test_first_installation_starts_the_list_of_retired_runs(self):
+        file = self.safety / "cutover.json"
+        (self.data / "environment-id").write_text("loc\u00e4l\n")
+        for name in ("legacy.json", "retirement-verified.json"):
+            save(self.safety / name, {})
+            with self.assertRaisesRegex(ValueError, "Restore the original"):
+                self.install()
+            (self.safety / name).unlink()
+        self.assertFalse(self.live.exists() and any(self.live.iterdir()))
+        self.install()
+        read = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e",
+                               "const r = (await import(process.argv[1])).registry(process.argv[2]); console.log(r.size, r.held)",
+                               str(pkg.HERE / "runtime/lib/retirement-registry.ts"), str(self.root)], capture_output=True, text=True)
+        self.assertEqual((read.stdout, read.stderr), ("0 false\n", ""))
+        self.assertEqual([p.name for p in self.safety.iterdir() if p.name.startswith("tmp")], [])
+        first = file.read_bytes()
+        (self.runtime / "sample.ts").write_text("second")
+        self.seal()
+        self.install()
+        self.assertEqual(file.read_bytes(), first)
+        file.unlink()  # A home with a receipt had one. A new, empty one would forget what was retired.
+        (self.runtime / "sample.ts").write_text("third")
+        self.seal()
+        self.install()
+        self.assertFalse(file.exists())
 
     def test_install_checks_live_os_lock_but_ignores_file_left_after_exit(self):
         db = sqlite3.connect(self.safety / "budget-mutex.sqlite")

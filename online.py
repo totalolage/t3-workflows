@@ -1,4 +1,4 @@
-"""Install immutable workflow sources without stopping a T3 server or its worker."""
+"""Install immutable workflow sources without stopping the T3 server."""
 import hashlib
 import json
 import os
@@ -13,8 +13,8 @@ import time
 import uuid
 
 import versions
-from setup import (HERE, build, config, current, directory, exact, loopback_primary, manifest, require,
-                   source_files, verify)
+from setup import (HERE, build, config, current, directory, enroll, exact, loopback_primary,
+                   manifest, require, source_files, verify)
 
 ENTRY = "online.ts"
 AUDIT = "audit/runtime.json"
@@ -22,6 +22,8 @@ STATE = "audit/online.json"
 PENDING = "online-pending.json"
 HOSTS = ("0.1.16", "0.1.17")
 CONTROL = "support/worker/control.mjs"
+# Kept current in the installation root. Packages of earlier releases have the first one only.
+TOOL = (CONTROL, "support/worker/quota.ts", "support/worker/quota-events.ts")
 
 
 def encoded(data):
@@ -199,6 +201,8 @@ def describe(tree, hashes, prefix=""):
             for other in re.findall(r"""new\s+URL\(\s*["']\./([^"'\\]+)["']\s*,\s*import\.meta\.url\s*\)""",
                                     (tree / path).read_text()):
                 sibling = (Path(path).parent / other).as_posix()
+                if other.endswith(".json") and sibling not in hashes:
+                    continue  # only an overlay has it, and none was added
                 closure.add(sibling)
                 if sibling in data:
                     requires.update(labels([data[sibling]]))
@@ -210,62 +214,14 @@ def describe(tree, hashes, prefix=""):
     return records
 
 
-# Only the primary calls startupDelay. These are the exact reviewed
-# preflight functions before and after the host gained worker diagnostics.
-# Compare every other byte of the shared module, including all reservation,
-# spend, proof and recovery code. Even an extra line in preflight is drift.
-HOST_PREFLIGHT = {
-    "2cefd2863b4674ec3bb1eb430f8193d77c21b5b56804a255e2495320395f3bb5",
-    "016033ee223f2b0fc3fb562c9bb737792812444d07989e303f172d0963988c0d",
-}
+def check_control(tree):
+    """The root's control tool must load with the libraries next to it, which stay at the version of an earlier release.
 
-
-def worker_budget(source):
-    start = source.find(b"  async function startupDelay(")
-    end = source.find(b"  function reserve(", start)
-    if start >= 0 and end > start and hashlib.sha256(source[start:end]).hexdigest() in HOST_PREFLIGHT:
-        return b"reviewed:" + source[:start] + source[end:]
-    return b"other:" + source
-
-
-# The launcher runs the root control file. The running worker loaded its copy at
-# startup and never reloads it. Only the switch from one of these reviewed
-# copies to CONTROL_AFTER is allowed. The first checked the primary's version,
-# the second its process and route, the third added the full stop.
-# CONTROL_AFTER also works while the worker is not running.
-# A newer copy needs the worker files next to it and has no online path.
-CONTROL_BEFORE = ("9140f40834cbfd4e16cb94315f70d318099fb5e95c25eb44bf80e2e79ce4c229",
-                  "8c67645fde56d740aa5ff35384815f88d871dc0c5dd1886667557f4b14f078aa",
-                  "f3db2ca6cf4b8664067727b5c2fdb4de35fad74da93501d7352e10dfd17f88dc")
-CONTROL_AFTER = "b42c48ed6e80c7c3685260d0ac3e5ceb51ebec5bee4253430d6ceb0ef441ef36"
-
-
-def compatible_control(before, candidate):
-    return before == candidate or before in CONTROL_BEFORE and candidate == CONTROL_AFTER
-
-
-def compatible_worker(before, candidate):
-    """The long-lived relay stays on the installation's original control code."""
-    def interface(tree):
-        pins = manifest(source_files(tree / "support"))
-        for path in ("machine-load.ts", "network-v1.ts", "quota-events.ts", "quota-v1.ts",
-                     "retirement-registry.ts", "worker-evidence-v1.ts", "worker-v1.ts"):
-            pins["lib/" + path] = hashlib.sha256((tree / "lib" / path).read_bytes()).hexdigest()
-        # The worker imports only the ledger and transport classifiers. The
-        # host-only agent and reconnect wrappers can gain presentation hooks.
-        for path, end in (("model-budget-v1.ts", "guardedAgent"), ("reconnect-v1.ts", "reconnectingSteps")):
-            source = (tree / "lib" / path).read_bytes().removeprefix(b'import type { StatusReporter } from "./status1.ts";\n')
-            body, sep, _ = source.partition(f"\nexport function {end}(".encode())
-            require(sep, "Unsupported worker interface")
-            if path == "model-budget-v1.ts":
-                body = worker_budget(body)
-            pins["lib/" + path] = hashlib.sha256(body).hexdigest()
-        return pins
-    old, new = interface(before), interface(candidate)
-    control = CONTROL.removeprefix("support/")
-    if compatible_control(old.get(control), new.get(control)):
-        new[control] = old.get(control)
-    exact(old, new, "Worker interface, keep this server on its current release")
+    An import fails on a missing file or export. It has no other effect, because the tool acts only when it is run itself.
+    """
+    result = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", f'await import("./{CONTROL}")'],
+                            cwd=tree, capture_output=True, text=True, timeout=45)
+    require(result.returncode == 0, "The control tool does not load with the installed libraries\n" + result.stderr.strip()[-800:])
 
 
 def copy_checked(tree, dest, files):
@@ -322,9 +278,7 @@ def planned_files(before, expected, active, retained):
             files.update({p: h for p, h in expected.items() if "/" in p or not p.endswith(".ts")})
         files.update({f"releases/{key}/{path}": h for path, h in expected.items()})
         files["audit/inventory.mjs"] = expected["audit/inventory.mjs"]
-        # Recovery derives the same plan, so check the transition here as well.
-        require(compatible_control(files.get(CONTROL), expected[CONTROL]), "Unreviewed worker control change")
-        files[CONTROL] = expected[CONTROL]
+        files.update({path: expected[path] for path in TOOL if path in expected})
         files.update(guides(expected))
     files[STATE] = digest(index)
     files[ENTRY] = hashlib.sha256(entrypoints(index)).hexdigest()
@@ -360,7 +314,7 @@ def prepare(backup, before, stage, expected, active, retained, removed):
         releases = plan / "releases"
         releases.mkdir(mode=0o700, exist_ok=True)
         copy_checked(stage, releases / key, expected)
-        for path in ("audit/inventory.mjs", CONTROL):
+        for path in ("audit/inventory.mjs", *(p for p in TOOL if p in expected)):
             shutil.copy2(stage / path, plan / path)
         for path in guides(expected):
             shutil.copy2(stage / path, plan / path)
@@ -379,6 +333,7 @@ def prepare(backup, before, stage, expected, active, retained, removed):
     sources = planned_files(before, expected, active, retained)
     (plan / AUDIT).write_bytes(encoded(audit_hashes(sources)))
     verify_inputs(plan, before, expected, active, retained)
+    check_control(plan)
     (plan / "audit/WORKFLOWS.md").write_bytes(subprocess.check_output(
         ["node", "--no-warnings", "audit/inventory.mjs"], cwd=plan, timeout=45))
     result = dict(files=manifest(source_files(plan)), release=key, current=active, retained=retained,
@@ -441,6 +396,7 @@ def commit(root, server, journal, expected, *, revision=None):
     require(config(backup / ".previous-receipt") == before, "Backup receipt changed")
     exact(manifest(source_files(backup / "runtime")), before["files"], "Backup")
     verify_inputs(plan, before, expected, after["current"], after["retained"])
+    check_control(plan)
     check_plan(plan, after)
     if installed == after:
         check_plan(tree, after)
@@ -566,8 +522,6 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
             remove = []
             stage = Path(folder) / "runtime"
             build(stage, files, expected)
-            if actual:
-                compatible_worker(tree, stage)
             chosen = describe(stage, expected, f"releases/{digest(expected)}/")
             latest, retained = versions.advance(active, chosen, retained)
             if active == latest:
@@ -585,6 +539,8 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
     require(confirmed(root, server, before.get("current", {}) if "format" in before else
                       (describe(tree, actual) if actual else {})) == initial, "T3 reloaded during staging")
     verify_journal(root, after, removing_from=before if pruning else None)
+    if not actual:
+        enroll(root)
     journal = dict(before=before, after=after, pruning=pruning)
     atomic(backup / ".previous-receipt", encoded(before), backup)
     persist(backup)

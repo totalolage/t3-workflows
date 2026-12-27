@@ -84,7 +84,7 @@ test("a note replays from the journal without running again", async () => {
 });
 
 test("no report API can dispatch a thread turn", async () => {
-  assert.deepEqual(Object.keys(await import("../lib/report1.ts")).sort(),["NOTE_SCHEMA","admissionNote","note","noteText"]);
+  assert.deepEqual(Object.keys(await import("../lib/report1.ts")).sort(),["NOTE_SCHEMA","note","noteText"]);
 });
 
 test("oversized escaped notes round trip from a private file and preserve their title", async t => {
@@ -136,8 +136,6 @@ test("a note that cannot be stored fails with the real reason", async t => {
 test("a note keeps the caller's inbox choice", async () => {
   setup();
   for (const inbox of [true, false]) assert.equal((await drive(note({ ...OWNER, step: "inbox-" + inbox, inbox }, "t"))).inbox, inbox);
-  const { admissionNote } = await import("../lib/report1.ts");
-  for (const inbox of [true, false]) assert.equal((await drive(admissionNote(T3, "stop-" + inbox, "t", "warn", inbox))).inbox, inbox);
 });
 
 test("noteText keeps the first line within 80 characters and the details below a blank line", () => {
@@ -160,14 +158,13 @@ test("every note in every workflow and library states its inbox choice", async (
 
 test("the inbox scan catches an omission in a direct call, a wrapper and a callback", async () => {
   const { omittedInbox } = await import("./support/notes.mjs");
-  const head = 'import { note as write, admissionNote } from "./lib/report1.ts";\n';
+  const head = 'import { note as write } from "./lib/report1.ts";\n';
   const wrapper = head + "const report = (step: string, text: string, inbox: boolean) => write({ step, inbox }, text);\n";
   const bad = {
     direct: head + 'write({ step: "a", text: "inbox: true" }, "inbox: true"); // inbox: true',
     nested: head + 'write({ step: "a", more: { inbox: true } }, "t");',
     object: head + 'write(owner, "t");',
     undefined: head + 'write({ step: "a", inbox: undefined }, "t");',
-    admission: head + 'admissionNote(host, "a", "t", "warn");',
     wrapper: wrapper + 'report("a", `b ${report("c", "d", true)}`);',
     default: head + "const report = (step, inbox = false) => write({ step, inbox }, step);",
     curried: head + "const to = (run: string) =>\n  (step: string, inbox: boolean) => write({ run, step, inbox }, step);\nconst report = to(id);\nreport(name);",
@@ -175,6 +172,6 @@ test("the inbox scan catches an omission in a direct call, a wrapper and a callb
     callback: wrapper + "acknowledge(key, report);",
   };
   for (const [name, source] of Object.entries(bad)) assert.equal(omittedInbox(source).problems.length, 1, name);
-  const good = wrapper + 'report("a, (b", /[)/]"/.test(x) ? "c" : `d ${e(1, 2)}`, false);\nwrite({ step: "a", inbox: failed && i === 0 }, "t");\nadmissionNote(host, "a", "t", "warn", true);';
+  const good = wrapper + 'report("a, (b", /[)/]"/.test(x) ? "c" : `d ${e(1, 2)}`, false);\nwrite({ step: "a", inbox: failed && i === 0 }, "t");';
   assert.deepEqual(omittedInbox(good).problems, []);
 });

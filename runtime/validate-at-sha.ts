@@ -3,7 +3,7 @@ import { bootId } from "./lib/boot-v1.ts";
 import { validationDisconnected } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
 // validate-at-sha: run one check at an exact commit and return evidence a caller can trust.
-// Replaces the validate / scoped-check / rerun child threads. Callers (pr-drive, ticket-verify) use `invoke`.
+// Replaces the validate / scoped-check / rerun child threads. Calling workflows use `invoke`.
 //
 // Reports (~/.t3/workflow-reports-spec.md), classified:
 //   report  note, level done on pass and failed on fail or precondition. Journaled as `note/report` (lib/report1.ts).
@@ -23,7 +23,7 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 //   invoked?     boolean  the calling workflow reads the result, so a failure neither wakes the owner nor fills the inbox
 //   timeoutMinutes? number  diagnostic threshold only (default 180). Elapsed time never stops or fails the check: past
 //                         this many minutes the supervisor samples its progress (see `progress`). The name is kept so
-//                         callers that still pass it (pr-drive passed 360) keep working; callers should omit it.
+//                         callers that still pass it keep working; callers should omit it.
 //
 // Result (ValidateAtShaResult), returned as the run's value:
 //   verdict      "pass" | "fail" | "precondition"   precondition covers a refused start or an interrupted, inconclusive check. Inspect before repeating.
@@ -330,7 +330,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 37,
+    version: 39,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.

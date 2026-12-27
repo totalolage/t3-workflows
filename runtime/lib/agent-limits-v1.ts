@@ -11,12 +11,12 @@ import { join } from "node:path";
 import { settleThread } from "../conversation-watch-support/owner-queue.ts";
 import { machineLoad } from "./machine-load.ts";
 import { hasNetwork } from "./network-v1.ts";
-import { readLocalReadings, RESERVE_PERCENT, type Reading } from "./quota-events.ts";
+import { readLocalReadings, RESERVE_PERCENT, type Reading } from "../support/worker/quota-events.ts";
 import { retryDelay } from "./reconnect-v1.ts";
 import { workAlone } from "./work-alone.ts";
 import { t3home } from "./worker-v1.ts";
 
-// state: whether the agent got the task at all. "unknown" when a turn may still run or T3's records could not be read.
+// state: whether the agent got the task at all. It did not when its worktree could not be made. "unknown" when a turn may still run or T3's records could not be read.
 // end: how the last turn ended. done: by itself, which for a failed step means without a result. limit: on a usage limit.
 // cut: for a reason that passes.
 // halted: for a reason that starting again does not change.
@@ -47,7 +47,7 @@ export const providerOf = (root: string, thread: string) => read(root, db =>
   String((db.prepare("SELECT provider_instance_id AS p FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1").get(thread) as any)?.p ?? ""));
 
 const rowsOf = (root: string, run: string) => read(root, db => db.prepare("SELECT name, kind, status, thread_id AS thread, result_json AS result, ended_at AS ended FROM workflow_steps WHERE run_id=? ORDER BY rowid").all(run) as any[]);
-// Whether agents may start: the switch that the worker's `arm` and `disarm` set. One that was never set counts as off.
+// Whether agents may start: the switch that `arm` and `disarm` of support/worker/control.mjs set. One that was never set counts as off.
 const armed = (root: string) => existsSync(join(root, SWITCH)) && JSON.parse(readFileSync(join(root, SWITCH), "utf8")).armed === true;
 const runOver = (root: string, run: string) => read(root, db => !!(db.prepare("SELECT ended_at AS at FROM workflow_runs WHERE run_id=?").get(run) as any)?.at);
 const json = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; } };
@@ -105,6 +105,9 @@ const limited = (t: Thread) => !t.live && last(t)?.status === "failed" && last(t
 const worked = (t: Thread) => t.turns.reduce((ms, x) => ms + (x.ended ? Date.parse(x.ended) - Date.parse(x.started) : 0), 0);
 const SUBAGENT = 6 * 60 * 60_000; // how long after its last turn a thread is held back by the subagents it left at work
 const HALTED = ["permission_error", "validation_error"];
+// T3 opens the thread first and then makes its worktree. When that fails, such as on a git fetch without a network, T3 ends
+// the turn before any agent has the task.
+const unprepared = (t: Thread) => !t.live && t.turns.length > 0 && t.turns.every(x => x.status === "failed" && x.failure?.code === "workspace_preparation_failed");
 
 // The thread to judge a step by, and to continue: the one that worked longest. T3's own second start usually ends at once.
 const main = (threads: Thread[]) => threads.filter(t => t.turns.length).sort((a, b) => worked(b) - worked(a))[0];
@@ -116,7 +119,9 @@ function receiptOf(threads: Thread[], result = "", now = Date.now()): Receipt {
   const mains = threads.filter(t => !t.sub), own = threads.find(t => t.id === result && last(t));
   const ended = Math.max(0, ...mains.map(t => t.ended));
   const live = !own && threads.some(t => t.live && (!t.sub || now - ended < SUBAGENT));
-  const t = own ?? mains.find(t => t.live) ?? main(mains), turn = t && last(t);
+  const t = own ?? mains.find(t => t.live) ?? main(mains.filter(t => !unprepared(t))), turn = t && last(t);
+  const failed = mains.findLast(unprepared);
+  if (!t && failed) return { ...none, state: live ? "unknown" : "unsent", error: live ? "" : String(last(failed)!.failure.message ?? "").slice(0, 500) }; // nothing goes on in such a thread
   if (!t) return { ...none, state: live ? "unknown" : "unsent", thread: mains[0]?.id ?? "", path: mains[0]?.path ?? "" }; // at most an empty thread
   const at = { thread: t.id, path: t.path, turn: turn?.id ?? "", startedAt: turn?.started ?? "", endedAt: turn?.ended ?? "" };
   if (live || !turn) return { ...none, ...at, endedAt: "", state: "unknown" };

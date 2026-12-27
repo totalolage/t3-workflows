@@ -535,7 +535,7 @@ test("an owner wake is sent once, however often the event is replayed or reworde
   assert.match(text, /In every other case settle this thread with T3 Code's `t3_thread_organize`/);
   assert.match(text, /claim nothing lasting/);
   assert.ok(text.endsWith(WAKE.text));
-  for (const change of [{ workflow: "ticket-verify" }, { run: "run-2" }, { event: "gave-up" }, { owner: "other" }])
+  for (const change of [{ workflow: "example-check" }, { run: "run-2" }, { event: "gave-up" }, { owner: "other" }])
     assert.notEqual(ownerWakeKey(WAKE), ownerWakeKey({ ...WAKE, ...change }));
 });
 

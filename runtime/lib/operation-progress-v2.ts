@@ -2,6 +2,7 @@
 // `/usr/bin/sqlite3 -readonly` and reads validate-at-sha's job files; it never writes, signals or starts anything.
 // Only counters and timestamps leave this module: no payloads, messages, logs or commands.
 import { bootId } from "./boot-v1.ts";
+import { rules } from "./operation-rules-v1.ts";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -24,25 +25,20 @@ export type Operation = {
 };
 
 const SELF = ["operation-watch", "operation-check"];
-// Long shell steps, as name prefixes per workflow.
-const COMMANDS: Record<string, string[]> = {
-  "pr-drive": ["post-push-", "restack-push-", "ci-push-", "merge-do-"],
-  "dotfiles-repair": ["reconcile"],
-};
 // The supervisor samples every 5 min past its threshold; an older sample says nothing about now.
 const FRESH_MS = 11 * 60_000;
 
 const home = () => process.env.T3CODE_HOME || join(homedir(), ".t3");
 
 const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
-const commandFilter = Object.entries(COMMANDS)
+const commandFilter = (commands: typeof rules.commands) => Object.entries(commands)
   .map(([wf, prefixes]) => `(r.workflow = ${lit(wf)} AND (${prefixes.map(p => `substr(s.name, 1, ${p.length}) = ${lit(p)}`).join(" OR ")}))`)
   .join(" OR ");
 
 // T3 can continue a cancelled turn without updating the step's original turn ID.
 // Anchor the range at that turn, excluding earlier work on a reused thread.
 // Until the projection catches up, fall back to the exact original ID.
-const SQL = `
+const stepsSql = (commands: typeof rules.commands) => `
 SELECT r.workflow AS workflow, r.run_id AS run, s.name AS step, s.kind AS kind, s.attempts AS attempt,
        s.thread_id AS thread, s.turn_id AS turn, s.environment_id AS environment, s.started_at AS startedAt,
        COUNT(t.turn_item_id) AS items, COALESCE(SUM(t.status = 'failed'), 0) AS failed,
@@ -58,7 +54,7 @@ LEFT JOIN orchestration_v2_projection_turn_items t
 WHERE s.status = 'running' AND s.ended_at IS NULL
   AND r.status IN ('running', 'waiting') AND r.ended_at IS NULL
   AND r.workflow NOT IN (${SELF.map(lit).join(", ")})
-  AND (s.kind = 'agent' OR (s.kind = 'step' AND (${commandFilter})))
+  AND (s.kind = 'agent' OR (s.kind = 'step' AND (${commandFilter(commands)})))
 GROUP BY s.run_id, s.name
 ORDER BY s.started_at, r.run_id, s.name;`;
 const VALIDATIONS = `
@@ -112,37 +108,19 @@ function validation(root: string, run: string, now: number): Operation | null {
   };
 }
 
-// The primary holds the workflow step. Its linked worker holds the exact
-// agent turn. Never take activity from a similarly named local thread or from
-// another turn on that worker. Missing peer telemetry stays unknown.
-async function linkedActivity(base: string, steps: any[]) {
-  const local = (path: string) => {
-    try { return readFileSync(path, "utf8").trim(); } catch { return ""; }
-  };
-  const origin = local(join(base, "userdata", "environment-id"));
-  const peer = readJson(join(base, "workflow-safety", "worker.json"))?.environment;
-  const worker = join(base, "workflow-worker", "userdata");
-  for (const step of steps) {
-    if (step.kind !== "agent" || !step.environment || step.environment === origin) continue;
-    Object.assign(step, { items: 0, failed: 0, running: 0, lastActivityAt: null });
-    if (!step.thread || !step.turn || !origin || peer !== step.environment ||
-        peer !== local(join(worker, "environment-id"))) continue;
-    const [stats] = await query(join(worker, "statev2.sqlite"), `SELECT COUNT(*) AS items,
-      COALESCE(SUM(i.status='failed'),0) AS failed, COALESCE(SUM(i.status IN ('pending','running','waiting')),0) AS running,
-      MAX(i.updated_at) AS lastActivityAt FROM orchestration_v2_projection_turn_items i
-      JOIN orchestration_v2_projection_threads t ON i.thread_id=t.thread_id
-      WHERE i.thread_id=${lit(step.thread)} AND i.run_id=${lit(step.turn)}
-      AND json_extract(t.payload_json,'$.workflowRun.runId')=${lit(step.run)}
-      AND json_extract(t.payload_json,'$.workflowRun.environmentId')=${lit(origin)}`).catch(() => []);
-    if (stats) Object.assign(step, stats);
-  }
+// A step that ran on another server has no activity here. Never take that of a similarly named local thread.
+function onlyHere(base: string, steps: any[]) {
+  let origin = "";
+  try { origin = readFileSync(join(base, "userdata", "environment-id"), "utf8").trim(); } catch { /* then it matches none */ }
+  for (const step of steps)
+    if (step.kind === "agent" && step.environment && step.environment !== origin) Object.assign(step, { items: 0, failed: 0, running: 0, lastActivityAt: null });
 }
 
-export async function activeOperations(): Promise<Operation[]> {
+export async function activeOperations(commands = rules.commands): Promise<Operation[]> {
   const base = home();
   const db = join(base, "userdata", "statev2.sqlite");
-  const [steps, validations] = await Promise.all([query(db, SQL), query(db, VALIDATIONS)]);
-  await linkedActivity(base, steps);
+  const [steps, validations] = await Promise.all([query(db, stepsSql(commands)), query(db, VALIDATIONS)]);
+  onlyHere(base, steps);
   const ops: Operation[] = steps.map((r: any) => {
     const agent = r.kind === "agent";
     return {
