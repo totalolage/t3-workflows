@@ -37,6 +37,8 @@ Use Node 24 and Python 3 (3.15 on macOS). First setup targets stock T3 Code 0.1.
 
 This verifies the package and runs every suite whose files changed since it last passed. [Turborepo](https://turborepo.dev) keeps the results in one local cache for all checkouts (`~/Library/Caches/t3-workflows-turbo` on macOS, `${XDG_CACHE_HOME:-~/.cache}/t3-workflows-turbo` on Linux). Remote cache and telemetry are off. Arguments go to turbo, such as `./test.sh test:flows` or `./test.sh --force`. It needs pnpm (or corepack) and installs the pinned turbo on first use. A new test file needs a script in [package.json](package.json) and a task in [turbo.json](turbo.json) that lists every file it loads. `test:tasks` fails until both are complete.
 
+A formal model of how a watched message reaches its owner is in [verify/owner-queue](verify/owner-queue/COVERAGE.md). It has its own commands and needs Java. `./test.sh` does not run it.
+
 `setup.py --out /absolute/new-directory` produces a verified copy. Supply `--overlay /path/to/private-checkout` for additions. Use `format` 1 and `assembled` with a SHA-256 for each runtime-relative file. Pin the full standalone Git commit in `standalone` or the full dotfiles commit in `dotfiles`. An overlay that supports both layouts should supply both. The installer compares the full package against the pin for the current layout. Unrelated dotfiles changes are allowed. It refuses to shadow shared source. Only `audit/runtime.json` and `audit/WORKFLOWS.md` can be replaced by their integrated versions. The overlay must be trusted and independently reviewed before running setup because registration loads the modules.
 
 ## Installation and upgrades

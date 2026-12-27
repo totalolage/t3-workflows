@@ -99,7 +99,7 @@ const routes = (id: string) => Effect.gen(function* () {
 // Older parents reference this name. Keep the name closed to new requests while
 // their original, version-pinned handlers drain on online installations.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 24, payload: Schema.Struct({}),
+  version: 26, payload: Schema.Struct({}),
 }, Effect.fn(function* () {
   const status = createStatus("Conversation watch");
   yield* status("done", "Incoming messages no longer create reminders");
@@ -251,17 +251,13 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   // record can clarify an unseen match, but cannot notify the same owner twice.
   const reported = new Set<string>();
   // Only wait on a confirmed pre-dispatch veto. The classifier's result is
-  // already journaled. Do not start it again or send to an obsolete route.
+  // already journaled. Do not start it again. When this step runs again, T3 may
+  // have the message already, so only deliverMatch decides about the route: it
+  // looks for T3's receipt first.
   const queueMatch = Effect.fn(function* (slug: string, match: Delivery, final: boolean) {
     for (let check = 0; ; check++) {
       const key = check ? `${slug}-reopen-${check}` : slug;
-      const receipt = yield* step.try(key, { returns: Schema.String }, Effect.gen(function* () {
-        const active = yield* routes(run.id);
-        const subscriber = active.find(r => r.owner === match.owner);
-        if (!subscriber) return "changed";
-        if (subscriber.intent !== match.intent) return "reworded";
-        return yield* Effect.promise(() => deliverMatch(match));
-      }));
+      const receipt = yield* step.try(key, { returns: Schema.String }, Effect.promise(() => deliverMatch(match)));
       const outcome = receipt.outcome === "done" ? receipt.value : "unconfirmed";
       if (outcome !== "closed" || final || !p.hours) return outcome;
       const hours = p.hours;
@@ -587,6 +583,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV37 = workflow(NAME, {
-  version: 37, payload: Payload, onEnd,
+export const conversationWatchV39 = workflow(NAME, {
+  version: 39, payload: Payload, onEnd,
 }, body);

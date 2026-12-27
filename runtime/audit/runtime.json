@@ -1,16 +1,16 @@
 {
-  "await-release-v2.ts": "7443b7de82dd40f3d48b0b2f3ed476b07d64ac2264b00bcfb7368559d03c3e0f",
+  "await-release-v2.ts": "512f4924bda5df4fa86733edc86b5650d263a4f40f4597e426c9ad8cea4d8cd3",
   "conversation-watch-support/context.ts": "89405dce5b0a3ac13ac17ffa8545523b45b36358361688eefe751624014ac30e",
-  "conversation-watch-support/delivery.ts": "876cd97aa8f2aa41d2038fbcf5841ccb53baeba1c9add2c1a78b684f4fb56543",
+  "conversation-watch-support/delivery.ts": "b87fadd82c4a1325db776bb154fe000be8c9d0f062d5e3c5f246e5c9104fc83d",
   "conversation-watch-support/earlier.ts": "8923c4a2151d2bc7f797533190326c4f7652c0268d2f4cc92eba207e36f96b2d",
   "conversation-watch-support/events.ts": "558b6dbdacb158b5eb466021be8560504f49ef1c1b582b515f0365cdea8cfb17",
   "conversation-watch-support/owner-queue.ts": "874d23f503fdb6c11300af733f6ceb3cf83f3ec6fb2874f8eff24b8f585b4e27",
-  "conversation-watch-v2.ts": "4c057f83beaa9a038d3674460f5e7fa28d8cf913cfb5ecbe778a33b756489906",
+  "conversation-watch-v2.ts": "49943d6fa2d0df0e1e041a5b949d025ec0bcc89f1291e318afde7ec3c45d3df6",
   "dotfiles-repair.ts": "fb1cb5fa62f04107957c5197a015d806468fd18f1df6effa6abc950af0a767a4",
   "lib/admission-v1.ts": "1b56d3d6725ecdfcd0079f9c341e04da977a61eb5a3b4ce121fecb462b900caf",
   "lib/agent-limits-v1.ts": "cdb24def9323fe5980b3ce5b94e49c40aba14e89eea6c3637ec3a6f456239242",
   "lib/boot-v1.ts": "c3ca78e7bcb9b8b60785d2d994ecfdfcb24ccb6c27394da7179168d80e59e356",
-  "lib/cw4-xng.ts": "ae483c5995068b21546c3909e1e6433da44dba1cac74f6236eb35af3f4672b5d",
+  "lib/cw4-xng.ts": "781b0b50b11105bbd7f7ec206bf118073eea1133bd1ab58db749ca5386aeda18",
   "lib/drone1.ts": "bb6f5f5fb421a1c48a2a3fc468c8cc1d5baca8a972fcd661cb2b8ad0e89036cb",
   "lib/exangelos.ts": "47fe6da142249986e453636b89770254951eff53bb32ccb64207661be94d0c23",
   "lib/hours.ts": "16af6ea7db4c53031dad2909c6a57665647dcb4adeb4491272b309d103c51761",
@@ -54,5 +54,5 @@
   "support/worker/relay.mjs": "a6346bda4cd06a99bbc84807cfe83fa298f0763b71cf34d6025951717c79a208",
   "support/worker/run.mjs": "5ac45f16b17b93023905a070442326fa3adf893d908838e08188f0bcd7352841",
   "support/worker/stock.py": "a9ed196b7d945b5f8836bf8b57c28863d22366537a8063fecaaf78fa1b87eaf4",
-  "validate-at-sha.ts": "7a8adad2d23f0063f1ee67b7a52f589320ce0cc3807d77f26fe3c552f76707e8"
+  "validate-at-sha.ts": "864129264cfb5dd5750ac88df0aa2a435a7b014f2ae579fc43fb944f35efd3c1"
 }

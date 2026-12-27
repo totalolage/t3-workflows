@@ -86,11 +86,9 @@ export async function deliverMatch(d: Delivery): Promise<Result | "closed"> {
     // A reply may be lost after acceptance. Never issue a second command on an ambiguous result.
     try {
       const after = inspect(d, key);
-      // A later edit cannot prove that a command already cleared for dispatch was never sent.
-      if (clearedForDispatch && after === "reworded") return "unconfirmed";
-      if (after !== "ready") return after;
-      // Only a deliberate veto before the RPC is safe to defer. A lost
-      // response, even one crossing closing time, remains unconfirmed.
+      // Once the request has left, only T3's receipt counts. T3 can still carry the request out, whatever the topic,
+      // the thread or the clock say now.
+      if (after === "queued" || (!clearedForDispatch && after !== "ready")) return after;
       if (deferred) return "closed";
     } catch {}
     return "unconfirmed";

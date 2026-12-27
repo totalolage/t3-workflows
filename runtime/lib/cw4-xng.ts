@@ -2,7 +2,8 @@
 // The T3 server caches imported helpers: a changed helper gets a new file name (v2g-xng.ts stays as it is; other
 // workflows import it).
 import { exec, listSubs, ownSubs, targetOf, LIVE_STATES, EXANGELOS } from "./exangelos.ts";
-import { execResult, similarIds, failureText } from "./v2g-xng.ts";
+import { execResult, similarIds, failureText, runStatus } from "./v2g-xng.ts";
+import { runEnded } from "./v2h-pure.ts";
 
 const live = (s: any) => LIVE_STATES.includes(s?.state?._tag);
 const subjectOf = (s: any): string | null => (s && typeof s.subject === "string" && s.subject ? s.subject : null);
@@ -21,8 +22,10 @@ const workflowRunOf = (s: any) => {
 
 // Subscribes pull-only (it wakes nobody) and resolves the canonical subject. Idempotent: a retried step reuses this
 // run's live subscription, targeted (an earlier attempt already retargeted) or pull-only with the run marker.
-// Exangelos refusing a near-duplicate that wakes another live run of this workflow means that run watches the
-// conversation (`duplicateOf`); any other refusal is an error.
+// Exangelos refuses only beside a subscription that wakes nobody either. If that one wakes another live run of this
+// workflow by the time we look, the run watches the conversation (`duplicateOf`). If the run has ended, its cleanup is
+// about to cancel the subscription, which is no longer in the way: that is an error like any other refusal, and the
+// retried step subscribes.
 export const subscribePull = (opts: { runId: string; workflow: string; connector: string; args: string[]; intent: string; until?: string; similarOk?: string[] }) =>
   Effect.gen(function* () {
     const marker = runMarker(opts.workflow, opts.runId);
@@ -58,7 +61,7 @@ export const subscribePull = (opts: { runId: string; workflow: string; connector
       if (named.length) {
         for (const s of yield* listSubs) {
           const other = workflowRunOf(s);
-          if (named.includes(String(s.id)) && live(s) && other && other.wf === opts.workflow && other.run !== opts.runId) return { id: "", created: false, subject: "", duplicateOf: other.run };
+          if (named.includes(String(s.id)) && live(s) && other && other.wf === opts.workflow && other.run !== opts.runId && !runEnded(yield* runStatus(other.run))) return { id: "", created: false, subject: "", duplicateOf: other.run };
         }
       }
       return yield* Effect.fail(new Error(`exangelos ${args.slice(0, 3).join(" ")} failed: ${failureText(r, 600)}`));
