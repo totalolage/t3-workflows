@@ -34,6 +34,7 @@
     "test:online": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_online",
     "test:setup": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_setup",
     "test:versions": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_versions",
+    "test:prepare-host": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_prepare_host",
     "test:assembly": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B setup.py",
     "test:dotfiles-installer": "cd runtime && HOME=${REAL_HOME:-$HOME} \"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B test/dotfiles-repair.py"
   },

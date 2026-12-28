@@ -5,7 +5,7 @@ import { existsSync,mkdtempSync,readFileSync,rmSync,chmodSync,writeFileSync,cpSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { control,fullStop,restarting,servers,working } from "../support/worker/control.mjs";
+import { command,control,fullStop,restarting,servers,working } from "../support/worker/control.mjs";
 import { createHash } from "node:crypto";
 import { registry } from "../lib/retirement-registry.ts";
 import { fileURLToPath,pathToFileURL } from "node:url";
@@ -219,7 +219,7 @@ function stopScene(t,on=true) {
   const db=new DatabaseSync(join(root,"userdata/statev2.sqlite")); t.after(()=>db.close());
   const T="orchestration_v2_projection_";
   db.exec(`CREATE TABLE ${T}threads(thread_id PRIMARY KEY,payload_json,archived_at,deleted_at); CREATE TABLE ${T}runs(run_id PRIMARY KEY,thread_id,ordinal,status,requested_at,completed_at,payload_json);
-    CREATE INDEX a ON ${T}runs(thread_id,ordinal); CREATE TABLE ${T}turn_items(run_id,thread_id,type,status,payload_json); CREATE TABLE ${T}runtime_requests(thread_id,status);
+    CREATE INDEX a ON ${T}runs(thread_id,ordinal); CREATE TABLE ${T}turn_items(run_id,thread_id,type,status,payload_json,node_id,updated_at,ordinal,turn_item_id); CREATE TABLE ${T}runtime_requests(thread_id,status);
     CREATE TABLE ${T}provider_threads(provider_thread_id,thread_id,payload_json); CREATE TABLE orchestration_v2_effect_outbox(effect_type,status,payload_json,available_at); CREATE TABLE workflow_steps(run_id,name,kind,status,thread_id,turn_id); CREATE TABLE workflow_runs(run_id,workflow,ended_at);`);
   // T3 leaves out what is at its default, and off is the default for both.
   const settings=value=>writeFileSync(join(root,"userdata/settings.json"),JSON.stringify(value)); settings({...(on?{workflowsEnabled:true}:{}),autoResumeLimitedThreads:true});
@@ -228,13 +228,14 @@ function stopScene(t,on=true) {
     turns.forEach(([status,{item,...more}={}],i)=>{
       const over=["completed","failed","interrupted","cancelled"].includes(status), at=`2026-12-25T0${i}:00:00.000Z`;
       db.prepare(`INSERT INTO ${T}runs VALUES(?,?,?,?,?,?,?)`).run(`${id}:${i+1}`,id,i+1,status,at,over?at:null,JSON.stringify({startedAt:at,...more}));
-      if(item) db.prepare(`INSERT INTO ${T}turn_items VALUES(?,?,?,?,?)`).run(`${id}:${i+1}`,id,item.type??"error",item.status??"failed",JSON.stringify(item));
+      for(const [n,x] of [item??[]].flat().entries()) db.prepare(`INSERT INTO ${T}turn_items VALUES(?,?,?,?,?,?,?,?,?)`).run(`${id}:${i+1}`,id,x.type??"error",x.status??"failed",JSON.stringify(x),x.nodeId??null,at,n,`${id}:${i+1}:${n}`);
     });
   };
   const step=(id,turn=`${id}:1`,name="job",status="running")=>{
     db.prepare("INSERT INTO workflow_runs VALUES(?,?,NULL)").run("run-"+id,"flow"); db.prepare("INSERT INTO workflow_steps VALUES(?,?,'agent',?,?,?)").run("run-"+id,name,status,id,turn);
   };
-  return {root,db,thread,step,settings,kinds:(now=NOON)=>Object.fromEntries(working({root},now).map(x=>[x.turn,x.kind]))};
+  const version=serverVersion=>writeFileSync(join(root,"userdata/server-runtime.json"),JSON.stringify({serverVersion}));
+  return {root,db,thread,step,settings,version,kinds:(now=NOON)=>Object.fromEntries(working({root},now).map(x=>[x.turn,x.kind]))};
 }
 const own={workflowRun:{runId:"r",workflow:"flow",step:"job"}}, under=(parentThreadId,relationshipToParent="subagent")=>({lineage:{parentThreadId,relationshipToParent}});
 test("the full stop finds the workflows' own agents and what they handed on, and no thread of a person", t=>{
@@ -279,7 +280,7 @@ test("the full stop finds a turn that T3 will go on with later, although nothing
   s.thread("owner",{},["completed"],["cancelled"],["failed",{restartContinuationOfRunId:"owner:2"}]); s.step("owner","owner:2");
   for(const id of ["agent","task","person","fork","stopped","went-on"]) plan(id+":2");
   plan("owner:3"); plan("taken:2","running"); plan("started:2","succeeded"); plan("captured:2","pending","checkpoint.capture");
-  s.db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES('stopped:2','stopped','run_interrupt_request','completed','{}')").run();
+  s.db.prepare("INSERT INTO orchestration_v2_projection_turn_items(run_id,thread_id,type,status,payload_json) VALUES('stopped:2','stopped','run_interrupt_request','completed','{}')").run();
   assert.deepEqual(s.kinds(),{"agent:2":"wait","task:2":"wait","taken:2":"wait","owner:3":"wait"});
 });
 test("the full stop finds exactly the threads that T3 would resume after a limit", t=>{
@@ -298,6 +299,57 @@ test("the full stop finds exactly the threads that T3 would resume after a limit
   assert.deepEqual(s.kinds(),{"fresh:1":"stay","armed:1":"stay","held-message:1":"stay","taken-back:1":"stay"});
   assert.deepEqual(s.kinds(NOON+25*3600_000),{"armed:1":"stay"},"T3 plans no resume a day after the reset, but keeps one it planned");
   for(const off of [{},{autoResumeLimitedThreads:false}]) { s.settings(off); assert.deepEqual(s.kinds(),{"armed:1":"stay"}); }
+});
+// Turn `n` of a thread resumed the one before it and met the limit again, without a later reset. It ended at n-1 o'clock.
+const again=(id,n,more={})=>["failed",{usageLimitContinuationOfRunId:`${id}:${n-1}`,item:{failure:{class:"usage_limit"}},...more}];
+const resets=(s,now=NOON)=>Object.fromEntries(working(s,now).map(x=>[x.turn,command(x).limitRecovery]));
+const kept=(runId,time)=>({[runId]:{runId,resetAt:`2026-12-25T${time}:00.000Z`,autoResume:false}});
+test("the full stop keeps a resumed turn that met the limit again from its next try, with the time that T3 works out", t=>{
+  const s=stopScene(t), failed=["failed",{item:LIMIT}], chain=(id,n)=>s.thread(id,own,failed,...Array.from({length:n},(_,i)=>again(id,i+2)));
+  chain("first",1); chain("second",2); chain("third",3); chain("given-up",4); chain("long-given-up",6);
+  const tries={...kept("first:2","01:02"),...kept("second:3","02:05"),...kept("third:4","03:15")};
+  for(const version of ["0.1.18","1.2.3-beta.1",undefined]) { s.version(version); assert.deepEqual(resets(s),tries,version); }
+  for(const version of ["0.1.16","0.1.17"]) { s.version(version); assert.deepEqual(resets(s),{},version+" does not try again"); }
+});
+test("only turns in a row that met the limit without a later reset count for the next try", t=>{
+  const s=stopScene(t), failed=["failed",{item:LIMIT}], none={failure:{class:"usage_limit"}}, past={failure:{class:"usage_limit",resetAt:"2026-12-25T00:30:00.000Z"}};
+  s.thread("no-resume",own,["failed",{item:none}]);
+  s.thread("past-reset",own,failed,again("past-reset",2,{item:past}));
+  s.thread("later-reset",own,failed,again("later-reset",2),again("later-reset",3,{item:LIMIT}));
+  s.thread("after-later-reset",own,failed,again("after-later-reset",2,{item:LIMIT}),again("after-later-reset",3));
+  s.thread("other-error",own,failed,again("other-error",2,{item:{failure:{class:"provider_error"}}}));
+  s.thread("went-on",own,failed,again("went-on",2),["completed"]);
+  // The last failure of the turn itself counts, not one of a task inside it.
+  s.thread("inner",own,failed,again("inner",2,{rootNodeId:"root",item:[{...LIMIT,nodeId:"root"},{...none,nodeId:"root"},{...LIMIT,nodeId:"task"}]}));
+  s.thread("inner-only",own,failed,again("inner-only",2,{rootNodeId:"root",item:[{...none,nodeId:"task"},{failure:{class:"provider_error"},nodeId:"root"}]}));
+  assert.deepEqual(resets(s),{...kept("past-reset:2","01:02"),...kept("later-reset:3","12:00"),...kept("after-later-reset:3","02:02"),...kept("inner:2","01:02")});
+});
+test("a next try is found before and after T3 wrote its time into the thread, and only where T3 would start it", t=>{
+  const s=stopScene(t), failed=["failed",{item:LIMIT}], recovery=(runId,resetAt,autoResume)=>({limitRecovery:{runId,resetAt,autoResume}}), at="2026-12-25T01:02:00.000Z";
+  const add=(id,more={},...turns)=>s.thread(id,{...own,...more},failed,again(id,2),...turns);
+  add("unwritten");
+  add("written",recovery("written:2",at,true));
+  add("thread-only",recovery("thread-only:1",RESET,true));
+  add("thread-off",recovery("thread-off:1",RESET,false));
+  add("refused",recovery("refused:2",at,false));
+  add("settled",{settledOverride:"settled"}); add("archived",{archivedAt:"2026-12-25"});
+  add("asks"); s.db.exec("INSERT INTO orchestration_v2_projection_runtime_requests VALUES('asks','pending')");
+  add("held-message",{},["queued",{queueHeld:true}]);
+  s.thread("task",under("unwritten"),failed,again("task",2));
+  s.thread("person",{},failed,again("person",2));
+  s.thread("owner",{},failed,again("owner",2)); s.step("owner");
+  const stay=(...ids)=>Object.fromEntries(ids.map(id=>[id+":2","stay"]));
+  assert.deepEqual(s.kinds(),stay("unwritten","written","thread-only","thread-off","held-message","task","owner"));
+  assert.deepEqual(s.kinds(Date.parse(at)+25*3600_000),stay("written"),"T3 plans no try a day after its time, but keeps one it planned");
+  s.settings({}); assert.deepEqual(s.kinds(),stay("written","thread-only"),"a resume set for the thread alone goes on for the next try");
+});
+test("stop --now ends the next tries as T3 accepts it", async t=>{
+  const s=stopScene(t), failed=["failed",{item:LIMIT}], T="orchestration_v2_projection_threads", at={"first:2":"2026-12-25T01:02:00.000Z","second:3":"2026-12-25T02:05:00.000Z"};
+  s.thread("first",own,failed,again("first",2)); s.thread("second",{...own,limitRecovery:{runId:"second:3",resetAt:at["second:3"],autoResume:true}},failed,again("second",2),again("second",3));
+  let now=0; const said=[], good=await fullStop({now:true,disarm:()=>{},on:{list:[{name:"main server",root:s.root}],print:x=>said.push(x),clock:()=>now,pause:async ms=>{now+=ms;},look:x=>working(x,NOON),
+    tell:async(_,items)=>{ for(const {type,threadId,limitRecovery} of items.map(command)) if(type==="thread.metadata.update" && limitRecovery.resetAt===at[limitRecovery.runId])
+      s.db.prepare(`UPDATE ${T} SET payload_json=json_set(payload_json,'$.limitRecovery',json(?)) WHERE thread_id=?`).run(JSON.stringify(limitRecovery),threadId); }}});
+  assert.equal(good,true); assert.match(said.join("\n"),/first \(flow\), resumes after its usage limit, 2026-12-25T01:02/); assert.match(said.at(-1),/^ALL STOPPED\. /);
 });
 test("the full stop ends what an agent left running after its turn", t=>{
   const s=stopScene(t), left=(more={})=>["completed",{item:{type:"command_execution",status:"running",...more}}];

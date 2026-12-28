@@ -20,10 +20,27 @@ ENTRY = "online.ts"
 AUDIT = "audit/runtime.json"
 STATE = "audit/online.json"
 PENDING = "online-pending.json"
-HOSTS = ("0.1.16", "0.1.17", "0.1.18")
+ACCEPTED = "accepted-hosts.json"
 CONTROL = "support/worker/control.mjs"
 # Kept current in the installation root. Packages of earlier releases have the first one only.
 TOOL = (CONTROL, "support/worker/quota.ts", "support/worker/quota-events.ts")
+
+
+def accepted_hosts(file):
+    """The checked T3 versions, oldest first, each with its public source commit. A wrong file accepts nothing."""
+    try:
+        rows = config(file)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot read the accepted T3 versions in {file}") from error
+    require(type(rows) is list and rows and all(
+        type(r) is dict and r.keys() == {"version", "commit"}
+        and type(r["version"]) is str and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", r["version"])
+        and (r["commit"] is None or type(r["commit"]) is str and re.fullmatch("[0-9a-f]{40}", r["commit"]))
+        for r in rows) and len({r["version"] for r in rows}) == len(rows), f"Invalid list of accepted T3 versions in {file}")
+    return rows
+
+
+HOSTS = accepted_hosts(HERE / "hosts.json")
 
 
 def encoded(data):
@@ -67,7 +84,7 @@ def identity(root):
     directory(root / "workflow-safety", private=True)
     s = config(root / "userdata/server-runtime.json")
     # A Linux service may listen on 0.0.0.0 while publishing its loopback origin.
-    require(s.get("serverVersion") in HOSTS and loopback_primary(s)
+    require(s.get("serverVersion") in [h["version"] for h in HOSTS] and loopback_primary(s)
             and type(s.get("pid")) is int and s["pid"] > 1
             and type(s.get("port")) is int and 0 < s["port"] < 65536
             and s.get("origin") == f"http://127.0.0.1:{s['port']}", "Expected the tested local T3 server")
@@ -140,14 +157,20 @@ def checked_db(root, *, pruning, handlers):
             require(tag == f"{name}@{version}", "Unexpected workflow identity")
             needed.add(tag)
         if handlers:
-            # Stock 0.1.16 runsToEnd schedules up to five attempts after
+            # Stock runsToEnd schedules up to five attempts after
             # cancellation. Never collect a final attempt still in flight.
+            # Five failed attempts can also be the run's own, from before the cancellation. T3 then
+            # cleans up once more, after any step under way. The five attempts of a cancellation
+            # take over six hours, so an end within the first hour is the run's own. T3 forgets that
+            # cleanup if it stops first, so wait for it one day at most.
             for tag, in db.execute("""
                     SELECT DISTINCT r.engine_tag FROM workflow_runs r
                     LEFT JOIN workflow_steps s ON s.run_id = r.run_id AND s.name = 'onEnd'
                     WHERE r.status = 'cancelled'
                       AND (s.status IS NULL OR s.status = 'running'
-                           OR (s.status != 'completed' AND s.attempts < 5))"""):
+                           OR (s.status != 'completed' AND s.attempts < 5)
+                           OR (s.status = 'failed' AND julianday(s.ended_at) < julianday(r.ended_at, '+1 hour')
+                               AND julianday(r.ended_at) > julianday('now', '-1 day')))"""):
                 if tag in handlers:
                     needed.add(tag)
         for table in ("workflow_waits", "workflow_pool_places"):
@@ -550,6 +573,15 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
 
 def update(root, files, expected, adopt=None):
     upgrade(root, files=files, expected=expected, adopt=adopt)
+
+
+def announce(safety):
+    """Leave the accepted versions where running workflows can read them.
+
+    The file is outside the installed sources and the receipt, so accepting a version changes no workflow, and
+    an earlier release installs next to it.
+    """
+    atomic(safety / ACCEPTED, encoded(HOSTS), safety)
 
 
 def cleanup(root):

@@ -89,7 +89,7 @@ test("only the two reviewed gates can wake an owner and only an approved offer c
     assert.match(text, /^import \{ receives \} from "[^"]*delivery\.ts";$/m); // reads whether the thread can take a message
   }
   for (const file of sidebar) assert.deepEqual(importers(file), [...updates.users].sort());
-  const wakers = ["await-release-v2.ts", "validate-at-sha.ts", ...ownerWakes].sort();
+  const wakers = ["await-release-v2.ts", "operation-watch.ts", "validate-at-sha.ts", ...ownerWakes].sort();
   assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate, "lib/agent-limits-v1.ts", ...sidebar, ...ticketOwner, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ...sidebar, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*owner-wake-v1\.ts["']/), wakers);

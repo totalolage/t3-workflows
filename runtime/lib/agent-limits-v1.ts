@@ -112,13 +112,14 @@ const unprepared = (t: Thread) => !t.live && t.turns.length > 0 && t.turns.every
 // The thread to judge a step by, and to continue: the one that worked longest. T3's own second start usually ends at once.
 const main = (threads: Thread[]) => threads.filter(t => t.turns.length).sort((a, b) => worked(b) - worked(a))[0];
 // `result`: the thread that returned the step's result, when there is one.
-function receiptOf(threads: Thread[], result = "", now = Date.now()): Receipt {
+// `held`: how long a subagent that is still at work holds the step back.
+function receiptOf(threads: Thread[], result = "", now = Date.now(), held = SUBAGENT): Receipt {
   const none = { end: "" as const, thread: "", turn: "", path: "", startedAt: "", endedAt: "", error: "" };
   // A subagent's thread is never the step's own. While one is at work the step is too, as T3 wakes the thread that started it.
   // One that hangs does not hold the step back for good.
   const mains = threads.filter(t => !t.sub), own = threads.find(t => t.id === result && last(t));
   const ended = Math.max(0, ...mains.map(t => t.ended));
-  const live = !own && threads.some(t => t.live && (!t.sub || now - ended < SUBAGENT));
+  const live = !own && threads.some(t => t.live && (!t.sub || now - ended < held));
   const t = own ?? mains.find(t => t.live) ?? main(mains.filter(t => !unprepared(t))), turn = t && last(t);
   const failed = mains.findLast(unprepared);
   if (!t && failed) return { ...none, state: live ? "unknown" : "unsent", error: live ? "" : String(last(failed)!.failure.message ?? "").slice(0, 500) }; // nothing goes on in such a thread
@@ -173,9 +174,9 @@ async function settleAll(on: Live, asked: Asked) {
 // Settles what stopped on a limit, then tells how the step stands. T3 refuses to settle a thread in which something newer
 // started, and the caller looks again.
 // `settle` false: only tells.
-async function look(on: Live, asked: Asked, result: string, settle = true): Promise<typeof Look.Type> {
+async function look(on: Live, asked: Asked, result: string, held: number, settle = true): Promise<typeof Look.Type> {
   if (settle) await settleAll(on, asked);
-  const threads = threadsOf(on.root, asked), receipt = receiptOf(threads, result, on.now()), mains = threads.filter(t => !t.sub);
+  const threads = threadsOf(on.root, asked), receipt = receiptOf(threads, result, on.now(), held), mains = threads.filter(t => !t.sub);
   const resets = mains.filter(limited).map(t => Date.parse(last(t)!.failure.resetAt ?? "")).filter(Number.isFinite);
   return { receipt, reset: resets.length ? Math.max(...resets) : null,
     others: mains.filter(t => t.id !== receipt.thread && t.path && t.path !== receipt.path).map(t => t.path) };
@@ -218,6 +219,8 @@ const again = (brief: string, end: string, others: ReadonlyArray<string>) => [
 // the turn starts, as what was true before a long wait may no longer be. It gets the step and whether work on the task has begun,
 // and returns why the turn may not start, or "". The step then fails with `refused`. Its own steps need names made from `step`,
 // which differs each time.
+// `waitsForSubagents`: the workflow waits for subagents itself, in `recheck` and after the step, so without `recheck` it does
+// nothing. A turn that broke off is then told as soon as the step's own threads have ended, whatever subagents they left at work.
 // `once`: a model that got this far is never started again here, whatever became of its turn. Only `fallback` can still take over,
 // also after a usage limit cut off work that has begun, unless `fallbackUnsentOnly`. So the brief must be safe to repeat, as it must be
 // for T3's own second start: it looks for what is already there before it writes, and writes nothing when it cannot look.
@@ -225,7 +228,8 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
   const attempt = <A>(f: (signal?: AbortSignal) => Promise<A> | A) => Effect.tryPromise({ try: async (signal?: AbortSignal) => f(signal), catch: e => e as Error });
   // `earlier`: what happened before a fallback took over.
   const start = (name: string, input: any, earlier = { waited: false, begun: false }): any => Effect.gen(function* () {
-    const { cuts = 3, once, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, recheck, ...options } = input;
+    const { cuts = 3, once, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, recheck, waitsForSubagents, ...options } = input;
+    const patience = waitsForSubagents && recheck ? 0 : SUBAGENT;
     // A continued thread keeps its model and its place.
     const { model: _m, project: _p, workspace: _w, title: _t, runtimeMode: _r, interactionMode: _i, ...inThread } = options;
     const task = String(options.brief ?? "").trim(), alone = delegates === true ? "" : workAlone;
@@ -300,14 +304,14 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
       const result = done ? turn.thread?.threadId ?? "" : "";
       let paused = false;
       for (let i = 1, broken = 0; ; i++) {
-        const r = yield* host.step.try(`limits/after/${i}/${step}`, { returns: Look }, attempt(() => look(on, asked, result)));
+        const r = yield* host.step.try(`limits/after/${i}/${step}`, { returns: Look }, attempt(() => look(on, asked, result, patience)));
         if (r.outcome === "done") seen = r.value;
         // A result is not held back by a second thread that still runs. T3 may also continue a thread by itself after a restart.
         if (r.outcome === "done" && (done || seen!.receipt.state !== "unknown")) break;
         const at = yield* host.step(`limits/time/${i}/${step}`, { returns: Schema.Number }, Effect.sync(on.now)), expired = late(at);
         if (r.outcome !== "done" && (++broken >= LOOKS || expired)) {
           // A thread may still be set to resume, so nothing is sent again. What is known of it is told all the same.
-          const only = yield* host.step.try(`limits/seen/${step}`, { returns: Look }, attempt(() => look(on, asked, result, false)));
+          const only = yield* host.step.try(`limits/seen/${step}`, { returns: Look }, attempt(() => look(on, asked, result, patience, false)));
           if (only.outcome === "done") seen = done ? only.value : { ...only.value, receipt: { ...only.value.receipt, state: "unknown" as const } };
           break;
         }

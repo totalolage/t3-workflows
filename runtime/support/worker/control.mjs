@@ -148,6 +148,20 @@ const BEHIND = `SELECT p.thread_id FROM ${PROVIDERS} p JOIN ${THREADS} t ON t.th
       AND coalesce(${field("activeProviderThreadId")},p.provider_thread_id)=p.provider_thread_id
   UNION SELECT i.thread_id FROM ${ITEMS} i JOIN ${RUNS} r ON r.run_id=i.run_id WHERE i.type IN ('command_execution','dynamic_tool','subagent')
     AND i.status IN ('pending','running','waiting') AND r.status<>'rolled_back' AND NOT coalesce(${field("input.persistent", "i.payload_json")},0)`;
+// Since 0.1.18 T3 also tries a resumed turn again that met a limit without a later reset: 2, 5 and 15 minutes after its end, by
+// how many such turns in a row there were. Then it gives up. `n` counts them, up to the one that is too many.
+const RETRY = [2, 5, 15], ended = "coalesce(r.completed_at,r.requested_at)", source = field("usageLimitContinuationOfRunId", "r.payload_json");
+const REFUSED = `r.status='failed' AND ${source} IS NOT NULL AND coalesce((SELECT ${field("failure.class", "e.payload_json")}='usage_limit'
+    AND NOT coalesce(julianday(${field("failure.resetAt", "e.payload_json")}) > julianday(${ended}),0) FROM ${ITEMS} e
+  WHERE e.thread_id=r.thread_id AND e.run_id=r.run_id AND e.type='error' AND e.status='failed' AND e.node_id IS ${field("rootNodeId", "r.payload_json")}
+  ORDER BY e.updated_at DESC, e.ordinal DESC, e.turn_item_id DESC LIMIT 1),0)`;
+const refusals = since => `l AS MATERIALIZED (${LIMITED}),
+  f(run_id,thread_id,at,n) AS (SELECT r.run_id, r.thread_id, ${source}, 1 FROM ${RUNS} r WHERE r.run_id IN (SELECT run_id FROM l)
+      AND julianday(${ended}) > julianday('${since}') AND r.run_id=${last("r.thread_id")} AND ${REFUSED}
+    UNION ALL SELECT f.run_id, f.thread_id, ${source}, f.n+1 FROM f JOIN ${RUNS} r ON r.run_id=f.at AND r.thread_id=f.thread_id
+      WHERE f.n<=${RETRY.length} AND ${REFUSED})`;
+// A version that is not known counts as a new one: a thread too many is reported, one too few is not.
+const retries = root => { try { return !["0.1.16", "0.1.17"].includes(read(join(root, "userdata/server-runtime.json")).serverVersion); } catch { return true; } };
 // Turns that T3 will go on with later: after a restart it tries again one and then three minutes later when the provider did
 // not take the turn. Nothing is open until then. A turn that was stopped on purpose is not started again.
 const OWED = `SELECT r.run_id, r.thread_id, e.available_at AS at FROM orchestration_v2_effect_outbox e JOIN ${RUNS} r ON r.run_id=${field("sourceRunId", "e.payload_json")}
@@ -177,16 +191,29 @@ export function working({ root }, now = Date.now()) {
     SELECT ${FACTS} ${JOINED} WHERE r.run_id IN (SELECT id FROM step) AND r.status IN ${OPEN} ORDER BY r.requested_at;`)
     .filter(x => !turns.some(y => y.turn === x.turn)).map(x => ({ ...x, borrowed: 1, kind: x.status === "queued" ? "cancel" : "interrupt" }));
   // Off is T3's default, and T3 leaves defaults out of the file. A thread already set to resume does so either way.
-  const recovery = `${field("limitRecovery.runId")} IS r.run_id AND ${field("limitRecovery.resetAt")} IS f.reset`, on = settings(root).autoResumeLimitedThreads === true;
-  const limited = rows(root, `WITH RECURSIVE f AS MATERIALIZED (${LIMITED} AND julianday(reset) > julianday('${new Date(now - 30 * DAY).toISOString()}')),
+  const known = `${field("limitRecovery.runId")} IS r.run_id`, resumes = field("limitRecovery.autoResume"), recovery = `${known} AND ${field("limitRecovery.resetAt")} IS f.reset`;
+  const on = settings(root).autoResumeLimitedThreads === true;
+  const since = new Date(now - 30 * DAY).toISOString(), ours = "(r.thread_id IN (SELECT id FROM own) OR r.run_id IN (SELECT id FROM step))";
+  const resumable = `t.archived_at IS NULL AND t.deleted_at IS NULL AND ${field("settledOverride")} IS NOT 'settled'
+      AND NOT EXISTS (SELECT 1 FROM ${REQUESTS} q WHERE q.thread_id=r.thread_id AND q.status='pending')`;
+  // T3 does not start on a reset that is over for more than a day.
+  const planned = x => x.armed || Date.parse(x.reset) > now - DAY;
+  const limited = rows(root, `WITH RECURSIVE f AS MATERIALIZED (${LIMITED} AND julianday(reset) > julianday('${since}')),
       ${own("SELECT DISTINCT thread_id FROM f")}, ${steps("SELECT run_id FROM f")}
     SELECT ${FACTS}, f.reset, (${recovery}) AS armed
-    ${JOINED} JOIN f ON f.run_id=r.run_id WHERE (r.thread_id IN (SELECT id FROM own) OR r.run_id IN (SELECT id FROM step)) AND r.status='failed' AND r.run_id=${last("r.thread_id")}
-      AND julianday(f.reset) > julianday(coalesce(r.completed_at,${field("updatedAt")})) AND t.archived_at IS NULL AND t.deleted_at IS NULL
-      AND ${field("settledOverride")} IS NOT 'settled' AND CASE WHEN ${recovery} THEN ${field("limitRecovery.autoResume")} ELSE ${on ? 1 : 0} END
-      AND NOT EXISTS (SELECT 1 FROM ${REQUESTS} q WHERE q.thread_id=r.thread_id AND q.status='pending') GROUP BY r.run_id ORDER BY r.requested_at;`)
-    // T3 does not start on a reset that is over for more than a day.
-    .filter(x => x.armed || Date.parse(x.reset) > now - DAY).map(x => ({ ...x, kind: "stay" }));
+    ${JOINED} JOIN f ON f.run_id=r.run_id WHERE ${ours} AND r.status='failed' AND r.run_id=${last("r.thread_id")}
+      AND julianday(f.reset) > julianday(coalesce(r.completed_at,${field("updatedAt")})) AND ${resumable}
+      AND CASE WHEN ${recovery} THEN ${resumes} ELSE ${on ? 1 : 0} END GROUP BY r.run_id ORDER BY r.requested_at;`)
+    .filter(planned).map(x => ({ ...x, kind: "stay" }));
+  // T3 writes its time for the next try into the thread only at its next look, and takes no other time in a command. So the
+  // time is worked out here as T3 does it. A resume that was set for the thread alone also holds for the next try.
+  const refused = !retries(root) ? [] : rows(root, `WITH RECURSIVE ${refusals(since)}, ${own("SELECT thread_id FROM f")}, ${steps("SELECT run_id FROM f")}
+    SELECT ${FACTS}, ${ended} AS ended, max(f.n) AS n, (${known}) AS armed
+    ${JOINED} JOIN f ON f.run_id=r.run_id WHERE ${ours} AND ${resumable}
+      AND CASE WHEN ${known} THEN ${resumes} WHEN ${field("limitRecovery.runId")} IS ${source} AND ${resumes} THEN 1 ELSE ${on ? 1 : 0} END
+    GROUP BY r.run_id HAVING max(f.n)<=${RETRY.length} ORDER BY r.requested_at;`)
+    .map(x => ({ ...x, reset: new Date(Date.parse(x.ended) + RETRY[x.n - 1] * 60_000).toISOString() }))
+    .filter(planned).map(x => ({ ...x, kind: "stay" }));
   const behind = rows(root, `WITH RECURSIVE ${own(BEHIND)} SELECT ${FACTS} ${JOINED} WHERE r.thread_id IN (SELECT id FROM own)
       AND r.run_id=${last("r.thread_id")} AND r.status IN ('completed','failed','interrupted','cancelled') AND t.deleted_at IS NULL ORDER BY r.requested_at;`)
     .map(x => ({ ...x, kind: "stop", behind: 1 }));
@@ -197,7 +224,7 @@ export function working({ root }, now = Date.now()) {
     WHERE (NOT borrowed OR r.run_id IN (SELECT id FROM step)) AND t.deleted_at IS NULL ORDER BY r.requested_at;`)
     .map(x => ({ ...x, kind: "wait" }));
   const seen = new Set();
-  return [...turns, ...borrowed, ...limited, ...owed, ...behind].filter(x => !seen.has(x.turn) && seen.add(x.turn));
+  return [...turns, ...borrowed, ...refused, ...limited, ...owed, ...behind].filter(x => !seen.has(x.turn) && seen.add(x.turn));
 }
 
 // Steps that T3 still counts as running although their turn is over without a result. T3 starts such a step once more, or asks
@@ -215,7 +242,7 @@ export function restarting({ root }) {
     ORDER BY w.workflow, went.name;`).map(x => ({ ...x, soon }));
 }
 
-const command = x => ({ commandId: `command:full-stop:${randomUUID()}`, threadId: x.thread, ...({
+export const command = x => ({ commandId: `command:full-stop:${randomUUID()}`, threadId: x.thread, ...({
   stop: { type: "thread.stop", reason: "All workflow agents were stopped" },
   interrupt: { type: "run.interrupt", runId: x.turn, reason: "All workflow agents were stopped" },
   cancel: { type: "queued-run.cancel", runId: x.turn },

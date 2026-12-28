@@ -343,8 +343,10 @@ def install_guard(root):
 
 
 def install(root, files, expected, adopt=None):
+    from online import announce  # refuses without a valid list of accepted T3 versions
     with install_guard(root) as safety:
-        return install_locked(root, files, expected, adopt, safety)
+        install_locked(root, files, expected, adopt, safety)
+        announce(safety)
 
 
 def install_locked(root, files, expected, adopt, safety):
@@ -460,7 +462,7 @@ def runtime_stopped(root):
         # An update keeps the pinned CLI. Only the first setup needs a 0.1.16
         # primary, as a full one does.
         from online import HOSTS
-        return stopped(root, HOSTS)
+        return stopped(root, [h["version"] for h in HOSTS])
     return stopped(root)
 
 

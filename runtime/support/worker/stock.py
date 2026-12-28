@@ -88,11 +88,12 @@ def manifest(d):
     return {f.relative_to(d): proof(f) for f in d.rglob("*")}
 
 
-def install(root, platform=sys.platform):
+def install(root, platform=sys.platform, home=None):
+    """`home`: the T3 home with the Linux runtime to copy, when the copy goes to another folder."""
     if platform == "darwin":
         install_macos(root)
     elif platform == "linux":
-        install_linux(root)
+        install_linux(root, home or root)
     else:
         raise ValueError(f"Unsupported platform {platform}")
 
@@ -237,12 +238,12 @@ def stock_source(root):
     return source
 
 
-def install_linux(root):
+def install_linux(root, home):
     os.umask(0o077)
     safety = root / "workflow-safety"
     private(safety)
     dest = safety / ("stock-" + VERSION)
-    source = stock_source(root)
+    source = stock_source(home)
     if dest.exists() or dest.is_symlink():
         private(dest)
         verify_links(dest)

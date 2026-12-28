@@ -617,7 +617,9 @@ class LinuxStock(unittest.TestCase):
             macos.assert_called_once_with(self.root)
             linux.assert_not_called()
             stock.install(self.root, "linux")
-            linux.assert_called_once_with(self.root)
+            linux.assert_called_once_with(self.root, self.root)
+            stock.install(self.root, "linux", self.source)
+            linux.assert_called_with(self.root, self.source)
         with self.assertRaisesRegex(ValueError, "Unsupported platform"):
             stock.install(self.root, "win32")
 

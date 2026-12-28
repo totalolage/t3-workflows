@@ -5,6 +5,8 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 // A stopped check is advisory. No action targets the underlying run, its thread or its approvals.
 import { activeOperations } from "./lib/operation-progress-v2.ts";
 import { minute, due, eligible, identity, interval, sample } from "./lib/operation-watch-v1.ts";
+import { wakeOwner } from "./lib/owner-wake-v1.ts";
+import { hostNotice, unacceptedHost } from "./lib/host-notice-v1.ts";
 const { workflow, step, store, start, runs, title, skip, stop, Tick, every } = safeRuntime(T3);
 const enabled = store.entry("operation-watch/enabled", Schema.Boolean);
 const Sample = Schema.Struct({
@@ -19,7 +21,7 @@ const Reading = Schema.Struct({
 const inventory = () => Effect.tryPromise({ try: () => activeOperations(), catch: () => new Error("Cannot read local workflow progress") });
 const on = () => Effect.map(enabled.get, v => Option.isSome(v) && v.value);
 
-export const check = workflow("operation-check", { version: 14, payload: Target }, Effect.fn(function* (p: typeof Target.Type) {
+export const check = workflow("operation-check", { version: 16, payload: Target }, Effect.fn(function* (p: typeof Target.Type) {
   const state = store.entry("operation-watch/sample/" + p.id, State);
   const reading = yield* step("observe", { returns: Schema.NullOr(Reading) }, Effect.gen(function* () {
     if (!(yield* on())) return null;
@@ -61,9 +63,27 @@ export const check = workflow("operation-check", { version: 14, payload: Target 
   return yield* skip("No new stall indication");
 }));
 
+// T3 updates itself, and the installer refuses a version that nobody checked. Tell the thread that manages workflow releases once
+// per version, never a person. Off until t3 workflow store set operation-watch/release-thread '"<thread ID>"'.
+const releaseThread = store.entry("operation-watch/release-thread", Schema.String);
+const tellRelease = Effect.gen(function* () {
+  const owner = yield* releaseThread.get;
+  if (Option.isNone(owner)) return null;
+  const version = yield* Effect.try(() => unacceptedHost());
+  if (version === null) return null;
+  const told = store.entry("operation-watch/told-host/" + version, Schema.Boolean);
+  if (Option.isSome(yield* told.get)) return null;
+  // Not this run's ID: the next tick repeats an unconfirmed message under the same delivery ID, and T3 keeps the first.
+  const result = yield* Effect.tryPromise({ try: () => wakeOwner(hostNotice(version, owner.value)), catch: () => new Error("Notice failed") });
+  if (result === "queued") yield* told.set(true);
+  return result;
+});
+
 export const clock = workflow("operation-watch", {
-  version: 14, concurrency: 1, payload: Tick, triggers: [every("5 minutes")],
+  version: 16, concurrency: 1, payload: Tick, triggers: [every("5 minutes")],
 }, Effect.fn(function* () {
+  // A check that fails says nothing and is tried again at the next tick.
+  yield* step.try("host", { returns: Schema.NullOr(Schema.String) }, Effect.orElseSucceed(tellRelease, () => null));
   const scheduled = yield* step("scan", { returns: Schema.Number }, Effect.gen(function* () {
     if (!(yield* on())) return 0;
     const active = yield* inventory();
