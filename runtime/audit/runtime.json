@@ -1,5 +1,5 @@
 {
-  "await-release-v2.ts": "11d4ade4a77675384b035b6b3228ffa197c99a7d2cdd8988a32fb7c31226db7f",
+  "await-release-v2.ts": "ea6d0aaf53e31b54af28afecf0aff7b58e3738cbd89703233a1d9d82519c2117",
   "conversation-watch-support/context.ts": "89405dce5b0a3ac13ac17ffa8545523b45b36358361688eefe751624014ac30e",
   "conversation-watch-support/delivery.ts": "b87fadd82c4a1325db776bb154fe000be8c9d0f062d5e3c5f246e5c9104fc83d",
   "conversation-watch-support/earlier.ts": "8923c4a2151d2bc7f797533190326c4f7652c0268d2f4cc92eba207e36f96b2d",
@@ -26,7 +26,9 @@
   "lib/operation-watch-v1.ts": "f5b120479299f7ec32ad7caecdc3d004c32756da562bd7c984cacd33fc3d5dec",
   "lib/owner-wake-v1.ts": "07d181c7599196d05ceffa7a0061b1e866d3da6b8143dfd962252c563174208f",
   "lib/pending-v1.ts": "44ca57be69221c4784e36c9c2366965272ee2f84d1a5436304418d4a7f5346be",
+  "lib/pr-merge-v1.ts": "539b899db5a539f2fcfd2083e6bcda60715d975b70d6c4da03676f694c2550a3",
   "lib/reconnect-v1.ts": "fba1d089f593ec74fa425e7508abf5ad4651149f99f61d82759f925a6f03d90d",
+  "lib/release-tags-v1.ts": "0bea8ef7e46e6eb95014dce3435abdcfd394781c646a2afe3345ad0240b885ee",
   "lib/report-end1.ts": "3a119222c81f6c6c0210c75cb8dbce10d416eefff14a44d659be9164f75a1e3b",
   "lib/report-file-v1.ts": "55527994f56f543dd76551029e2f5c3862c22a70e2cd8afaa20e28477587c2bf",
   "lib/report1.ts": "a342ad9ac81477c3777ee4fb4595965e978beaafec13563741254573c8772aae",

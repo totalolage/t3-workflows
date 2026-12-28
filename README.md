@@ -9,7 +9,7 @@ Reusable T3 workflow definitions for macOS. This package is opt-in. Stow ignores
 | Workflow | How it starts | When it uses a model |
 | --- | --- | --- |
 | `conversation-watch` | Explicit Slack or Teams watch with a topic and optional owner | One read-only Drone turn per batch of new messages. Matches go to each subscribed owner in bounded batches. Empty waits, notices, outages and deadlines cannot initiate discovery. |
-| `await-release` | Explicit GitHub tag, branch, release or Jira watch | Never. Code verifies the requested evidence. The owner thread is woken once with the release or the end of the watch, and the follow-up brief. |
+| `await-release` | Explicit GitHub tag, branch, release or Jira watch, or a pull request to follow through its merge to the release | Never. Code verifies the requested evidence. A pull request that closes unmerged, or a source that stays unreadable for a day, also wakes the owner once. The owner thread is woken once with the release or the end of the watch, and the follow-up brief. |
 | `operation-watch` and `operation-check` | Five-minute local inventory and due checks | Never. Code measures progress of specific operations. A possible stall is visible on the check. It can also [tell one thread](#a-new-t3-version) about a T3 version that nobody checked. |
 | `validate-at-sha` | Trusted caller provides a command, worktree and commit | One analysis of an actual failed validation, by an agent on this server that has half an hour to start. Checks run under a lock and reattach on replay. A check that did not pass wakes the owner thread once. |
 | `dotfiles-repair` | Manual, with an explicit store opt-in | Never. Checks the dotfiles subagents installer and repairs local links when safe. |

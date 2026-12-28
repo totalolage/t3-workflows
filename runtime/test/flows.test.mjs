@@ -300,7 +300,7 @@ test("F3 jira + sha: only release.found completes; a fixVersions change does not
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
   const fv = { payload: { fieldId: "fixVersions", field: "Fix Version", from: null, fromString: null, to: "10001", toString: "42.70.0" } };
-  const r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", sha: FIX, intent: "i", then: THEN, until: new Date(t0 + 4 * 3600e3).toISOString() }, sc(t0, [[1, wake(1, "field.changed", fv)], [2, wake(2, "release.found", { payload: { tag: "v42.70.0", url: "U", sha: FIX, repo: "o/r" }, link: "U" })]]), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", sha: FIX, intent: "i", then: THEN, until: new Date(t0 + 4 * 3600e3).toISOString() }, sc(t0, [[1, wake(1, "field.changed", fv)], [2, wake(2, "release.found", { payload: { tag: "v42.70.0", url: "U", sha: FIX, repo: "o/r" }, link: "U" })]]), world);
   assert.equal(r.result.version, "v42.70.0");
   assert.match(subscribeArgs(world), /release\.found,github\.unavailable/);
   assert.deepEqual(tagSets(r), [["await-release", "jira", "ABC-1", "owner:owner1"]]);
@@ -310,13 +310,13 @@ test("F3 jira + sha: only release.found completes; a fixVersions change does not
 test("F3 jira without sha needs repo, and without a release the run keeps waiting", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   let world = makeWorld({ threads: { owner1: [] } });
-  const bad = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", intent: "i", then: THEN }, sc(t0, []), world);
+  const bad = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", intent: "i", then: THEN }, sc(t0, []), world);
   assert.match(bad.error, /kind jira without sha needs `repo`/);
   assert.equal(world.calls.filter((c) => c.startsWith("exangelos subscribe")).length, 0);
 
   world = makeWorld({ threads: { owner1: [] }, gh: () => "" }); // no release, no tag
   const fv = (to) => ({ payload: { fieldId: "fixVersions", field: "Fix Version", to: to ? "1" : null, toString: to } });
-  const r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 5 * 3600e3).toISOString() }, sc(t0, [[1, wake(1, "field.changed", fv("Kit 42.70.0"))], [2, wake(2, "field.changed", fv(null))]]), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 5 * 3600e3).toISOString() }, sc(t0, [[1, wake(1, "field.changed", fv("Kit 42.70.0"))], [2, wake(2, "field.changed", fv(null))]]), world);
   assert.deepEqual(r.stopped, { kind: "stop", reason: "until passed without a release" });
   assert.equal(r.result, undefined);
   const notes = reportTexts(world);
@@ -337,7 +337,7 @@ test("F3 jira without sha completes once the repo publishes the planned version 
   });
   const fv = { payload: { fieldId: "fixVersions", field: "Fix Version", to: "1", toString: "42.70.0" } };
   world.subs.push(...legacy(["sub_old"]));
-  const r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, replaces: ["sub_old"] }, sc(t0, [[1, wake(1, "field.changed", fv)]]), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, replaces: ["sub_old"] }, sc(t0, [[1, wake(1, "field.changed", fv)]]), world);
   assert.equal(r.result.version, "v42.70.0");
   assert.equal(r.result.real, true);
   assert.match(r.result.event, /Jira planned 42\.70\.0; o\/r has it as a release/);
@@ -348,7 +348,7 @@ test("F3 version names come from toString: a bare id in `to` is not a version", 
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
   const noName = { payload: { fieldId: "fixVersions", field: "Fix Version", to: "10001", toString: null } };
-  const r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "field.changed", noName)]]), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, wake(1, "field.changed", noName)]]), world);
   assert.ok(!reportTexts(world).some((t) => t.includes("plans")));
   assert.equal(r.result, undefined);
 });
@@ -359,7 +359,7 @@ test("F4 branch globs: a branch head must contain the fix sha", async () => {
   const world = makeWorld({ threads: { owner1: [] }, gh: (args) => compare[decodeURIComponent(String(args[1]).split("/compare/")[1].split("...")[0])] + "\n" });
   const r = await run(
     AR,
-    "awaitReleaseV25",
+    "awaitReleaseV27",
     { kind: "repo", repo: "o/r", branches: ["release/1.4*"], sha: FIX, intent: "i", then: THEN },
     sc(t0, [[1, wake(1, "branch.created", { payload: { name: "release/1.46", sha: "1" } })], [2, wake(2, "branch.moved", { payload: { name: "release/1.45", sha: "2", previous: "1" } })]]),
     world,
@@ -377,7 +377,7 @@ test("F4 repo + sha without a pattern watches every tag and release and checks c
   const world = makeWorld({ threads: { owner1: [] }, gh: (args) => (String(args[1]).includes("/compare/") ? (String(args[1]).includes("compare/v1.0.0...") ? "ahead\n" : "identical\n") : "") });
   const r = await run(
     AR,
-    "awaitReleaseV25",
+    "awaitReleaseV27",
     { kind: "repo", repo: "o/r", sha: FIX, intent: "i", then: THEN },
     sc(t0, [[1, wake(1, "tag.created", { payload: { name: "v1.0.0", sha: "1" } })], [2, wake(2, "release.published", { payload: { id: 7, tag: "v1.1.0", name: "v1.1.0", prerelease: false, url: "U" } })]]),
     world,
@@ -389,7 +389,7 @@ test("F4 repo + sha without a pattern watches every tag and release and checks c
 test("F4 a pattern without a sha completes on the first matching tag, as before", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
-  const r = await run(AR, "awaitReleaseV25", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN }, sc(t0, [[1, wake(1, "tag.created", { payload: { name: "v1.2.3", sha: "1" } })]]), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN }, sc(t0, [[1, wake(1, "tag.created", { payload: { name: "v1.2.3", sha: "1" } })]]), world);
   assert.equal(r.result.version, "v1.2.3");
   assert.match(subscribeArgs(world), /tags=\["v1\.\*"\] releases=\["v1\.\*"\]/);
 });
@@ -399,7 +399,7 @@ test("F5 an ownerless handoff stores a note and never starts a worktree", async 
   const base = { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i" };
   for (const project of [undefined, "proj-id", "/tmp/not-a-repo", "/repo"]) {
     const world = makeWorld();
-    const r = await run(AR, "awaitReleaseV25", { ...base, then: { brief: "b", project } },
+    const r = await run(AR, "awaitReleaseV27", { ...base, then: { brief: "b", project } },
       sc(t0, [[1, wake(1, "tag.created", { payload: { name: "v1.2.3", sha: "1" } })]]), world);
     assert.equal(r.error, null);
     assert.deepEqual(names(r, "agent"), []);
@@ -415,14 +415,14 @@ test("F10 await-release retires a legacy subscription only for a real event", as
   const ev = { payload: { name: "v1.2.3", sha: "1" } };
   const w1 = makeWorld({ threads: { owner1: [] }, gh: () => "refs/tags/v1.2.3\n" }); // GitHub confirms the hand-sent tag
   w1.subs.push(...legacy(["sub_legacy"]));
-  const r1 = await run(AR, "awaitReleaseV25", payload, sc(t0, [[1, manual(1, "tag.created", ev)]]), w1);
+  const r1 = await run(AR, "awaitReleaseV27", payload, sc(t0, [[1, manual(1, "tag.created", ev)]]), w1);
   assert.equal(r1.result.real, false);
   assert.ok(!w1.calls.some((c) => c.startsWith("exangelos cancel sub_legacy")));
   assert.ok(reports(w1).some(n => n.slug === "release"), "delivered, but not retired");
 
   const w2 = makeWorld({ threads: { owner1: [] } });
   w2.subs.push(...legacy(["sub_legacy"]));
-  const r2 = await run(AR, "awaitReleaseV25", payload, sc(t0, [[1, wake(1, "tag.created", ev)]]), w2);
+  const r2 = await run(AR, "awaitReleaseV27", payload, sc(t0, [[1, wake(1, "tag.created", ev)]]), w2);
   assert.equal(r2.result.real, true);
   assert.deepEqual(r2.log.find((l) => l.name === "retire-legacy").value, [{ id: "sub_legacy", state: "Cancelled", cancelled: true, note: "" }]);
 });
@@ -431,7 +431,7 @@ test("a notice wake (paused, failing, ...) is neither processed nor acknowledged
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
   const notice = { ...wake(1, "tag.created", {}), reason: "Paused" }; // bare pending line, no payload
-  const r = await run(AR, "awaitReleaseV25", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, notice]]), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN, until: new Date(t0 + 3600e3).toISOString() }, sc(t0, [[1, notice]]), world);
   assert.equal(r.result, undefined);
   assert.ok(!world.calls.some((c) => c.startsWith("exangelos ack")));
 });
@@ -446,7 +446,7 @@ test("R2-1 jira + sha: a hand-sent release.found never completes, whatever GitHu
   const startReads = (world) => world.calls.filter((c) => c.startsWith("gh ") && !/\/(releases\?|deployments\?)/.test(c));
   let world = makeWorld({ threads: { owner1: [] }, gh: (args) => (String(args[1]).includes("/compare/") ? "behind\n" : "") });
   world.subs.push(...legacy(["sub_legacy"]));
-  let r = await run(AR, "awaitReleaseV25", base, sc(t0, [[1, manual(1, "release.found", claim)]]), world);
+  let r = await run(AR, "awaitReleaseV27", base, sc(t0, [[1, manual(1, "release.found", claim)]]), world);
   assert.equal(r.result, undefined, "not completed");
   assert.deepEqual(r.stopped, { kind: "stop", reason: "until passed without a release" });
   assert.ok(!reportTexts(world).some((t) => t.includes("shipped in")), "no shipped handoff");
@@ -455,14 +455,14 @@ test("R2-1 jira + sha: a hand-sent release.found never completes, whatever GitHu
   // the same event from the connector completes, with no extra GitHub call, and retires the legacy subscription
   world = makeWorld({ threads: { owner1: [] } });
   world.subs.push(...legacy(["sub_legacy"]));
-  r = await run(AR, "awaitReleaseV25", base, sc(t0, [[1, wake(1, "release.found", claim)]]), world);
+  r = await run(AR, "awaitReleaseV27", base, sc(t0, [[1, wake(1, "release.found", claim)]]), world);
   assert.equal(r.result.version, "v1.2.3");
   assert.equal(r.result.real, true);
   assert.deepEqual(startReads(world), []);
   assert.ok(world.calls.some((c) => c.startsWith("exangelos cancel sub_legacy")));
   // a hand-sent event does not hide the real one that follows it
   world = makeWorld({ threads: { owner1: [] } });
-  r = await run(AR, "awaitReleaseV25", { ...base, replaces: undefined }, sc(t0, [[1, manual(1, "release.found", claim)], [2, wake(1, "release.found", claim)]]), world);
+  r = await run(AR, "awaitReleaseV27", { ...base, replaces: undefined }, sc(t0, [[1, manual(1, "release.found", claim)], [2, wake(1, "release.found", claim)]]), world);
   assert.equal(r.result.real, true);
 });
 
@@ -470,10 +470,10 @@ test("R2-1 repo without sha: a hand-sent tag or branch event counts only when th
   const t0 = at("2026-12-07T10:00:00Z");
   const until = new Date(t0 + 3600e3).toISOString();
   let world = makeWorld({ threads: { owner1: [] }, gh: () => "" });
-  let r = await run(AR, "awaitReleaseV25", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN, until }, sc(t0, [[1, manual(1, "tag.created", { payload: { name: "v1.2.3", sha: "1" } })]]), world);
+  let r = await run(AR, "awaitReleaseV27", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN, until }, sc(t0, [[1, manual(1, "tag.created", { payload: { name: "v1.2.3", sha: "1" } })]]), world);
   assert.equal(r.result, undefined);
   world = makeWorld({ threads: { owner1: [] }, gh: () => "refs/heads/release/1.45\n" });
-  r = await run(AR, "awaitReleaseV25", { kind: "repo", repo: "o/r", branches: ["release/*"], intent: "i", then: THEN, until }, sc(t0, [[1, manual(1, "branch.created", { payload: { name: "release/1.45", sha: "1" } })]]), world);
+  r = await run(AR, "awaitReleaseV27", { kind: "repo", repo: "o/r", branches: ["release/*"], intent: "i", then: THEN, until }, sc(t0, [[1, manual(1, "branch.created", { payload: { name: "release/1.45", sha: "1" } })]]), world);
   assert.equal(r.result.version, "release/1.45");
   assert.ok(world.calls.some((c) => c.includes("matching-refs/heads/release/1.45")));
 });
@@ -485,7 +485,7 @@ test("R2-2 jira without sha: a version Jira withdrew or replaced is not announce
   const release = (names) => (args) => (String(args[1]).includes("releases?per_page") && Date.now() >= t0 + 30 * 60e3 ? names : "");
   const go = async (events, published) => {
     const world = makeWorld({ threads: { owner1: [] }, gh: release(published) });
-    const r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 5 * 3600e3).toISOString() }, sc(t0, events.map((e, i) => [i + 1, wake(i + 1, "field.changed", e)])), world);
+    const r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 5 * 3600e3).toISOString() }, sc(t0, events.map((e, i) => [i + 1, wake(i + 1, "field.changed", e)])), world);
     return { r, world };
   };
   // v1.2.3 planned, then removed; v1.2.3 is published afterwards
@@ -511,14 +511,14 @@ test("R2-2 a version added and withdrawn within one wake is never announced, eve
   const together = (...events) => ({ subscription: "sub_1", source: "exangelos", reason: "Events", events, through: events.at(-1).number });
   const published = (args) => (String(args[1]).includes("releases?per_page") ? "v1.2.3\n" : ""); // the release exists from the start
   let world = makeWorld({ threads: { owner1: [] }, gh: published });
-  let r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 3 * 3600e3).toISOString() }, sc(t0, [[1, together(fv(1, null, "v1.2.3"), fv(2, "v1.2.3", null))]]), world);
+  let r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 3 * 3600e3).toISOString() }, sc(t0, [[1, together(fv(1, null, "v1.2.3"), fv(2, "v1.2.3", null))]]), world);
   assert.equal(r.result, undefined);
   assert.ok(!reportTexts(world).some((t) => t.includes("shipped in")));
   assert.equal(names(r, "step").filter((n) => n.startsWith("planned-") || n.startsWith("poll-")).length, 0, "no release lookup for a withdrawn version");
   assert.ok(!world.calls.some((c) => c.startsWith("gh ")));
   // the same two events, in the other order: withdrawn first (nothing to drop), then planned: that one is found
   world = makeWorld({ threads: { owner1: [] }, gh: published });
-  r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 3 * 3600e3).toISOString() }, sc(t0, [[1, together(fv(1, "v1.2.3", null), fv(2, null, "v1.2.3"))]]), world);
+  r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN, until: new Date(t0 + 3 * 3600e3).toISOString() }, sc(t0, [[1, together(fv(1, "v1.2.3", null), fv(2, null, "v1.2.3"))]]), world);
   assert.equal(r.result.version, "v1.2.3");
 });
 
@@ -623,7 +623,7 @@ test("R2-5 a legacy subscription that stays active fails the retire step instead
       if (cmd === "exangelos" && args[0] === "show" && args[1] === "sub_legacy" && mode === "show-fails") { w.calls.push(["exangelos", ...args].join(" ")); throw new Error("show boom"); }
       return orig(cmd, args);
     };
-    const r = await run(AR, "awaitReleaseV25", payload, sc(t0, [[1, wake(1, "tag.created", ev)]]), w);
+    const r = await run(AR, "awaitReleaseV27", payload, sc(t0, [[1, wake(1, "tag.created", ev)]]), w);
     assert.equal(r.result, undefined, `${mode}: the run did not complete`);
     assert.match(r.error, /legacy subscription not cancelled: sub_legacy is (Active|unknown)/, mode);
     assert.ok(reportTexts(w).some((t) => t.includes("shipped in v1.2.3")), "the owner was told first");
@@ -661,7 +661,7 @@ test("jira without sha: a published version is reported as such, not as proof th
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] }, gh: (args) => (String(args[1]).includes("releases?per_page") ? "v42.70.0\n" : "") });
   const fv = { payload: { fieldId: "fixVersions", field: "Fix Version", to: "1", toString: "Kit 42.70.0" } };
-  const r = await run(AR, "awaitReleaseV25", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN }, sc(t0, [[1, wake(1, "field.changed", fv)]]), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "jira", jira: "ABC-1", repo: "o/r", intent: "i", then: THEN }, sc(t0, [[1, wake(1, "field.changed", fv)]]), world);
   assert.match(r.result.event, /The version is published; without a sha its contents are not checked for the fix/);
   assert.ok(reportTexts(world).some((t) => t.includes("Without a commit, its contents were not checked for the fix.")));
 });
@@ -669,7 +669,7 @@ test("jira without sha: a published version is reported as such, not as proof th
 test("await-release: the wake limit is recorded without waking an agent", async () => {
   const t0 = at("2026-12-07T10:00:00Z");
   const world = makeWorld({ threads: { owner1: [] } });
-  const r = await run(AR, "awaitReleaseV25", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN }, sc(t0, []), world);
+  const r = await run(AR, "awaitReleaseV27", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "i", then: THEN }, sc(t0, []), world);
   assert.deepEqual(r.stopped, { kind: "stop", reason: "wake limit" });
   assert.match(r.log.find(l => l.name === "note/limit-note").value.text, /reached its wake limit \(2000 waits\) without a release/);
 });
@@ -682,7 +682,7 @@ test("R4-1 a wake that names another subscription is neither processed nor ackno
   const base = { kind: "jira", jira: "ABC-1", repo: "o/r", sha: FIX, intent: "i", then: THEN, replaces: ["sub_legacy"], until: new Date(t0 + 3 * 3600e3).toISOString() };
   const world = makeWorld({ threads: { owner1: [] } });
   world.subs.push(...legacy(["sub_legacy"]));
-  const r = await run(AR, "awaitReleaseV25", base, sc(t0, [[1, wake(1, "release.found", { ...claim, summary: "foreign" }, "sub_other")]]), world);
+  const r = await run(AR, "awaitReleaseV27", base, sc(t0, [[1, wake(1, "release.found", { ...claim, summary: "foreign" }, "sub_other")]]), world);
   assert.equal(r.result, undefined, "not completed by someone else's subscription");
   assert.ok(!reportTexts(world).some((t) => t.includes("shipped in")));
   assert.ok(!world.calls.some((c) => c.startsWith("exangelos cancel sub_legacy")), "nothing retired");
@@ -690,7 +690,7 @@ test("R4-1 a wake that names another subscription is neither processed nor ackno
   // control: the same event on this run's own subscription completes (different tag, so the result says which wake did it)
   const world2 = makeWorld({ threads: { owner1: [] } });
   world2.subs.push(...legacy(["sub_legacy"]));
-  const r2 = await run(AR, "awaitReleaseV25", base, sc(t0, [[1, wake(1, "release.found", { payload: { ...claim.payload, tag: "v-foreign" } }, "sub_other")], [2, wake(1, "release.found", { payload: { ...claim.payload, tag: "v-own" } }, "sub_1")]]), world2);
+  const r2 = await run(AR, "awaitReleaseV27", base, sc(t0, [[1, wake(1, "release.found", { payload: { ...claim.payload, tag: "v-foreign" } }, "sub_other")], [2, wake(1, "release.found", { payload: { ...claim.payload, tag: "v-own" } }, "sub_1")]]), world2);
   assert.equal(r2.result.version, "v-own");
 });
 
@@ -805,7 +805,7 @@ test("R7-2 a refusal fails the subscribe step of await-release too", async () =>
   const t0 = at("2026-12-07T10:00:00Z");
   const generic = makeWorld({ threads: { owner1: [] }, refuseSubscribe: () => ({ stdout: JSON.stringify({ error: { _tag: "ParametersInvalid", message: "no" } }), stderr: "", exit: 1 }) });
   generic.subs.push(other);
-  const r1 = await run(AR, "awaitReleaseV25", payload, sc(t0, []), generic, "run-B");
+  const r1 = await run(AR, "awaitReleaseV27", payload, sc(t0, []), generic, "run-B");
   assert.equal(r1.stopped, null);
   assert.match(r1.error ?? "", /exangelos subscribe .* failed/);
 });
@@ -1129,10 +1129,10 @@ async function releaseScenario({ state, events = [], payload = {}, hook, gh, dur
     if (args[0] === "show") return JSON.stringify({ subscription: w.subs.find(s => s.id === args[1]), changes: [{ kind: "create" }] });
     return out;
   };
-  const r = await run(AR, "awaitReleaseV25", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "release", then: THEN,
+  const r = await run(AR, "awaitReleaseV27", { kind: "repo", repo: "o/r", pattern: "v1.*", intent: "release", then: THEN,
     until: new Date(start + duration).toISOString(), ...payload }, sc(start, events), w);
   assert.equal(r.error, null);
-  assert.equal(r.opts.version, 25);
+  assert.equal(r.opts.version, 27);
   const warnings = r.log.filter(l => l.name?.startsWith("note/") && l.value.level === "warn");
   assert.ok(warnings.every(l => l.value.wake === false));
   assert.doesNotMatch(reportTexts(w).join(" "), /Recovered|Coverage impaired|watch stopped/);
@@ -1708,7 +1708,7 @@ test("await-release reports an unconfirmed release deadline on a lost connection
     }
     return exec(cmd,args);
   };
-  const r=await run(AR,"awaitReleaseV25",
+  const r=await run(AR,"awaitReleaseV27",
     {kind:"repo",repo:"o/r",pattern:"v1.*",intent:"i",until},sc(start,[]),world);
   assert.ok(disconnected);
   assert.equal(r.error,null);
@@ -1734,7 +1734,7 @@ for(const release of [false,true]) {
     world.classify=()=>({matches:[]});
     const wakes=[[300000,wake(1,release?"workflow.started":"message.new",{occurredAt:"2026-12-07T10:05:00Z"})]];
     if(release) wakes.push([301000,wake(2,"tag.created",{occurredAt:"2026-12-07T10:05:01Z",summary:"v1.2",payload:{tag:"v1.2",ref:"v1.2",name:"v1.2"}})]);
-    const r=await run(release?AR:CW,release?"awaitReleaseV25":"conversationWatchV42",
+    const r=await run(release?AR:CW,release?"awaitReleaseV27":"conversationWatchV42",
       release?offlineRepo:{...SLACK,until:offlineEnd},sc(offlineStart,wakes),world);
     assert.ok(down);
     assert.equal(r.error,null);
@@ -1781,7 +1781,7 @@ for(const [name, payload] of [["owned", SLACK], ["ownerless", SOLO]]) {
 }
 test("await-release leaves an out of scope tag unconfirmed after shutdown",async()=>{
   const w=makeWorld({threads:{owner1:[]}});
-  const r=await run(AR,"awaitReleaseV25",offlineRepo,
+  const r=await run(AR,"awaitReleaseV27",offlineRepo,
     sc(offlineStart,[[2*3600000,wake(1,"tag.created",{occurredAt:offlineEnd,summary:"v1.2",payload:{tag:"v1.2",ref:"v1.2",name:"v1.2"}})]]),w);
   assert.equal(r.error,null);
   assert.equal(w.sendCount,0);
@@ -1812,7 +1812,7 @@ test("await-release preserves the matching release in a mixed cutoff batch",asyn
   const mixed=preCutoffTag();
   mixed.events.push({number:2,type:"tag.created",occurredAt:"2026-12-07T12:00:05Z",payload:{tag:"v1.3",ref:"v1.3",name:"v1.3"}});
   mixed.through=2;
-  const r=await run(AR,"awaitReleaseV25",offlineRepo,sc(offlineStart,[[2*3600000,mixed]]),w);
+  const r=await run(AR,"awaitReleaseV27",offlineRepo,sc(offlineStart,[[2*3600000,mixed]]),w);
   assert.equal(r.error,null);
   assert.match(r.log.find(l=>l.name==="note/release")?.value.text??"",/shipped in v1\.2/);
   assert.deepEqual(w.calls.filter(c=>c.startsWith("exangelos ack")),["exangelos ack sub_1 --through 1"]);
@@ -1834,7 +1834,7 @@ test("await-release drains a buffered tag when offline upkeep expires",async()=>
     }
     return exec(cmd,args);
   };
-  const r=await run(AR,"awaitReleaseV25",offlineRepo,scenario,w);
+  const r=await run(AR,"awaitReleaseV27",offlineRepo,scenario,w);
   assert.equal(r.error,null);
   assert.match(r.log.find(l=>l.name==="note/release")?.value.text??"",/shipped in v1\.2/);
   assert.ok(coverageNotes(r).some(text=>/Coverage (impaired|gap)/.test(text)));
@@ -1844,7 +1844,7 @@ test("await-release takes a pre-pause buffered tag without resuming the paused w
   const w=makeWorld();
   const scenario=sc(offlineStart,[[3600000,preCutoffTag()]]);
   jumpAfterCutoff(w,scenario,true);
-  const r=await run(AR,"awaitReleaseV25",offlineRepo,scenario,w);
+  const r=await run(AR,"awaitReleaseV27",offlineRepo,scenario,w);
   assert.equal(r.error,null);
   assert.match(r.log.find(l=>l.name==="note/release")?.value.text??"",/shipped in v1\.2/);
   assert.equal(w.calls.some(c=>/^exangelos (renew|resume)/.test(c)),false);
@@ -1861,12 +1861,13 @@ for (const kind of ["tag","branch","plan"]) {
     let reads=0;
     const w=makeWorld({gh:a=>{
       if(a.at(-1).includes("html_url")) return ""; // the start check, long before the cutoff
+      if(a[1]==="graphql") return JSON.stringify({data:{repository:{object:{oid:"a".repeat(40),committedDate:offlineEnd},refs:{pageInfo:{hasNextPage:false},nodes:[]}}}}); // and its tags
       reads++;
       scenario.now=offlineStart+5*3600000;
       return String(a[1]).includes("releases?per_page")?"v42.70.0\n":"behind\n";
     }});
     if(!during) jumpAfterCutoff(w,scenario);
-    const r=await run(AR,"awaitReleaseV25",p,scenario,w);
+    const r=await run(AR,"awaitReleaseV27",p,scenario,w);
     assert.equal(r.error,null);
     assert.equal(r.log.some(l=>l.name==="note/release"),false);
     assert.ok(coverageNotes(r).some(t=>/Coverage gap on sub_1/.test(t)));
@@ -1892,7 +1893,7 @@ for (const kind of ["manual","backlog"]) test("await-release drains a genuine re
   const wakes=[[3600000,preCutoffTag()]];
   if(kind==="manual") wakes.unshift([1,manual(7,"tag.created",{occurredAt:"2026-12-07T10:00:00Z",payload:{name:"v1.1"}})]);
   const scenario=sc(offlineStart,wakes);
-  const r=await run(AR,"awaitReleaseV25",offlineRepo,scenario,w);
+  const r=await run(AR,"awaitReleaseV27",offlineRepo,scenario,w);
   assert.equal(r.error,null);
   assert.ok(failures>0);
   assert.ok(scenario.now>=Date.parse(offlineEnd));
@@ -1917,10 +1918,10 @@ test("status: quiet watches record one waiting status across hourly waits", asyn
   for (const [mod, exp, payload, about, now, ended, connector] of [
     [CW, "conversationWatchV42", SLACK, "Slack conversation", "Waiting for new messages", "Watch period ended", "slack"],
     [CW, "conversationWatchV42", { ...SOLO, label: "Sample chat" }, "Sample chat", "Waiting for new messages", "Watch period ended", "slack"],
-    [AR, "awaitReleaseV25", REPO, "o/r v1.*", "Waiting for a matching release", "Watch period ended, no release found", "github-repo"],
-    [AR, "awaitReleaseV25", { ...REPO, pattern: undefined, sha: "a".repeat(40) }, "o/r", "Waiting for a release with the fix", "Watch period ended, no release found", "github-repo"],
-    [AR, "awaitReleaseV25", { ...REPO, pattern: undefined, branches: ["release/*"] }, "o/r release/*", "Waiting for a matching branch", "Watch period ended, no release found", "github-repo"],
-    [AR, "awaitReleaseV25", PLAN, "ABC-1", "Waiting for Jira to plan a version", "Watch period ended, no release found", "jira"],
+    [AR, "awaitReleaseV27", REPO, "o/r v1.*", "Waiting for a matching release", "Watch period ended, no release found", "github-repo"],
+    [AR, "awaitReleaseV27", { ...REPO, pattern: undefined, sha: "a".repeat(40) }, "o/r", "Waiting for a release with the fix", "Watch period ended, no release found", "github-repo"],
+    [AR, "awaitReleaseV27", { ...REPO, pattern: undefined, branches: ["release/*"] }, "o/r release/*", "Waiting for a matching branch", "Watch period ended, no release found", "github-repo"],
+    [AR, "awaitReleaseV27", PLAN, "ABC-1", "Waiting for Jira to plan a version", "Watch period ended, no release found", "jira"],
   ]) {
     const r = await run(mod, exp, { ...payload, until }, sc(t0, []), makeWorld({ threads: { owner1: [] } }));
     const [start, waiting, last, end, ...rest] = checkStatus(r);
@@ -2103,7 +2104,7 @@ test("status: a planned version is a neutral fact, dropped with the plan, and ne
   let published = false;
   const world = makeWorld({ threads: { owner1: [] }, gh: () => published ? "v1.2.3" : "" });
   world.onExec = () => { published = globalThis.__SC.now > t0 + 9 * 3600e3; };
-  const r = await run(AR, "awaitReleaseV25", PLAN, sc(t0, [
+  const r = await run(AR, "awaitReleaseV27", PLAN, sc(t0, [
     [1, planned(1, { toString: "1.2.3" })], [4 * 3600e3, planned(2, { fromString: "1.2.3", toString: "" })],
     [8 * 3600e3, planned(3, { toString: "1.2.3" })],
   ]), world);
@@ -2120,7 +2121,7 @@ test("status: only a release checked for the commit says the fix is included", a
   const t0 = at("2026-12-07T10:00:00Z");
   for (const [compare, last] of [["behind", ["done", "Fix found in v1.2.3"]], ["ahead", ["done", "Watch period ended, no release found"]]]) {
     const world = makeWorld({ threads: { owner1: [] }, gh: () => compare });
-    const r = await run(AR, "awaitReleaseV25", { ...REPO, sha: "a".repeat(40), until: new Date(t0 + 3 * 3600e3).toISOString() },
+    const r = await run(AR, "awaitReleaseV27", { ...REPO, sha: "a".repeat(40), until: new Date(t0 + 3 * 3600e3).toISOString() },
       sc(t0, [[1, wake(1, "tag.created", { payload: { name: "v1.2.3" } })]]), world);
     assert.deepEqual(saidBy(r).at(-1), last);
     assert.deepEqual(checkStatus(r).at(-1).facts, compare === "behind" ? [{ label: "Fix", value: "Included", ok: true }] : undefined);
@@ -2131,7 +2132,7 @@ test("status: an outage and its recovery are shown once, and only a release watc
   const t0 = at("2026-12-07T10:00:00Z");
   for (const [mod, exp, payload, down, goal, ended] of [
     [CW, "conversationWatchV42", SLACK, "Waiting for Slack access to recover", "Waiting for new messages", "Watch period ended"],
-    [AR, "awaitReleaseV25", REPO, "Waiting for GitHub access to recover", "Waiting for a matching release", "Watch ended; releases may be missing"],
+    [AR, "awaitReleaseV27", REPO, "Waiting for GitHub access to recover", "Waiting for a matching release", "Watch ended; releases may be missing"],
   ]) {
     const w = makeWorld({ threads: { owner1: [] } });
     w.onExec = () => {
@@ -2165,8 +2166,8 @@ test("status: a full replay requests the same steps in order and keeps every rec
     for (const [mod, exp, payload, wakes] of [
       [CW, "conversationWatchV42", { ...SLACK, hours: HOURS, until }, messages],
       [CW, "conversationWatchV42", { ...SOLO, until }, messages],
-      [AR, "awaitReleaseV25", { ...REPO, until }, () => [[5 * 3600e3, wake(1, "tag.created", { payload: { name: "v1.2.3" } })]]],
-      [AR, "awaitReleaseV25", { ...PLAN, until }, () => [[1, planned(1, { toString: "1.2.3" })]]],
+      [AR, "awaitReleaseV27", { ...REPO, until }, () => [[5 * 3600e3, wake(1, "tag.created", { payload: { name: "v1.2.3" } })]]],
+      [AR, "awaitReleaseV27", { ...PLAN, until }, () => [[1, planned(1, { toString: "1.2.3" })]]],
     ]) {
       journal = new Map();
       asked = [];
