@@ -1,4 +1,4 @@
-// Read-only snapshot of the workflow registry of a running stock T3 0.1.16, 0.1.17 or 0.1.18 server.
+// Read-only snapshot of the workflow registry of a running stock T3 server of an accepted version (hosts.json).
 // Sessions always come from the pinned stock 0.1.16 CLI.
 // Usage: node registry.mjs <absolute-root> <expected-pid> <expected-port>
 import { spawn } from "node:child_process"
@@ -6,7 +6,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const HOSTS = ["0.1.16", "0.1.17", "0.1.18"]
+const HOSTS = new URL("./hosts.json", import.meta.url)
 const CLI_VERSION = "0.1.16"
 const SCOPE = "orchestration:read"
 const LIMITS = { total: 30000, step: 10000, cli: 10000 }
@@ -34,6 +34,17 @@ function readOwned(path) {
   }
 }
 
+// The checked T3 versions. A missing or wrong file accepts nothing.
+function accepted() {
+  const rows = JSON.parse(readFileSync(HOSTS, "utf8"))
+  ok(Array.isArray(rows) && rows.length)
+  for (const row of rows) {
+    ok(typeof row?.version === "string" && /^\d+\.\d+\.\d+$/.test(row.version))
+    ok(row.commit === null || (typeof row.commit === "string" && /^[0-9a-f]{40}$/.test(row.commit)))
+  }
+  return rows.map(row => row.version)
+}
+
 // Every path that the session token or the CLI depends on, checked together.
 function identity(root, pid, port) {
   owned(root, "directory", 0o022)
@@ -46,7 +57,7 @@ function identity(root, pid, port) {
   ok(binary.mode & 0o100)
   const runtime = readOwned(join(root, "userdata", "server-runtime.json"))
   const server = JSON.parse(runtime)
-  ok(HOSTS.includes(server.serverVersion) && server.host === "127.0.0.1")
+  ok(accepted().includes(server.serverVersion) && server.host === "127.0.0.1")
   ok(server.pid === pid && server.origin === `http://127.0.0.1:${port}`)
   ok(server.port === undefined || server.port === port)
   process.kill(pid, 0)

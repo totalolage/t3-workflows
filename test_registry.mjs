@@ -8,7 +8,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { main, registry, summarize } from "./registry.mjs"
 
 const SCRIPT = fileURLToPath(new URL("./registry.mjs", import.meta.url))
@@ -125,6 +125,26 @@ test("prints one compact object and revokes a read-only session", async t => {
   assert.equal(url, `http://127.0.0.1:${PORT}/api/auth/websocket-ticket/rpc`)
   assert.equal(init.redirect, "error")
   assert.ok(tr.seen.urls[0].startsWith(`ws://127.0.0.1:${PORT}/ws?`))
+})
+
+test("a missing or wrong list of accepted versions accepts no server", async t => {
+  const f = fixture(t)
+  const copy = join(f.root, "registry.mjs")
+  writeFileSync(copy, readFileSync(SCRIPT))
+  const module = await import(pathToFileURL(copy).href)
+  const list = join(f.root, "hosts.json")
+  const row = { version: "0.1.16", commit: null }
+  for (const text of [null, "", "{", "null", "[]", "{}", '"0.1.16"', '["0.1.16"]', ...[
+    row, [{ version: "0.1.16" }], [{ ...row, commit: "64fe9a63" }], [row, { ...row, version: "*" }], [row, null],
+  ].map(v => JSON.stringify(v))]) {
+    if (text !== null) writeFileSync(list, text)
+    const { options } = transport()
+    await assert.rejects(module.registry(f.args, { env: { PATH: process.env.PATH, T3CODE_HOME: f.root }, ...options }), text ?? "missing")
+  }
+  assert.deepEqual(f.calls(), [])
+  writeFileSync(list, JSON.stringify([row]))
+  const { options } = transport()
+  assert.equal((await module.registry(f.args, { env: { PATH: process.env.PATH, T3CODE_HOME: f.root }, ...options })).revision, 2)
 })
 
 test("reads every tested server with the pinned 0.1.16 CLI", async t => {

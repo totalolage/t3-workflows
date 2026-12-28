@@ -10,12 +10,12 @@ Reusable T3 workflow definitions for macOS. This package is opt-in. Stow ignores
 | --- | --- | --- |
 | `conversation-watch` | Explicit Slack or Teams watch with a topic and optional owner | One read-only Drone turn per batch of new messages. Matches go to each subscribed owner in bounded batches. Empty waits, notices, outages and deadlines cannot initiate discovery. |
 | `await-release` | Explicit GitHub tag, branch, release or Jira watch | Never. Code verifies the requested evidence. The owner thread is woken once with the release or the end of the watch, and the follow-up brief. |
-| `operation-watch` and `operation-check` | Five-minute local inventory and due checks | Never. Code measures progress of specific operations. A possible stall is visible on the check. |
+| `operation-watch` and `operation-check` | Five-minute local inventory and due checks | Never. Code measures progress of specific operations. A possible stall is visible on the check. It can also [tell one thread](#a-new-t3-version) about a T3 version that nobody checked. |
 | `validate-at-sha` | Trusted caller provides a command, worktree and commit | One analysis of an actual failed validation, by an agent on this server that has half an hour to start. Checks run under a lock and reattach on replay. A check that did not pass wakes the owner thread once. |
 | `dotfiles-repair` | Manual, with an explicit store opt-in | Never. Checks the dotfiles subagents installer and repairs local links when safe. |
 | `subscription-control` | A signed-in local panel submits a specific revision and target | Never. A bounded local request applies a user-selected Exangelos change. |
 
-Reports and status records remain passive. Two event-driven deliveries can wake an owner thread: a [conversation match](runtime/conversation-watch-support/delivery.ts) and an [awaited result](runtime/lib/owner-wake-v1.ts). An overlay can also [open the one thread that owns a ticket](runtime/conversation-watch-support/owner-queue.ts) after a person approved that work. Its IDs follow from the ticket, so a repeat never opens a second one. The core rule is **zero agent polling**. Never launch a model to see whether work happened, check quota, retry a failed lookup, or read a missed conversation. Use Exangelos events or explicit deterministic checks. Keep work policies, account identifiers, saved connector data and project defaults outside this package.
+Reports and status records remain passive. Two event-driven deliveries can wake an owner thread: a [conversation match](runtime/conversation-watch-support/delivery.ts) and an [awaited result](runtime/lib/owner-wake-v1.ts). The notice of an unchecked T3 version uses the second one. An overlay can also [open the one thread that owns a ticket](runtime/conversation-watch-support/owner-queue.ts) after a person approved that work. Its IDs follow from the ticket, so a repeat never opens a second one. The core rule is **zero agent polling**. Never launch a model to see whether work happened, check quota, retry a failed lookup, or read a missed conversation. Use Exangelos events or explicit deterministic checks. Keep work policies, account identifiers, saved connector data and project defaults outside this package.
 
 ### Conversation matches
 
@@ -29,7 +29,7 @@ The [local transport](runtime/conversation-watch-support/owner-queue.ts) uses a 
 
 Clone the [standalone package](https://github.com/totalolage/t3-workflows) and run these commands from its root. If you already manage the package inside dotfiles, use the `t3-workflows` subdirectory instead.
 
-Use Node 24 and Python 3.15. First setup targets the signed T3 Code 0.1.16 macOS app. Online installation and pruning support primary servers 0.1.16, 0.1.17 and 0.1.18, whose scheduler and registry contracts have been verified. An upgrade leaves the primary, the pinned 0.1.16 CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
+Use Node 24 and Python 3.15. First setup targets the signed T3 Code 0.1.16 macOS app. Online installation and pruning support the primary servers in [hosts.json](hosts.json), whose scheduler and registry contracts have been verified. A missing or wrong list accepts none. An upgrade leaves the primary, the pinned 0.1.16 CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
 
 ```sh
 ./test.sh
@@ -56,6 +56,20 @@ Verify the whole assembled release in an isolated stock server before publishing
 If interrupted, repeat the same operation with the same verified sources. `workflow-safety/online-pending.json` protects the transition. A visible version may already have new runs, so recovery verifies the saved plan and finishes it in place. If the registry, journal, receipt or source no longer agrees, leave service running and inspect the mismatch. Never delete the pending record or replace live files by hand.
 
 Ship one current version per name. Increase every version in an entrypoint whose code or local dependencies change. Keep the same workflow names between online releases. Renames and removals require a separate migration plan. The control tool may import from `lib/` and `audit/` only what the [earlier copies at the root](runtime/test/support/installed-root) export too. A refused update is not a request to stop services.
+
+### A new T3 version
+
+T3 updates itself. The installer refuses a version that is not in [hosts.json](hosts.json), while installed workflows go on running. `operation-watch` can tell the thread that manages workflow releases, once per version. It never asks a person and pauses nothing. Name the thread to switch this on. Without it nothing is sent:
+
+```sh
+t3 workflow store set operation-watch/release-thread '"<thread ID>"'
+```
+
+The notice works whether progress checks are enabled or not. Each successful `--install` writes the list to `workflow-safety/accepted-hosts.json`, outside the installed sources. The workflow reads it there, so accepting a version needs no new version of a workflow. To accept one:
+
+1. Run `python3.15 -B prepare_host.py <version> --out <new folder>` while that version of the app is installed. It copies the stock server from the signed app, fetches T3's public source of the last accepted and the new version, and writes what changed in the parts we depend on, with an `OVERVIEW.md`. It changes nothing else.
+2. Read the changes, and try the stock copy as a throwaway server by hand: update an installation with an open run, route an event to a thread and send the thread commands.
+3. Add the version and its source commit at the end of `hosts.json` in a reviewed commit, with the tests that name the accepted versions. Then run `--install` again, also when no workflow changed.
 
 ### First setup
 

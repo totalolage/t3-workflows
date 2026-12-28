@@ -196,6 +196,43 @@ test("a subagent that hangs does not hold the step back for good", async t => {
   assert.ok(w.sent[1].at - w.sent[0].at >= 6 * HOUR && w.sent[1].at - w.sent[0].at < 7 * HOUR);
 });
 
+test("a workflow that waits for subagents itself hears at once of a turn that broke off, before anything starts again", async t => {
+  const hang = x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); };
+  const go = async (options, first = crash("transport_error", MIN), more = {}) => {
+    const seen = [], w = await scene(t, { job: [{ ...first, hold: hang }] }, { ...more, options: { delegates: true, ...options,
+      ...(options.recheck !== false && { recheck: x => lazy(async () => { seen.push(x); return options.answer ?? ""; }) }) } });
+    return { w, seen };
+  };
+  const { w, seen } = await go({ waitsForSubagents: true });
+  assert.deepEqual([w.result.outcome, w.names, seen], ["done", ["job", "job/continue-1"], [{ step: "job/continue-1", begun: true }]]);
+  assert.ok(w.sent[1].at - w.sent[0].at < 10 * MIN);
+  assert.ok(!("waitsForSubagents" in w.sent[0]) && !("recheck" in w.sent[0]));
+  const refused = await go({ waitsForSubagents: true, answer: "busy" });
+  assert.deepEqual([refused.w.names, refused.w.result.refused, refused.w.result.receipt.end, refused.w.result.thread], [["job"], true, "cut", { threadId: "t1" }]);
+  // Without the option, or without a check that could wait, everything stays as it was.
+  for (const options of [{}, { waitsForSubagents: true, recheck: false }]) {
+    const { w } = await go(options);
+    assert.deepEqual([w.result.outcome, w.names], ["done", ["job", "job/continue-1"]]);
+    assert.ok(w.sent[1].at - w.sent[0].at >= 6 * HOUR);
+  }
+  // Nor does a usage limit or another model skip the check.
+  for (const [options, next] of [[{}, "job/continue-1"], [{ fallback: claude }, "job/fallback"], [{ fallback: claude, fallbackUnsentOnly: true }, "job/continue-1"]]) {
+    const { w, seen } = await go({ waitsForSubagents: true, ...options }, limit(HOUR, MIN));
+    assert.deepEqual([w.names, seen], [["job", next], [{ step: next, begun: true }]]);
+  }
+  // Quota that ran low after the turn broke off.
+  const low = await go({ waitsForSubagents: true, fallback: claude }, undefined, { quota: { codex: now => (now > T0 + MIN ? 0 : 80) } });
+  assert.deepEqual([low.w.names, low.seen], [["job", "job/fallback"], [{ step: "job/fallback", begun: true }]]);
+});
+
+test("the step's own thread still holds it back when the workflow waits for subagents itself", async t => {
+  let world;
+  const w = await scene(t, { job: [{ status: "running", take: MIN }] }, { options: { delegates: true, waitsForSubagents: true, recheck: () => lazy(async () => "") },
+    before: (name, x) => { world = x; if (name === "limits/after/4/job") world.db.prepare("UPDATE orchestration_v2_projection_runs SET status='failed', completed_at=? WHERE thread_id='t1' AND status='running'").run(new Date(world.now).toISOString()); } });
+  assert.deepEqual(w.names, ["job", "job/continue-1"]);
+  assert.equal(w.sleeps.filter(([name]) => name.startsWith("limits/look/")).length, 3);
+});
+
 test("nor one that hangs while the continuation gets no turn", async t => {
   const stuck = { ...crash("transport_error", MIN), hold: x => { x.thread("stuck", "job", "", "t1"); x.turn("stuck", { status: "running", take: 0 }); } };
   const w = await scene(t, { job: [stuck], "job/continue-1": [] }, { before: (_, x) => { if (x.now > T0 + 20 * HOUR) throw Error("still waiting"); } });

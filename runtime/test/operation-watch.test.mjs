@@ -2,7 +2,10 @@ import { statusTrail } from "./support/status.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { install, Effect } from "./support/mock.mjs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { install, routeExec, Effect } from "./support/mock.mjs";
 import { identity, minute, interval, due } from "../lib/operation-watch-v1.ts";
 
 const now = Date.parse("2026-12-15T16:00:00Z");
@@ -120,4 +123,94 @@ test("unchanged observations are silent and a possible stall reveals no identifi
   assert.doesNotMatch(JSON.stringify(stamp), /secret|fix-1|example-drive/);
   await end(check,"skip");
   assert.deepEqual(statusTrail(__LOG),[stamp]);
+});
+
+const THREAD = "thread-releases";
+const LIST = "workflow-safety/accepted-hosts.json", SERVER = "userdata/server-runtime.json";
+// A home with its two files, and a tick of the clock with nothing else to do. `answers` are T3's, one per message.
+function home(t, answers = []) {
+  reset();
+  active = [];
+  const root = mkdtempSync(join(tmpdir(), "host-notice-"));
+  const before = process.env.T3CODE_HOME;
+  process.env.T3CODE_HOME = root;
+  t.after(() => {
+    if (before === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = before;
+    rmSync(root, { recursive: true });
+  });
+  for (const dir of ["workflow-safety", "userdata"]) mkdirSync(join(root, dir));
+  const world = { wakes: [], ownerWake: () => {
+    const answer = answers.shift() ?? "queued";
+    if (answer instanceof Error) throw answer;
+    return answer;
+  } };
+  routeExec(world);
+  const put = (file, value) => writeFileSync(join(root, file), typeof value === "string" ? value : JSON.stringify(value));
+  put(LIST, [{ version: "0.1.17", commit: null }, { version: "0.1.18", commit: null }]);
+  put(SERVER, { serverVersion: "0.1.19" });
+  __SC.store.set("operation-watch/release-thread", THREAD);
+  return { put, wakes: world.wakes, remove: file => rmSync(join(root, file)), tick: () => end(clock, "skip") };
+}
+
+test("an unknown T3 version is told once to the thread that manages releases", async t => {
+  const { put, wakes, tick } = home(t);
+  await tick();
+  await tick();
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].owner, THREAD);
+  for (const part of [/T3 Code 0\.1\.19 runs/, /blocked until it is checked/, /already installed go on running/, /prepare_host\.py 0\.1\.19/])
+    assert.match(wakes[0].text, part);
+  put(SERVER, { serverVersion: "0.1.20" });
+  await tick();
+  put(SERVER, { serverVersion: "0.1.19" });
+  await tick();
+  assert.deepEqual(wakes.map(w => w.event), ["0.1.19", "0.1.20"]);
+  // Nothing for a person: no question, note, status or stopped run.
+  assert.equal(__LOG.some(e => e.kind === "ask" || /^(?:note|status)/.test(e.name)), false);
+});
+
+test("the notice also works while progress checks are off, and is off without a thread", async t => {
+  const { wakes, tick } = home(t);
+  __SC.store.delete("operation-watch/enabled");
+  __SC.store.delete("operation-watch/release-thread");
+  await tick();
+  assert.equal(wakes.length, 0);
+  __SC.store.set("operation-watch/release-thread", THREAD);
+  await tick();
+  assert.equal(wakes.length, 1);
+});
+
+test("an accepted version is silent, also one accepted later", async t => {
+  const { put, wakes, tick } = home(t);
+  put(SERVER, { serverVersion: "0.1.18" });
+  await tick();
+  put(SERVER, { serverVersion: "0.1.19" });
+  put(LIST, [{ version: "0.1.18", commit: null }, { version: "0.1.19", commit: null }]);
+  await tick();
+  assert.equal(wakes.length, 0);
+});
+
+test("a check that cannot be read is quiet, does not stop the scan and is tried at the next tick", async t => {
+  const { put, wakes, tick, remove } = home(t);
+  for (const [file, values] of [[LIST, [null, "{", "[]", "{}", '["0.1.19"]', "null"]], [SERVER, [null, "{", "{}", "null", '{"serverVersion":["0.1.19"]}', '{"serverVersion":"/x"}']]]) {
+    for (const value of values) {
+      if (value === null) remove(file); else put(file, value);
+      active = [op];
+      started.length = 0;
+      assert.equal(await clock.body().run(), 1, file + " " + value);
+    }
+    active = [];
+    assert.equal(wakes.length, 0);
+    put(file, file === LIST ? [{ version: "0.1.18", commit: null }] : { serverVersion: "0.1.19" });
+  }
+  await tick();
+  assert.equal(wakes.length, 1);
+});
+
+test("a message that was not confirmed is repeated as the same message until it is", async t => {
+  const { wakes, tick } = home(t, ["unconfirmed", "unavailable", Error("lost"), "queued"]);
+  for (let n = 0; n < 6; n++) await tick();
+  assert.equal(wakes.length, 4);
+  // T3 knows a repeat by workflow, run, event and owner, which make the delivery ID.
+  for (const wake of wakes) assert.deepEqual(wake, wakes[0]);
 });

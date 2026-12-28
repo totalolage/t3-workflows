@@ -46,6 +46,7 @@
         "test:online",
         "test:setup",
         "test:versions",
+        "test:prepare-host",
         "test:assembly",
         "test:dotfiles-installer"
       ],
@@ -281,6 +282,7 @@
         "runtime/**",
         "*.py",
         "*.mjs",
+        "hosts.json",
         "sources.json"
       ]
     },
@@ -289,6 +291,7 @@
         "runtime/**",
         "*.py",
         "*.mjs",
+        "hosts.json",
         "sources.json"
       ]
     },
@@ -297,6 +300,7 @@
         "runtime/**",
         "*.py",
         "*.mjs",
+        "hosts.json",
         "sources.json"
       ]
     },
@@ -306,6 +310,13 @@
         "*.py",
         "*.mjs",
         "sources.json"
+      ]
+    },
+    "test:prepare-host": {
+      "inputs": [
+        "runtime/support/worker/stock.py",
+        "*.py",
+        "hosts.json"
       ]
     },
     "test:assembly": {

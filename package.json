@@ -32,6 +32,7 @@
     "test:online": "python3.15 -B -m unittest test_online",
     "test:setup": "python3.15 -B -m unittest test_setup",
     "test:versions": "python3.15 -B -m unittest test_versions",
+    "test:prepare-host": "python3.15 -B -m unittest test_prepare_host",
     "test:assembly": "python3.15 -B setup.py",
     "test:dotfiles-installer": "cd runtime && HOME=$REAL_HOME python3.15 -B test/dotfiles-repair.py"
   },

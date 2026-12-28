@@ -324,8 +324,10 @@ def install_guard(root):
 
 
 def install(root, files, expected, adopt=None):
+    from online import announce  # refuses without a valid list of accepted T3 versions
     with install_guard(root) as safety:
-        return install_locked(root, files, expected, adopt, safety)
+        install_locked(root, files, expected, adopt, safety)
+        announce(safety)
 
 
 def install_locked(root, files, expected, adopt, safety):

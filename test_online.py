@@ -55,7 +55,7 @@ class OnlineInstall(unittest.TestCase):
         self.db = stack.enter_context(contextlib.closing(sqlite3.connect(self.data / "statev2.sqlite")))
         self.db.executescript("""
             CREATE TABLE workflow_runs(run_id, workflow, version, engine_tag, ended_at, status);
-            CREATE TABLE workflow_steps(run_id, name, status, attempts);
+            CREATE TABLE workflow_steps(run_id, name, status, attempts, ended_at);
             CREATE TABLE workflow_pool_places(run_id);
             CREATE TABLE workflow_waits(run_id);
             CREATE TABLE cluster_messages(entity_type, processed, entity_id);
@@ -231,12 +231,48 @@ class OnlineInstall(unittest.TestCase):
         for state, attempts in [("failed", 1), ("running", 2), ("failed", 4), ("running", 5)]:
             with self.subTest(state=state, attempts=attempts):
                 self.db.execute("DELETE FROM workflow_steps")
-                self.db.execute("INSERT INTO workflow_steps VALUES(2, 'onEnd', ?, ?)",(state, attempts))
+                self.db.execute("INSERT INTO workflow_steps VALUES(2, 'onEnd', ?, ?, NULL)",(state, attempts))
                 self.db.commit()
                 online.cleanup(self.home)
                 self.assert_verified(2,3)
         self.db.execute("UPDATE workflow_steps SET status='completed'")
         self.db.commit()
+        online.cleanup(self.home)
+        self.assert_verified(3)
+
+    def test_cancelled_run_whose_own_end_work_failed_five_times_is_cleaned_up_once_more(self):
+        self.open(1)
+        self.close(1)
+        self.release(2, cleanup=True)
+        self.install()
+        self.open(2)
+        self.close(2)
+        self.release(3)
+        self.install()
+        def state(cancelled, tried, status="failed", attempts=5):
+            """Minutes since the cancellation and since the last try ended, in the format of T3's times."""
+            at = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ? || ' minutes')"
+            self.db.execute("DELETE FROM workflow_steps")
+            self.db.execute(f"UPDATE workflow_runs SET status='cancelled', ended_at={at} WHERE run_id=2", (cancelled,))
+            self.db.execute(f"INSERT INTO workflow_steps VALUES(2, 'onEnd', ?, ?, {at})", (status, attempts, tried))
+            self.db.commit()
+        needed = lambda: online.checked_db(self.home, pruning=True, handlers={"demo@2"})
+        day = 24 * 60
+        for label, row, held in (
+                ("before the last cleanup", (1, 500), True),
+                ("more than five tries", (1, 500, "failed", 7), True),
+                ("a step under way for hours", (day - 10, day + 500), True),
+                ("the run's own last try failed just after the cancellation", (30, 28), True),
+                ("the last cleanup is done", (1, 0, "completed", 1), False),
+                ("all five tries of the cancellation failed", (500, 60), False),
+                ("beyond the limit", (day + 10, day + 500), False)):
+            with self.subTest(label):
+                state(*row)
+                self.assertEqual(needed(), {"demo@2"} if held else set())
+        state(1, 500)
+        online.cleanup(self.home)
+        self.assert_verified(2,3)
+        state(day + 10, day + 500)
         online.cleanup(self.home)
         self.assert_verified(3)
 
@@ -247,7 +283,7 @@ class OnlineInstall(unittest.TestCase):
         self.open(1)
         self.close(1)
         self.db.execute("UPDATE workflow_runs SET status='cancelled'")
-        self.db.execute("INSERT INTO workflow_steps VALUES(1, 'onEnd', 'failed', 1)")
+        self.db.execute("INSERT INTO workflow_steps VALUES(1, 'onEnd', 'failed', 1, NULL)")
         self.db.commit()
         self.release(2)
         self.install()
@@ -408,7 +444,53 @@ class OnlineInstall(unittest.TestCase):
                 self.assertEqual((before, self.initial), (hashes(self.live), self.receipt.read_bytes()))
                 self.assertFalse(self.marker.exists())
 
+    def test_a_missing_or_wrong_list_accepts_no_version(self):
+        file = self.home / "hosts.json"
+        good = {"version": "0.1.18", "commit": "a" * 40}
+        save(file, [good, {"version": "0.1.19", "commit": None}])
+        self.assertEqual([h["version"] for h in online.accepted_hosts(file)], ["0.1.18", "0.1.19"])
+        for text in ("", "{", "null", "[]", "{}", '"0.1.18"', '["0.1.18"]', *(json.dumps(rows) for rows in (
+                good, [good, good], [{"version": "0.1.18"}], [{**good, "version": "*"}], [{**good, "version": "0.1"}],
+                [{**good, "version": None}], [{**good, "commit": "54edf6af"}], [{**good, "commit": ""}], [{**good, "any": True}]))):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, "accepted T3 versions"):
+                file.write_text(text)
+                online.accepted_hosts(file)
+        file.unlink()
+        with self.assertRaisesRegex(ValueError, "accepted T3 versions"):
+            online.accepted_hosts(file)
+        # The installer itself stops before it looks at the installation.
+        package = self.home / "package"
+        package.mkdir()
+        for name in ("setup.py", "online.py", "versions.py"):
+            shutil.copyfile(setup.HERE / name, package / name)
+        result = subprocess.run(["python3.15", "-B", "-c", "import setup; setup.install(None, {}, {})"], cwd=package,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Cannot read the accepted T3 versions", result.stderr)
+
+    def test_accepting_a_version_changes_the_list_and_no_workflow(self):
+        listed = self.safe / online.ACCEPTED
+        self.release(2)
+        with patch.object(online, "commit", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.install()
+        self.assertFalse(listed.exists())
+        self.install()
+        self.assertEqual(setup.config(listed), online.HOSTS)
+        self.assertEqual(listed.stat().st_mode & 0o777, 0o600)
+        before, receipt = hashes(self.live), self.receipt.read_bytes()
+        self.serve("0.1.99")
+        with self.assertRaisesRegex(ValueError, "tested local T3"):
+            self.install()
+        self.assertEqual(setup.config(listed), online.HOSTS)
+        more = [*online.HOSTS, {"version": "0.1.99", "commit": None}]
+        with patch.object(online, "HOSTS", more):
+            self.install()
+        self.assertEqual(setup.config(listed), more)
+        self.assertEqual((before, receipt), (hashes(self.live), self.receipt.read_bytes()))
+        self.assert_verified(1,2)
+
     def test_only_tested_local_hosts(self):
+        self.assertEqual([h["version"] for h in online.HOSTS], ["0.1.16", "0.1.17", "0.1.18"])
         for version in ("0.1.16", "0.1.17", "0.1.18"):
             self.serve(version)
             self.assertEqual(online.identity(self.home), self.server)
