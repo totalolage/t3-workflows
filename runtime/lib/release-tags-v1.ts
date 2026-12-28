@@ -1,0 +1,88 @@
+// Which tag of a repository already contains a commit. For repositories that publish no GitHub releases, and for those with more
+// matching tags than the github-repo connector can list. Everything here only reads, inside a step.
+import { exec, GH, xng } from "./exangelos.ts";
+import { globMatches } from "./v2g-release.ts";
+
+// `tag`: the oldest matching tag with the commit. `limit`: what could not be checked. Without a tag, a limit never means "not released".
+export const TagLook = Schema.Struct({ tag: Schema.NullOr(Schema.String), limit: Schema.NullOr(Schema.String) });
+
+const PAGES = 10, MOST = 100, BATCH = 25, DAY = 86_400_000;
+const NAMES = `query($o: String!, $r: String!, $s: String!, $after: String) { repository(owner: $o, name: $r) { object(expression: $s) { ... on Commit { oid committedDate } }
+  refs(refPrefix: "refs/tags/", first: 100, after: $after, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { pageInfo { hasNextPage endCursor }
+    nodes { name target { ... on Commit { committedDate } ... on Tag { tagger { date } target { ... on Commit { committedDate } } } } } } } }`;
+const compareQuery = (n: number) => {
+  const at = Array.from({ length: n }, (_, i) => i);
+  return `query($o: String!, $r: String!, $s: String!, ${at.map((i) => `$t${i}: String!`).join(", ")}) { repository(owner: $o, name: $r) { ${
+    at.map((i) => `t${i}: ref(qualifiedName: $t${i}) { compare(headRef: $s) { status } }`).join(" ")} } }`;
+};
+const bad = (what: string) => Effect.fail(new Error(what));
+
+const ask = (repo: string, query: string, vars: Record<string, string>) => Effect.gen(function* () {
+  const [o, r] = repo.split("/");
+  const out = yield* exec(GH, ["api", "graphql", "-f", "query=" + query, ...Object.entries({ o, r, ...vars }).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
+  const answer = yield* Effect.try({ try: () => JSON.parse(out)?.data?.repository, catch: (e) => e as Error });
+  return answer ?? (yield* bad(`GitHub sent no data about ${repo}`));
+});
+
+// A tag that contains the commit points to it or to a later one. So the listing, newest commit first, ends a day before the commit:
+// clocks differ. The pattern comes before the cut, because a repository can tag many packages.
+export const tagWith = (repo: string, sha: string, pattern = "*") => Effect.gen(function* () {
+  const names: string[] = [];
+  let after = "", oid = "", floor = 0, more = true, ended = false;
+  for (let page = 0; more && page < PAGES; page++) {
+    const seen = yield* ask(repo, NAMES, { s: sha, ...(after ? { after } : {}) });
+    oid = String(seen.object?.oid ?? "");
+    floor = Date.parse(seen.object?.committedDate) - DAY;
+    if (!/^[0-9a-f]{40}$/.test(oid) || !Number.isFinite(floor)) return yield* bad(`The commit could not be read in ${repo}`);
+    if (!Array.isArray(seen.refs?.nodes) || typeof seen.refs.pageInfo?.hasNextPage !== "boolean") return yield* bad(`The tags of ${repo} could not be read`);
+    // GitHub orders an annotated tag by the time of tagging, which can be years after its commit, and is not exact within one push.
+    // Clocks can be wrong too. So a date rules out no tag that was listed: only a whole page of older ones ends the listing.
+    let dated = 0, old = 0;
+    for (const node of seen.refs.nodes) {
+      const at = Date.parse(node?.target?.tagger?.date ?? node?.target?.committedDate ?? node?.target?.target?.committedDate);
+      if (Number.isFinite(at)) dated++;
+      if (at < floor) old++;
+      if (typeof node?.name === "string" && globMatches(pattern, node.name)) names.push(node.name);
+    }
+    after = String(seen.refs.pageInfo.endCursor ?? "");
+    more = seen.refs.pageInfo.hasNextPage;
+    ended = more && dated > 0 && old === dated;
+    if (ended) break;
+    if (more && !after) return yield* bad(`The tags of ${repo} could not be read`);
+  }
+  const limit = [
+    more && !ended && `Only the newest ${PAGES * 100} tags of ${repo} could be listed. An older one may already have the fix.`,
+    names.length > MOST && `Only the newest ${MOST} matching tags of ${repo} were checked. An older one may already have the fix.`,
+    ended && `Not every tag of ${repo} from before ${new Date(floor).toISOString()} was checked.`,
+  ].filter(Boolean).join(" ") || null;
+  const oldestFirst = names.slice(0, MOST).reverse();
+  for (let i = 0; i < oldestFirst.length; i += BATCH) {
+    const some = oldestFirst.slice(i, i + BATCH);
+    const answer = yield* ask(repo, compareQuery(some.length), { s: oid, ...Object.fromEntries(some.map((name, n) => [`t${n}`, "refs/tags/" + name])) });
+    for (const [n, name] of some.entries()) {
+      const ref = answer[`t${n}`];
+      if (ref === null) continue; // deleted meanwhile
+      const status = ref?.compare?.status;
+      if (!["IDENTICAL", "BEHIND", "AHEAD", "DIVERGED"].includes(status)) return yield* bad(`A tag of ${repo} could not be compared`);
+      if (status === "IDENTICAL" || status === "BEHIND") return { tag: name, limit };
+    }
+  }
+  return { tag: null as string | null, limit };
+});
+
+// The connector lists at most 1,000 refs, and GitHub narrows a pattern by its text anywhere in the name. It then fails every read with
+// this reason until the patterns change. No other failure counts.
+export const tooManyTags = (id: string) => Effect.gen(function* () {
+  const raw = yield* xng(["show", id, "--json"]);
+  const row = yield* Effect.try({ try: () => JSON.parse(raw)?.subscription, catch: (e) => e as Error });
+  if (row?.id !== id) return yield* bad("Exangelos answered about another subscription");
+  return /^More than \d+ tags of \S+ match "/.test(String(row.observation?.reason ?? ""));
+});
+
+// The same watch without its tags. A replacement needs the arguments of `subscribe`, the running one those of `update`.
+export const withoutTags = (args: ReadonlyArray<string>) => {
+  const at = args.indexOf("--types");
+  const params = args.slice(1, at).filter((a) => !a.startsWith("tags="));
+  const types = ["--types", args[at + 1].split(",").filter((t) => t !== "tag.created").join(",")];
+  return { subscribe: [args[0], ...params, ...types], update: ["repository=" + args[0], ...params, ...types] };
+};
