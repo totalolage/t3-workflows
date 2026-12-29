@@ -180,8 +180,8 @@ const Ready = Schema.Struct({ kind: Schema.String, after: Schema.Number, at: Sch
 const NO_RESET = 60 * 60_000; // a limit whose end the provider does not tell is tried again after this long
 const WATCH = 5_000; // as often as T3 looks for threads to resume
 const LOOKS = 5; // how often a look that failed is repeated
-const YIELDS = 2; // how often a start lets one that waits longer go first. That one may not get a look at all, so not for good.
-const SOON: Record<string, string> = { busy: "Waiting because the Mac is busy", offline: "Waiting for the network" };
+const YIELDS = 2; // how often a start lets one that waits longer go first, in all. That one may not get a look at all, so not for good.
+const BUSY = "Waiting because the Mac is busy", SOON: Record<string, string> = { busy: BUSY, behind: BUSY, offline: "Waiting for the network" };
 export type Live = {
   root: string; now(): number; network(): boolean; load(): Promise<{ ready: boolean }>; pause(ms: number): Promise<void>;
   settle(thread: string, latestTurn: string): Promise<void>;
@@ -249,8 +249,8 @@ const again = (brief: string, end: string, others: ReadonlyArray<string>) => [
 // for T3's own second start: it looks for what is already there before it writes, and writes nothing when it cannot look.
 export function limitedAgent(host: typeof T3, run: { id: string }, status?: StatusReporter, on: Live = live()) {
   const attempt = <A>(f: (signal?: AbortSignal) => Promise<A> | A) => Effect.tryPromise({ try: async (signal?: AbortSignal) => f(signal), catch: e => e as Error });
-  // `earlier`: what happened before a fallback took over.
-  const start = (name: string, input: any, earlier = { waited: false, begun: false }): any => Effect.gen(function* () {
+  // `earlier`: what happened before a fallback took over. `gave`: how often it let another start go first.
+  const start = (name: string, input: any, earlier = { waited: false, begun: false, gave: 0 }): any => Effect.gen(function* () {
     const { cuts = 3, once, fallback, fallbackUnsentOnly, notAfter, quotaRecovery, delegates, recheck, waitsForSubagents, ...options } = input;
     const patience = waitsForSubagents && recheck ? 0 : SUBAGENT;
     // A continued thread keeps its model and its place.
@@ -263,18 +263,20 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
     const late = (at: number) => Number.isFinite(notAfter) && at >= notAfter;
     // The wait before look `i`, which ends when the time for this step does.
     const pause = (i: number, at: number) => Duration.millis(Number.isFinite(notAfter) ? Math.min(retryDelay(i), Math.max(1000, notAfter - at)) : retryDelay(i));
-    let thread: string = options.thread?.threadId ?? "", brief = task, step = name, stops = 0, limits = 0, since = 0, after = 0;
+    let thread: string = options.thread?.threadId ?? "", brief = task, step = name, stops = 0, limits = 0, since = 0, after = 0, gave = earlier.gave;
     let receipt: Receipt = { state: "unsent", end: "", thread, turn: "", path: "", startedAt: "", endedAt: "", error: "" };
     // A model that takes over but never gets the task does not undo what the first one was sent.
     const other = (waited: boolean) => Effect.map(start(name + "/fallback", { ...input, model: fallback, fallback: undefined, thread: undefined },
-      { waited: earlier.waited || waited, begun: earlier.begun || receipt.state === "finished" }), (r: any) =>
+      { waited: earlier.waited || waited, begun: earlier.begun || receipt.state === "finished", gave }), (r: any) =>
       r.receipt.state === "unsent" && receipt.state !== "unsent" ? { ...r, receipt, ...(receipt.thread && { thread: { threadId: receipt.thread } }) } : r);
     const failed = (reason: string, more = {}) => ({ outcome: "failed" as const, reason, receipt, ...more });
     for (let n = 1; ; n++, step = `${name}/continue-${n - 1}`) {
       let held = false, waiting = false, checked = false, checks = 0, soon = ""; // soon: what the next look waits for, "busy" or "offline"
       for (let i = 1; ; i++) {
         // Read-only, so what goes wrong here only delays the start.
-        const gateNow = async (yielding: boolean) => {
+        // One that has just been checked again has given way already.
+        const yielding = gave < YIELDS && !checked;
+        const gateNow = async () => {
           const at = { kind: "wait", after: thread ? turnsBefore(on.root, thread) : 0, at: on.now() };
           if (late(at.at)) return { ...at, kind: "late" };
           if (!armed(on.root)) return { ...at, kind: "off" };
@@ -288,8 +290,9 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         // Room can come back at any moment and nothing tells of it. So a start that found none looks again within a minute, however
         // long it has waited, all inside one step: the journal stays small, and after a restart T3 runs an open step again. The
         // looks of several starts drift apart. T3 lets a step of a cancelled run finish, so this one ends by itself.
+        // It also ends when it gives way: the journal keeps the count, which a restart would lose here.
         const room = async (signal?: AbortSignal) => {
-          for (let yields = 0, broken = 0; ;) {
+          for (let broken = 0; ;) {
             for (let left = 8 + Math.floor(Math.random() * 5); left; left--) {
               await on.pause(WATCH);
               if (signal?.aborted || Number.isFinite(notAfter) && late(on.now())) break;
@@ -297,17 +300,13 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
             }
             if (signal?.aborted) throw Error("The wait was ended.");
             try {
-              const gate = await gateNow(yields < YIELDS);
+              const gate = await gateNow();
               broken = 0;
-              if (gate.kind === "behind") yields++;
-              else if (gate.kind !== soon) return gate;
+              if (gate.kind !== soon) return gate;
             } catch (e) { if (++broken >= LOOKS) throw e; }
           }
         };
-        const tried = yield* host.step.try(`limits/${soon ? "room" : "ready"}/${i}/${step}`, { returns: Ready }, attempt(soon ? room : async () => {
-          const gate = await gateNow(!checked); // One that has just been checked again has given way already.
-          return gate.kind === "behind" ? { ...gate, kind: "busy" } : gate;
-        }));
+        const tried = yield* host.step.try(`limits/${soon ? "room" : "ready"}/${i}/${step}`, { returns: Ready }, attempt(soon ? room : gateNow));
         soon = "";
         let gate = tried.outcome === "done" ? tried.value : undefined;
         if (!gate) {
@@ -315,6 +314,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
           gate = { kind: late(at) ? "late" : "wait", after: 0, at };
         }
         after = gate.after;
+        if (gate.kind === "behind") gave++;
         if (gate.kind === "ready") {
           if (!recheck || checked || !(held || n > 1 || earlier.waited)) break;
           if (waiting && status) yield* status.restore();
@@ -331,7 +331,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         if (status) yield* status.hold(gate.kind === "off" ? "Waiting because new agents are switched off" : gate.kind === "low" ? "Waiting for the model's quota" : SOON[gate.kind] ?? "Waiting until an agent can start");
         held = waiting = true;
         checked = false;
-        if (SOON[gate.kind]) { soon = gate.kind; continue; }
+        if (SOON[gate.kind]) { soon = gate.kind === "behind" ? "busy" : gate.kind; continue; }
         yield* host.sleep(`limits/hold/${i}/${step}`, pause(i, gate.at));
       }
       if (waiting && status) yield* status.restore();
