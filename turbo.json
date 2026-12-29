@@ -47,6 +47,7 @@
         "test:online",
         "test:setup",
         "test:versions",
+        "test:next-versions",
         "test:prepare-host",
         "test:assembly",
         "test:dotfiles-installer"
@@ -320,6 +321,13 @@
         "*.py",
         "*.mjs",
         "sources.json"
+      ]
+    },
+    "test:next-versions": {
+      "inputs": [
+        "runtime/audit/*.mjs",
+        "*.py",
+        "hosts.json"
       ]
     },
     "test:prepare-host": {
