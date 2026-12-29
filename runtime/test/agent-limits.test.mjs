@@ -34,7 +34,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
     CREATE TABLE orchestration_v2_effect_outbox (thread_id TEXT, effect_type TEXT, status TEXT);
     CREATE TABLE workflow_steps (run_id TEXT, name TEXT, kind TEXT, status TEXT, attempts INT, thread_id TEXT, result_json TEXT, ended_at TEXT);
     CREATE TABLE workflow_runs (run_id TEXT, ended_at TEXT); INSERT INTO workflow_runs VALUES ('run',NULL);`);
-  const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ armed })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null, restarts: 0 };
+  const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ version: 2, armed, active: [], blocked: [], calls: [], failedAt: {} })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null, restarts: 0 };
   w.arm(true);
   const iso = () => new Date(w.now).toISOString();
   w.thread = (id, step, path = "", parent, kind = "subagent", root = parent) => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, ...(step && { workflowRun: { runId: "run", step } }), ...(parent && { lineage: { parentThreadId: parent, rootThreadId: root, relationshipToParent: kind } }) }));
@@ -621,7 +621,9 @@ test("the host's quota policy opens neither the switch nor a low quota here", as
 test("nothing starts while agents are switched off", async t => {
   // Until a time, or until the switch was set at all.
   const held = off => ({ before: (name, w) => { if (w.now < T0 + HOUR) off(w); else w.arm(true); } });
-  for (const off of [w => w.arm(false), w => rmSync(join(w.root, "workflow-safety/budget.json"), { force: true }), w => writeFileSync(join(w.root, "workflow-safety/budget.json"), "{")]) {
+  const put = text => w => writeFileSync(join(w.root, "workflow-safety/budget.json"), text);
+  for (const off of [w => w.arm(false), w => rmSync(join(w.root, "workflow-safety/budget.json"), { force: true }), put("{"), put('{"armed":true}'),
+    put('{"version":3,"armed":true,"active":[],"blocked":[],"calls":[],"failedAt":{}}')]) {
     const w = await scene(t, {}, held(off));
     assert.deepEqual([w.names, w.result.outcome], [["job"], "done"]);
     assert.ok(w.sent[0].at >= T0 + HOUR);

@@ -83,7 +83,7 @@ python3.15 -B setup.py --install
 
 The stock tools are the CLI of T3 0.1.16 on every accepted version, and `stock.py` takes them from the signed 0.1.16 macOS app. With a newer app installed it refuses. Then restore a kept copy of `workflow-safety/stock-0.1.16` at the same path instead. Its `t3` script names absolute paths of that home and of Node 24.
 
-The first installation also creates the private `workflow-safety/cutover.json`, the list of retired runs, which starts empty. Every workflow reads it. New agents are held back until the first [`arm`](#control-agent-starts), which creates the file with that switch. Nothing has to be paired. A cold installation checks that no prior work needs the old handlers. For one-time adoption of an existing reviewed checkout on an inactive profile, add `--adopt` and a full Git revision. The installer verifies all files and keeps the checkout metadata. Subsequent installs use the receipt. An empty enabled server with the stock tools already available also supports the online path.
+New agents are held back until the first [`arm`](#control-agent-starts), which creates the file with that switch. Nothing has to be paired. A cold installation checks that no prior work needs the old handlers. For one-time adoption of an existing reviewed checkout on an inactive profile, add `--adopt` and a full Git revision. The installer verifies all files and keeps the checkout metadata. Subsequent installs use the receipt. An empty enabled server with the stock tools already available also supports the online path.
 
 ## Control agent starts
 
@@ -91,16 +91,16 @@ Every agent of a workflow runs on this T3 server, in a thread that the sidebar d
 
 | Command | What it does |
 | --- | --- |
-| `node support/worker/control.mjs check` | Shows whether agents may start (`armed`), the state of retirement, the machine load and the provider readings. |
-| `… inspect` | Shows the switch and what [earlier releases](#runs-of-earlier-releases) left in its file. |
+| `node support/worker/control.mjs check` | Shows whether agents may start (`armed`), the machine load and the quota of each provider. |
+| `… inspect` | Shows only whether Workflows is on (`enabled`) and whether agents may start (`armed`). |
 | `… arm` | Lets agents start, after its checks. |
 | `… disarm` | Holds back new agents. |
 | `… stop`, `… stop --now` | Lists what the full stop would end, or does it. |
 
-The switch and T3's own Workflows setting are separate. A migrated installation also retains a local record of retired runs.
+The switch and T3's own Workflows setting are separate. A missing file means that agents are held back. A file that cannot be read or has another format is refused and left as it is, and no agent starts.
 
-1. Keep new agents held back at first and check the retirement hold before starting work. A fresh installation has an empty registry. With a hold, current runs skip and retired IDs cannot run again. For a one-time migration, verify terminal states, cleanup, leases and connector state with the original reviewed retirement release. Only that release’s `accept-retirement` command, run from its verified runtime or retained backup with the same primary home, can release the hold. Never edit the registry or manufacture a receipt.
-2. Run `check` again. `arm` is an explicit separate decision. A fresh setup never arms itself. `arm` needs unchanged sources, no retirement hold, the local T3 server and a current quota reading for at least one provider. Ordinary thread recovery settings stay unchanged.
+1. Keep new agents held back at first. `arm` is an explicit separate decision, and a fresh setup never arms itself. It needs unchanged sources and the local T3 server. Ordinary thread recovery settings stay unchanged.
+2. `check` and `arm` judge quota as each agent start does. A provider is `low` when a reading that still counts shows 5% or less, or a limit that was reached. Otherwise it is `ready`, also when nothing is known about it, because every start looks again. `arm` refuses when every provider is `low`.
 3. `disarm` holds back new agent starts. Agent steps wait until `arm`. It does not cancel an in-flight turn. A later `arm` repeats the checks.
 
 **Full stop.** `node support/worker/control.mjs stop` lists every workflow agent that is working, every thread that T3 will resume after a usage limit or go on with after a restart, and every agent that left something running after its turn. It changes nothing. `stop --now` does the full stop:
@@ -119,8 +119,8 @@ Turning Workflows off is not enough on its own. New runs are refused and no new 
 
 Earlier releases sent their agents to a second local T3 server, the worker. That server is retired, and nothing here starts it any more. **A run that began under a release that used the second server cannot start agents any more.** It keeps its original code, its waits and its subscription, but an agent step in it waits or fails, because that server does not come back. Let such a run end, or cancel it with `t3 workflow cancel <run>` and start the work again under the current version. Runs that already start their agents on this server are not affected.
 
-- `workflow-safety/budget.json` can still hold permits and quota stops of that server. They stay there as they are. `arm` leaves out those whose run has ended or no longer exists. It refuses while such a run is open, and names it. It also refuses when an entry does not show which run it belongs to. `inspect` lists them all.
-- Installed earlier releases read the same file, so its format does not change.
+- `workflow-safety/budget.json` keeps its format, because installed earlier releases read it. What that server left there next to `armed` stays as it is and has no effect here.
+- An installation can also hold `cutover.json` and `retirement-verified.json`, which only earlier releases read. Leave them there. A home that starts with this release has neither.
 - The old files of that server at the installation root are not used. Its data folder, `$T3CODE_HOME/workflow-worker`, holds its transcripts, drafts and worktrees. Keep it for as long as you want them.
 
 ## Parallel turns and local load

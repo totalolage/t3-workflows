@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // The control tool of an installation: may agents start, and the full stop.
-// The installer publishes this file, quota.ts and quota-events.ts into the installation root. The lib/ and audit/ files there
+// The installer publishes this file, switch.ts and quota-events.ts into the installation root. The lib/ and audit/ files there
 // stay at the version of an earlier release, because the versions registered from the root load them. So import from those
-// folders only what their earlier copies export as well (test/support/installed-root). Everything else belongs in this folder,
-// and a new file here in TOOL of online.py.
+// folders only what their earlier copies export as well (test/support/installed-root), and keep every export of this folder that
+// those copies import. Everything else belongs in this folder, and a new file here in TOOL of online.py.
 import { join,resolve } from "node:path";
 import { lstatSync,readFileSync,realpathSync,renameSync,statSync,writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -14,8 +14,8 @@ import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { rows, t3home } from "../../lib/worker-v1.ts";
 import { machineLoad } from "../../lib/machine-load.ts";
-import { checkQuota } from "./quota.ts";
-import { registry } from "../../lib/retirement-registry.ts";
+import { quotaLow } from "./quota-events.ts";
+import { readSwitch, switchFile } from "./switch.ts";
 import { changed, inventory } from "../../audit/check.mjs";
 
 const read=file=>JSON.parse(readFileSync(file,"utf8"));
@@ -37,63 +37,18 @@ function privateDir(dir) {
 }
 
 // ---------- the switch ----------
-// workflow-safety/budget.json, format 2. `armed` says whether agents may start. The rest was the ledger of the second T3 server
-// that earlier releases sent their agents to: `active` holds permits for turns, `blocked` turns that met a usage limit.
-// Installed earlier releases still read this file, so nothing but `armed` is ever changed.
-const file=root=>join(state(root),"budget.json");
-const EMPTY={version:2,armed:false,active:[],blocked:[],calls:[],failedAt:{}};
-function ledger(root,now=Date.now()/1000) {
-  if(!exists(file(root))) return EMPTY;
-  const value=read(file(root)), past=at=>Number.isFinite(at) && at>=0 && at<=now;
-  // The format before 2 had one slot. It is taken over when that is empty and agents are held back.
-  const book=value?.armed===false && value.active===null && !value.blocked && value.version===undefined && Array.isArray(value.calls)
-    ? {...EMPTY,calls:value.calls} : value;
-  if(book?.version!==2 || typeof book.armed!=="boolean" || !Array.isArray(book.active) || !Array.isArray(book.blocked) ||
-     !book.failedAt || typeof book.failedAt!=="object" || Array.isArray(book.failedAt) || !Object.values(book.failedAt).every(past) ||
-     !Array.isArray(book.calls) || !book.calls.every(past)) throw Error("Invalid workflow ledger");
-  const tokens=new Set();
-  for(const entry of [...book.active,...book.blocked]) {
-    if(!entry?.token || !entry.step || !entry.provider || tokens.has(entry.token)) throw Error("Invalid workflow permit");
-    tokens.add(entry.token);
-  }
-  return book;
-}
 // One writer at a time. The lock on this empty database ends with its process, also after a crash or a power loss.
 function setArmed(root,armed,confirm=()=>{}) {
   const dir=state(root), db=new DatabaseSync(join(dir,"budget-mutex.sqlite"));
   try {
     db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
     if(exists(join(dir,"install.lock")) || exists(join(dir,"lock"))) throw Error("Workflow install or legacy budget change in progress");
-    const book=ledger(root);
-    confirm(book);
+    const saved=readSwitch(root);
+    confirm();
     const next=join(dir,randomUUID());
-    writeFileSync(next,JSON.stringify({...book,armed}),{flag:"wx",mode:0o600,flush:true});
-    renameSync(next,file(root));
+    writeFileSync(next,JSON.stringify({...saved,armed}),{flag:"wx",mode:0o600,flush:true});
+    renameSync(next,switchFile(root));
   } finally {db.close();}
-}
-// The permits and quota stops still in the file, each with its run. `open`: whether that run is, null when it is not known
-// which run an entry belongs to. It got its run only when a permit was used. Before that only the journal of the run has it:
-// first in budget/readiness/<attempt>/<step>, as the token of the permit or of the quota stop, then in budget/admit/<step>.
-function leftovers(root,book) {
-  const journaled=({step,token})=>{
-    const found=rows(root,`SELECT DISTINCT run_id FROM workflow_steps WHERE (name=${quote("budget/admit/"+step)}
-      OR name>='budget/readiness/' AND name<'budget/readiness0' AND substr(name,-length(${quote("/"+step)}))=${quote("/"+step)})
-      AND status='completed' AND instr(result_json,${quote(token)})>0 LIMIT 2`);
-    return found.length===1 ? found[0].run_id : null;
-  };
-  const entry=(kind,{step,provider,token},run)=>{
-    const [row]=run ? rows(root,`SELECT workflow, ended_at FROM workflow_runs WHERE run_id=${quote(run)}`) : [];
-    return {kind,step,provider,token,run:run??null,workflow:row?.workflow??null,open:run ? !!row && !row.ended_at : null};
-  };
-  return [...book.active.map(x=>entry("permit",x,x.run || journaled(x))),
-    ...book.blocked.map(x=>entry("quota stop",x,x.failure?.run || journaled(x)))];
-}
-function nothingOpen(root,book) {
-  const left=leftovers(root,book), open=left.filter(x=>x.open), unknown=left.filter(x=>x.open===null);
-  const problems=[...new Map(open.map(x=>[x.run,x])).values()].map(x=>`Run ${x.run} (${x.workflow}) is still open and has a ${x.kind} of the `+
-    `second T3 server of earlier releases, for step ${x.step}. Let it end, or cancel it with \`t3 workflow cancel ${x.run}\`.`)
-    .concat(unknown.map(x=>`The ${x.kind} ${x.token} for step ${x.step} names no run, and the journal does not show exactly one that it belongs to.`));
-  if(problems.length) throw Error(problems.join("\n"));
 }
 
 export function preflight(root) {
@@ -101,19 +56,13 @@ export function preflight(root) {
   const drift=changed(read(join(installed,"audit/runtime.json")),inventory(installed));
   if(drift.length) throw Error("Workflow source drift. Review "+drift.join(", "));
   if(realpathSync(join(root,"workflows"))!==realpathSync(installed)) throw Error("Run the installed control tool");
-  const retired=registry(root);
-  const retiring=rows(root,"SELECT run_id FROM workflow_runs WHERE ended_at IS NULL").filter(r=>retired.has(r.run_id)).length;
   // Desktop updates independently. Check the current local process and route.
   const {host,pid,port,origin}=read(join(root,"userdata/server-runtime.json"));
   if(host!=="127.0.0.1" || !Number.isSafeInteger(pid) || pid<2 || !Number.isInteger(port) || port<1 || port>65535 || origin!==address(port))
     throw Error("Incompatible main T3 runtime");
   process.kill(pid,0);
-  const {failedAt}=ledger(root), providers={};
-  for(const [name,id] of [["Claude","claudeAgent"],["Codex","codex"]]) {
-    try {checkQuota(root,[name],Date.now()/1000,failedAt[id]??-1);providers[name]="ready";}
-    catch(error) {providers[name]=error.message;}
-  }
-  return {providers,retiring,held:retired.held};
+  // By the rule of each agent start. What is not known does not hold agents back.
+  return Object.fromEntries(["Claude","Codex"].map(name=>[name,quotaLow(root,name)?"low":"ready"]));
 }
 
 // ---------- the full stop ----------
@@ -328,7 +277,7 @@ export async function fullStop({ now = false, disarm, on = {} }) {
   return good;
 }
 export async function control([action,...args],root=t3home(),on={}) {
-  const disarm=()=>{if(exists(file(root))) setArmed(root,false);};
+  const disarm=()=>{if(exists(switchFile(root))) setArmed(root,false);};
   if(action==="stop" && (!args.length || args.length===1 && args[0]==="--now")){
     if(!await fullStop({now:args.length===1,disarm,on:{list:servers(root),...on}})) process.exitCode=1;
     return;
@@ -339,23 +288,16 @@ export async function control([action,...args],root=t3home(),on={}) {
     return;
   }
   if(action==="inspect" && !args.length){
-    const book=ledger(root);
-    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:book.armed,leftovers:leftovers(root,book)},null,2));
+    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:readSwitch(root).armed},null,2));
     return;
   }
   if((action==="check" || action==="arm") && !args.length){
-    const {providers,retiring,held}=preflight(root);
-    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:ledger(root).armed,retiring,held,
-      load:await machineLoad(),providers},null,2));
+    const providers=preflight(root);
+    console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:readSwitch(root).armed,load:await machineLoad(),providers},null,2));
     if(action==="check") return;
-    if(retiring || held) throw Error("Retire the historical runs first, while agents are held back.");
-    if(!Object.values(providers).includes("ready")) throw Error("No eligible quota readings");
+    if(!Object.values(providers).includes("ready")) throw Error("Quota is too low on every provider. Nothing was changed.");
     privateDir(state(root));
-    setArmed(root,true,book=>{
-      nothingOpen(root,book);
-      const now=preflight(root);
-      if(now.retiring || now.held) throw Error("Legacy runs still open");
-    });
+    setArmed(root,true,()=>preflight(root));
     console.log("Agents may start.");
     return;
   }

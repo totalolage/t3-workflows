@@ -74,7 +74,7 @@ const toMs = (d) => {
 // Scenario tests exercise the underlying workflows with unlimited simulated quota.
 // The agent-limits suite exercises the real adapter with isolated files and a fake clock.
 let hooks;
-export function install({ liveRegistry = false } = {}) {
+export function install() {
   globalThis.__deliverConversation = async d => {
     // Like deliverMatch, it checks the subscription itself. The caller does not.
     const topic = [...sc().store ?? []].find(([key]) => key === `conversation-watch/topics/${d.run}/${d.owner}`)?.[1];
@@ -97,10 +97,6 @@ export function install({ liveRegistry = false } = {}) {
     if (specifier.endsWith("/owner-wake-v1.ts")) return {
       shortCircuit: true,
       url: "data:text/javascript,export const wakeOwner=async o=>globalThis.__wakeOwner(o)",
-    };
-    if (!liveRegistry && specifier.endsWith("/retirement-registry.ts")) return {
-      shortCircuit: true,
-      url: "data:text/javascript,export const registry=()=>new Set()",
     };
     if (specifier.endsWith("/agent-limits-v1.ts")) return {
       shortCircuit: true,

@@ -45,7 +45,6 @@ class OnlineInstall(unittest.TestCase):
                            origin="http://127.0.0.1:54321")
         save(self.data / "server-runtime.json", self.server)
         save(self.data / "settings.json", dict(workflowsEnabled=True, autoResumeLimitedThreads=True))
-        (self.data / "environment-id").write_text("primary")
         # What the second server of earlier releases left behind.
         self.peer = self.home / "workflow-worker/userdata/server-runtime.json"
         self.peer.parent.mkdir(parents=True)
@@ -162,7 +161,6 @@ class OnlineInstall(unittest.TestCase):
         self.assertEqual((self.live / "AGENTS.md").read_text(), "Use the active inventory")
         self.assertEqual(self.db.execute("SELECT * FROM workflow_waits").fetchall(), [(1,)])
         self.assertEqual(starting, [p.read_bytes() for p in watched])
-        self.assertFalse((self.safe / "cutover.json").exists(), "only a first installation starts the list of retired runs")
         same = self.receipt.read_bytes()
         self.install()
         online.cleanup(self.home)
@@ -208,17 +206,16 @@ class OnlineInstall(unittest.TestCase):
             self.install()
         self.assertEqual(hashes(self.live), {})
         self.assertFalse(self.marker.exists())
-        self.assertFalse((self.safe / "cutover.json").exists())
         for version in (h["version"] for h in online.HOSTS):
             with self.subTest(version=version):
                 self.serve(version)
                 self.install()
                 self.assert_verified(1)
-                self.assertEqual(setup.config(self.safe / "cutover.json")["ids"], [])
+                self.assertFalse((self.safe / "cutover.json").exists(), "a new home has no earlier release that reads it")
+                online.check_control(self.live)
             shutil.rmtree(self.live)
             self.live.mkdir()
             self.receipt.unlink()
-            (self.safe / "cutover.json").unlink()
             self.last = None
 
     def test_cancelled_run_keeps_only_registered_end_work(self):
@@ -406,7 +403,9 @@ class OnlineInstall(unittest.TestCase):
         self.db.execute("INSERT INTO cluster_messages VALUES ('Workflow/demo@2', NULL, 2), ('Workflow/-/DurableClock', 0, 1)")
         self.db.commit()
         dump, before, earlier = list(self.db.iterdump()), setup.config(self.receipt), hashes(self.live)
-        kept = [self.budget, self.peer, self.data / "settings.json"]
+        kept = [self.budget, self.peer, self.data / "settings.json", self.safe / "cutover.json", self.safe / "retirement-verified.json"]
+        for path in kept[-2:]:
+            save(path, {"kept": path.name})
         starting = [p.read_bytes() for p in kept]
 
         for path in setup.source_files(self.base):
@@ -434,6 +433,31 @@ class OnlineInstall(unittest.TestCase):
         self.assert_verified(2, 4)
         # The root's control tool goes on working next to what is left of the earlier libraries.
         online.check_control(self.live)
+
+    def test_a_quota_reader_of_an_earlier_release_stays_at_the_root(self):
+        """The control tool of earlier releases had it. Nothing at the root is removed while versions may load from there."""
+        old = self.live / "support/worker/quota.ts"
+        old.write_text('import { readLocalReadings, RESERVE_PERCENT, type Reading } from "./quota-events.ts";\n'
+                       'export const reader = [typeof readLocalReadings, RESERVE_PERCENT];\n')
+        (self.live / "support/worker/switch.ts").unlink()
+        (self.live / online.CONTROL).write_bytes(b'import { reader } from "./quota.ts"\n')
+        save(self.live / online.AUDIT, online.audit_hashes(hashes(self.live)))
+        save(self.receipt, {"files": hashes(self.live), "previous":"fixture"})
+        was = old.read_bytes()
+        self.open(1)
+        for version in (2, 3):
+            self.release(version)
+            self.install()
+            self.assert_verified(*range(1, version + 1))
+            self.assertEqual(old.read_bytes(), was)
+        online.cleanup(self.home)
+        self.assert_verified(1, 3)
+        for path in online.TOOL:
+            self.assertEqual((self.live / path).read_bytes(), (self.base / path).read_bytes())
+        self.assertEqual(setup.config(self.live / online.AUDIT)["support/worker/quota.ts"], hashlib.sha256(was).hexdigest())
+        # It still finds what it imports from the reader that is kept current.
+        self.assertEqual(subprocess.check_output(["node", "--no-warnings", "--input-type=module", "-e",
+            'console.log((await import("./support/worker/quota.ts")).reader.join())'], cwd=self.live, text=True), "function,5\n")
 
     def test_control_must_load_with_the_libraries_that_stay_at_the_root(self):
         control, library = self.base / online.CONTROL, self.base / "lib/worker-v1.ts"

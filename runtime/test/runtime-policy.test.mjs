@@ -14,15 +14,12 @@ test("the sealed sources and the generated registration map agree", () => {
   run("audit/check.mjs");
   assert.equal(run("audit/inventory.mjs"), readFileSync(join(cwd,"audit/WORKFLOWS.md"),"utf8"));
 });
-test("all workflow entry points go through the shared runtime and retirement path", () => {
+test("all workflow entry points go through the shared runtime", () => {
   const entries = JSON.parse(run("audit/inventory.mjs", "--json"));
   for (const [file, { dependencies, direct }] of Object.entries(entries)) {
     assert.ok(direct.includes("lib/runtime-v1.ts"), file);
     assert.ok(direct.includes("lib/status1.ts"), file + " has no workflow status");
     assert.ok(direct.every(path => dependencies.includes(path)), file);
-    for (const library of ["runtime-v1","retire-v1"]) {
-      assert.ok(dependencies.includes("lib/"+library+".ts"), file+" is missing "+library);
-    }
     const source=stripTypeScriptTypes(readFileSync(join(cwd,file),"utf8"));
     assert.match(source, /\bsafeRuntime\s*\(\s*(?:T3|\{\s*\.\.\.host,\s*__proto__:\s*host,\s*ask:\s*denyDecision\s*\})\s*\)/, file);
   }
@@ -93,7 +90,7 @@ test("only the two reviewed gates can wake an owner and only an approved offer c
   assert.deepEqual(consumers(/from ["'][^"']*owner-queue\.ts["']/), [gate, "lib/agent-limits-v1.ts", ...sidebar, ...ticketOwner, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*conversation-watch-support\/delivery\.ts["']/), ["conversation-watch-v2.ts", ...sidebar, ownerWake]);
   assert.deepEqual(consumers(/from ["'][^"']*owner-wake-v1\.ts["']/), wakers);
-  // Their agents run on this server without a permit. Each step must be safe to start twice.
+  // Their agents run on this server. Each step must be safe to start twice.
   const entries = JSON.parse(run("audit/inventory.mjs","--json"));
   assert.ok(limitedAgents.every(file => Object.hasOwn(entries, file)), "limitedAgents must list workflows");
   const limited = ["conversation-watch-v2.ts", "validate-at-sha.ts", ...limitedAgents];

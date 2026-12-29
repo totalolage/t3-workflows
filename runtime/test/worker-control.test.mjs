@@ -6,56 +6,36 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { command,control,fullStop,restarting,servers,working } from "../support/worker/control.mjs";
-import { createHash } from "node:crypto";
-import { registry } from "../lib/retirement-registry.ts";
 import { fileURLToPath,pathToFileURL } from "node:url";
 import { inventory } from "../audit/check.mjs";
 
-const id="a".repeat(32), here=path=>fileURLToPath(new URL(path,import.meta.url));
-const LEDGER={version:2,armed:false,active:[],blocked:[],calls:[],failedAt:{}};
+const here=path=>fileURLToPath(new URL(path,import.meta.url));
+const SWITCH={version:2,armed:false,active:[],blocked:[],calls:[],failedAt:{}};
 // A T3 home with this release installed. `root`: the installation keeps the library copies of an earlier release, as after an update.
-async function installation(t,{root:earlier=false,ids=[]}={}) {
+async function installation(t,{root:earlier=false}={}) {
   const root=mkdtempSync(join(tmpdir(),"control-")); t.after(()=>rmSync(root,{recursive:true,force:true}));
   for(const dir of ["userdata","workflow-safety","workflows","caches/delegation-quota"]) mkdirSync(join(root,dir),{recursive:true,mode:0o700});
   const write=(path,value)=>writeFileSync(join(root,path),JSON.stringify(value),{mode:0o600});
-  const db=new DatabaseSync(join(root,"userdata/statev2.sqlite")); t.after(()=>db.close());
-  db.exec("CREATE TABLE workflow_runs(run_id,workflow,status,ended_at); CREATE TABLE workflow_steps(run_id,name,status,result_json);");
   const tree=join(root,"workflows"), folder=path=>join(tree,path);
   for(const dir of ["lib","support","audit"]) cpSync(here("../"+dir),folder(dir),{recursive:true});
   if(earlier) { rmSync(folder("lib"),{recursive:true}); cpSync(here("support/installed-root"),tree,{recursive:true}); }
-  const seal=()=>write("workflows/audit/runtime.json",inventory(tree)); seal();
+  write("workflows/audit/runtime.json",inventory(tree));
   const host={pid:process.pid,host:"127.0.0.1",port:41230,origin:"http://127.0.0.1:41230",serverVersion:"0.1.17"};
-  writeFileSync(join(root,"userdata/environment-id"),"primary"); write("userdata/settings.json",{workflowsEnabled:true}); write("userdata/server-runtime.json",host);
-  const digest=createHash("sha256").update(JSON.stringify(["primary",ids])).digest("hex"); write("workflow-safety/cutover.json",{environment:"primary",ids,digest});
+  write("userdata/settings.json",{workflowsEnabled:true}); write("userdata/server-runtime.json",host);
   const at=Date.now()/1000, windows={weekly:[80,at+60000,at],"5h":[70,at+600,at]};
   const quota=data=>write("caches/delegation-quota/windows-v2.json",{data}); quota({Claude:windows,Codex:{weekly:windows.weekly}});
   const tool=await import(pathToFileURL(folder("support/worker/control.mjs"))), said=[];
   const run=async(...args)=>{ const log=console.log; console.log=x=>said.push(x); try {await tool.control(args,root);} finally {console.log=log;} return said.at(-1); };
   const file=join(root,"workflow-safety/budget.json");
-  return {root,db,write,folder,seal,host,quota,windows,digest,tool,run,file,json:async action=>JSON.parse(await run(action)),
-    ledger:()=>JSON.parse(readFileSync(file,"utf8")), put:more=>write("workflow-safety/budget.json",{...LEDGER,...more}),
-    open:(run,ended=null)=>db.prepare("INSERT INTO workflow_runs VALUES(?,'flow','waiting',?)").run(run,ended),
-    ready:(run,step,saved,attempt=1)=>db.prepare("INSERT INTO workflow_steps VALUES(?,?,'completed',?)").run(run,`budget/readiness/${attempt}/${step}`,JSON.stringify(JSON.stringify(saved))),
-    admitted:(run,step,token,status="completed")=>db.prepare("INSERT INTO workflow_steps VALUES(?,?,?,?)").run(run,"budget/admit/"+step,status,JSON.stringify(JSON.stringify({token})))};
+  return {root,write,folder,host,quota,windows,run,file,tool,json:async action=>JSON.parse(await run(action)),
+    saved:()=>JSON.parse(readFileSync(file,"utf8")), put:more=>write("workflow-safety/budget.json",{...SWITCH,...more})};
 }
-const permit=(token,more={})=>({token,step:"build",provider:"codex",issued:1,spent:false,...more});
-const stop=(token,run)=>({token,step:"sort",provider:"claudeAgent",...(run&&{failure:permit(token,{run,spent:true})})});
 
-test("a previous retirement receipt must match this set and environment", async t=>{
-  const f=await installation(t,{ids:[id]});
-  const queue=registry(f.root);
-  assert.equal(queue.held,true); assert.ok(queue.has(id));
-  f.write("workflow-safety/retirement-verified.json",{environment:queue.environment,digest:queue.digest});
-  assert.equal(registry(f.root).held,false);
-  assert.ok(registry(f.root).has(id));
-  f.write("workflow-safety/retirement-verified.json",{});
-  assert.equal(registry(f.root).held,true);
-});
 test("check and arm need the installed tool, its reviewed sources and the main server on this computer", async t=>{
   const f=await installation(t), {preflight}=f.tool, primary=value=>f.write("userdata/server-runtime.json",{...f.host,...value});
   for(const serverVersion of ["0.1.16","0.1.17","0.1.18","1.2.3-beta.1",undefined]) {
     primary({serverVersion});
-    assert.deepEqual(preflight(f.root),{providers:{Claude:"ready",Codex:"ready"},retiring:0,held:false});
+    assert.deepEqual(preflight(f.root),{Claude:"ready",Codex:"ready"});
   }
   for(const value of [
     {host:"0.0.0.0"}, {pid:1}, {pid:undefined}, {pid:"1234"}, {origin:"http://example.invalid:41230"},
@@ -69,92 +49,57 @@ test("check and arm need the installed tool, its reviewed sources and the main s
   await assert.rejects(f.run("arm"),{code:"ESRCH"});
   primary({});
   await assert.rejects(control(["arm"],f.root),/source drift|Run the installed control tool/);
-  appendFileSync(f.folder("support/worker/quota.ts"),"\n");
-  await assert.rejects(f.run("arm"),/source drift.*support\/worker\/quota\.ts/);
+  appendFileSync(f.folder("support/worker/switch.ts"),"\n");
+  await assert.rejects(f.run("arm"),/source drift.*support\/worker\/switch\.ts/);
   assert.equal(existsSync(f.file),false);
 });
-test("a fresh setup is armed without any file of the second server, and one ready provider is enough", async t=>{
-  const f=await installation(t);
-  assert.deepEqual(await f.json("inspect"),{enabled:true,armed:false,leftovers:[]});
-  f.quota({});
-  await assert.rejects(f.run("arm"),/No eligible quota readings/);
+test("a fresh setup needs no file of an earlier release, and one provider with quota is enough", async t=>{
+  const f=await installation(t), at=f.windows.weekly[2], low={weekly:[5,at+60000,at]};
+  assert.deepEqual(await f.json("inspect"),{enabled:true,armed:false});
+  f.quota({Claude:low,Codex:low});
+  assert.deepEqual((await f.json("check")).providers,{Claude:"low",Codex:"low"});
+  await assert.rejects(f.run("arm"),/Quota is too low on every provider/);
   assert.equal(existsSync(f.file),false);
-  f.quota({Codex:{weekly:f.windows.weekly}});
+  f.quota({Claude:low,Codex:f.windows});
   assert.equal(await f.run("arm"),"Agents may start.");
-  assert.deepEqual(f.ledger(),{...LEDGER,armed:true});
+  assert.deepEqual(f.saved(),{...SWITCH,armed:true});
   const seen=await f.json("check");
-  assert.deepEqual(Object.keys(seen),["enabled","armed","retiring","held","load","providers"]);
-  assert.deepEqual([seen.armed,seen.providers.Codex],[true,"ready"]); assert.match(seen.providers.Claude,/Missing Claude quota/);
-  // A reading from before the last failure does not count.
-  f.put({failedAt:{codex:f.windows.weekly[2]}});
-  await assert.rejects(f.run("arm"),/No eligible quota readings/);
+  assert.deepEqual(Object.keys(seen),["enabled","armed","load","providers"]);
+  assert.deepEqual([seen.armed,seen.providers],[true,{Claude:"low",Codex:"ready"}]);
+  assert.deepEqual(await f.json("inspect"),{enabled:true,armed:true});
   for(const old of ["prepare","serve","release"]) await assert.rejects(f.run(old,...old==="release"?["left"]:[]),/^Error: Use check, inspect/);
 });
-test("arm waits for the retirement of the historical runs", async t=>{
-  const f=await installation(t,{ids:[id]});
-  await assert.rejects(f.run("arm"),/Retire the historical runs/);
-  f.write("workflow-safety/retirement-verified.json",{environment:"primary",digest:f.digest});
-  f.open(id);
-  await assert.rejects(f.run("arm"),/Retire the historical runs/);
-  f.db.exec("UPDATE workflow_runs SET ended_at='x'");
-  await f.run("arm"); assert.equal(f.ledger().armed,true);
+test("quota that is not known does not stop arm", async t=>{
+  const f=await installation(t), at=f.windows.weekly[2];
+  for(const data of [{},{Claude:{weekly:[0,at-1,at-9000]}}]) {
+    f.quota(data); f.put({});
+    assert.deepEqual((await f.json("check")).providers,{Claude:"ready",Codex:"ready"});
+    await f.run("arm"); assert.equal(f.saved().armed,true);
+  }
+  rmSync(join(f.root,"caches"),{recursive:true}); f.put({});
+  await f.run("arm"); assert.equal(f.saved().armed,true);
 });
 test("disarm and arm change the switch and nothing else in the file", async t=>{
-  const f=await installation(t), now=Math.floor(Date.now()/1000);
-  await f.run("disarm"); assert.equal(existsSync(f.file),false,"nothing to hold back yet");
-  f.open("ended","x"); f.ready("ended","sort",{kind:"blocked",blocked:"c"});
-  const before={...LEDGER,armed:true,active:[permit("a",{run:"ended",spent:true,uncertain:true})],blocked:[stop("b","ended"),stop("c")],calls:[1,now-10],failedAt:{claudeAgent:now-9000},later:{note:"kept"}};
-  f.put(before);
-  await f.run("disarm"); assert.deepEqual(f.ledger(),{...before,armed:false});
-  await f.run("arm"); assert.deepEqual(f.ledger(),before);
-  assert.deepEqual((await f.json("inspect")).leftovers.map(x=>[x.kind,x.token,x.run,x.open]),[["permit","a","ended",false],["quota stop","b","ended",false],["quota stop","c","ended",false]]);
-});
-test("permits of the second server stop arm only while their run is open or not known", async t=>{
   const f=await installation(t);
-  const armed=async more=>{ f.put(more); await f.run("arm"); assert.deepEqual(f.ledger(),{...LEDGER,...more,armed:true}); };
-  const refused=async(more,...patterns)=>{ f.put(more); await assert.rejects(f.run("arm"),e=>patterns.every(x=>x.test(e.message))); assert.deepEqual(f.ledger(),{...LEDGER,...more}); };
-  f.open("ended","x"); f.open("open"); f.open("other");
-  await armed({active:[permit("a",{run:"ended",spent:true}),permit("b",{run:"gone",spent:true})]});
-  await refused({active:[permit("a",{run:"ended",spent:true}),permit("b",{run:"open",spent:true})]},/Run open \(flow\) is still open and has a permit/,/t3 workflow cancel open/);
-  await refused({active:[permit("a",{run:"open"}),permit("b",{run:"other"})]},/Run open /,/Run other /);
-  // One that was never used names no run. The journal tells whose it is.
-  f.admitted("ended","build","one"); f.admitted("open","build","two"); f.admitted("gone","build","three");
-  await armed({active:[permit("one"),permit("three")]});
-  await refused({active:[permit("two")]},/Run open .* permit/);
-  await refused({active:[permit("none")]},/permit none for step build names no run/);
-  await refused({active:[permit("one",{step:"other"})]},/permit one for step other/);
-  f.admitted("ended","build","half","running"); await refused({active:[permit("half")]},/permit half/);
-  f.admitted("ended","build","twice"); f.admitted("gone","build","twice"); await refused({active:[permit("twice")]},/permit twice/);
-  // The attempt that got the permit is recorded before the permit itself.
-  f.ready("open","build",{kind:"reserved",token:"early"},3); f.ready("ended","build",{kind:"reserved",token:"late"},2);
-  await refused({active:[permit("early")]},/Run open .* permit/); await armed({active:[permit("late")]});
-  f.ready("ended","build",{kind:"reserved",token:"one"}); await armed({active:[permit("one")]});
-  f.ready("open","re/build",{kind:"reserved",token:"other"}); await refused({active:[permit("other",{step:"re/build"})]},/Run open /);
-  const [own,unknown]=(f.put({active:[permit("two"),permit("none")]}),(await f.json("inspect")).leftovers);
-  assert.deepEqual([own.run,own.workflow,own.open,unknown.run,unknown.open],["open","flow",true,null,null]);
+  await f.run("disarm"); assert.equal(existsSync(f.file),false,"nothing to hold back yet");
+  // What the second server of earlier releases left there, also what no longer makes sense.
+  const before={calls:[1,2.5,9e12],version:2,armed:true,active:[{token:"a",step:"build",run:"open"},{}],blocked:[{token:"a"}],failedAt:{claudeAgent:9e12},later:{note:"kept"}};
+  f.put(before); writeFileSync(f.file,JSON.stringify(before));
+  await f.run("disarm"); assert.equal(readFileSync(f.file,"utf8"),JSON.stringify({...before,armed:false}));
+  await f.run("arm"); assert.equal(readFileSync(f.file,"utf8"),JSON.stringify(before));
 });
-test("quota stops of the second server stop arm only while their run is open or not known", async t=>{
-  const f=await installation(t); f.open("ended","x"); f.open("open");
-  f.ready("ended","sort",{kind:"blocked",blocked:"first"}); f.ready("open","sort",{kind:"blocked",blocked:"second"});
-  const blocked=[stop("first"),stop("b","ended"),stop("c","gone")];
-  f.put({blocked}); await f.run("arm"); assert.deepEqual(f.ledger(),{...LEDGER,armed:true,blocked});
-  f.put({blocked:[...blocked,stop("d","open")]});
-  await assert.rejects(f.run("arm"),/Run open \(flow\) is still open and has a quota stop/);
-  f.put({blocked:[...blocked,stop("second")]}); await assert.rejects(f.run("arm"),/Run open \(flow\) is still open and has a quota stop/);
-  f.put({blocked:[...blocked,stop("third")]}); await assert.rejects(f.run("arm"),/The quota stop third for step sort names no run/);
-  // Holding agents back needs none of this.
-  f.put({armed:true,active:[permit("e",{run:"open"})],blocked:[stop("d","open")]}); await f.run("disarm"); assert.equal(f.ledger().armed,false);
-});
-test("a damaged file is not overwritten, and only an empty one of the first format is taken over", async t=>{
-  const f=await installation(t), future=Date.now()/1000+1000;
-  for(const bad of [null,{},{armed:true,active:null,calls:[]},{...LEDGER,version:3},{...LEDGER,active:null},{...LEDGER,failedAt:{codex:future}},{...LEDGER,calls:[future]},
-    {...LEDGER,active:[{token:"a"}]},{...LEDGER,active:[permit("a")],blocked:[stop("a")]},...[{active:{token:"old"}},{blocked:"old"}].map(x=>({armed:false,active:null,calls:[],...x}))]) {
-    f.write("workflow-safety/budget.json",bad);
-    for(const action of ["disarm","arm"]) await assert.rejects(f.run(action),/Invalid workflow (ledger|permit)/,JSON.stringify(bad));
-    assert.deepEqual(f.ledger(),bad);
+test("a file that is damaged or has another format is refused and not overwritten", async t=>{
+  const f=await installation(t);
+  const bad=["","{",...[null,[],{},{armed:true},{armed:false,active:null,calls:[]},{...SWITCH,version:3},{...SWITCH,armed:"true"},{...SWITCH,active:null},{...SWITCH,blocked:{}},
+    {...SWITCH,calls:undefined},{...SWITCH,failedAt:[]},{...SWITCH,failedAt:null}].map(x=>JSON.stringify(x))];
+  for(const text of bad) {
+    writeFileSync(f.file,text);
+    for(const action of ["disarm","arm","inspect","check"]) await assert.rejects(f.run(action),/^Error: The switch for agents (cannot be read|has an unknown format)\. Nothing was changed\. Look at .*budget\.json/,text);
+    assert.equal(readFileSync(f.file,"utf8"),text);
   }
-  f.write("workflow-safety/budget.json",{armed:false,active:null,calls:[1,2]});
-  await f.run("arm"); assert.deepEqual(f.ledger(),{...LEDGER,armed:true,calls:[1,2]});
+  f.put({armed:true}); chmodSync(f.file,0);
+  try {for(const action of ["disarm","arm","inspect"]) await assert.rejects(f.run(action),/cannot be read.*EACCES/);} finally {chmodSync(f.file,0o600);}
+  assert.deepEqual(f.saved(),{...SWITCH,armed:true});
 });
 test("one writer at a time, private to this user, and a dead process holds nothing", async t=>{
   const f=await installation(t), dir=join(f.root,"workflow-safety");
@@ -165,18 +110,17 @@ test("one writer at a time, private to this user, and a dead process holds nothi
   await f.run("arm");
   const other=new DatabaseSync(join(dir,"budget-mutex.sqlite")); other.exec("BEGIN IMMEDIATE");
   try {await assert.rejects(f.run("disarm"),/locked/);} finally {other.close();}
-  assert.equal(f.ledger().armed,true);
+  assert.equal(f.saved().armed,true);
   chmodSync(dir,0); try {await assert.rejects(f.run("disarm"),{code:"EACCES"});} finally {chmodSync(dir,0o700);}
 });
 test("the published tool works with the library copies that an updated installation keeps", async t=>{
   const f=await installation(t,{root:true});
   assert.match(readFileSync(f.folder("lib/worker-v1.ts"),"utf8"),/verifyWorker/,"these are the earlier copies");
   assert.equal(existsSync(f.folder("lib/quota-events.ts")),false,"the earlier quota reader, which also reads the logs of the second server, is not used");
-  f.open("ended","x"); f.put({armed:true,active:[permit("a",{run:"ended"})]});
+  f.put({armed:true});
   assert.equal((await f.json("check")).armed,true);
-  await f.run("disarm"); assert.equal(f.ledger().armed,false);
-  await f.run("arm"); assert.equal(f.ledger().armed,true);
-  assert.equal((await f.json("inspect")).leftovers.length,1);
+  await f.run("disarm"); assert.equal(f.saved().armed,false);
+  await f.run("arm"); assert.equal(f.saved().armed,true);
   assert.deepEqual(f.tool.servers(f.root),[{name:"main server",root:f.root}]);
 });
 

@@ -1,5 +1,4 @@
 """Installation tests only touch new synthetic directories."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,7 +43,6 @@ class Install(unittest.TestCase):
         self.safety.mkdir(mode=0o700)
         save(self.data / "server-runtime.json", {"host":"127.0.0.1", "pid":os.getpid(), "serverVersion":"0.1.16"})
         save(self.data / "settings.json", {"autoResumeLimitedThreads":True})
-        (self.data / "environment-id").write_text("local")
         self.db = sqlite3.connect(self.data / "statev2.sqlite")
         self.addCleanup(self.db.close)
         self.db.execute("CREATE TABLE workflow_runs(run_id, ended_at)")
@@ -139,31 +137,26 @@ class Install(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid Workflows setting"):
                 self.install()
         save(self.data / "settings.json", {})
-        for ledger in ({"armed":True}, {"armed":False,"active":{"step":"one"}}, {"armed":False,"active":None,"blocked":"limit"}):
-            save(self.safety / "budget.json", ledger)
-            with self.assertRaisesRegex(ValueError, "Hold back new agents"):
-                self.install()
-        (self.safety / "budget.json").unlink()
         self.db.execute("INSERT INTO workflow_runs VALUES(?,NULL)", ("a"*32,))
         self.db.commit()
-        save(self.safety / "cutover.json", {"ids":["a"*32]})
-        (self.safety / "cutover.json").chmod(0o600)
-        with self.assertRaisesRegex(ValueError, "open runs"):
-            self.install()
-        digest = hashlib.sha256(json.dumps(["local",["a"*32]],separators=(",",":")).encode()).hexdigest()
-        save(self.safety / "cutover.json", {"ids":["a"*32],"digest":digest,"environment":"local"})
         with self.assertRaisesRegex(ValueError, "open runs"):
             self.install()
         self.assertFalse(self.live.exists())
 
-    def test_ledger_format_and_closed_switch(self):
+    def test_only_a_closed_switch_admits_a_cold_install(self):
         file = self.safety / "budget.json"
         state = {"version":2, "armed":False, "active":[], "blocked":[], "calls":[], "failedAt":{}}
-        for change in ({"version":3}, {"armed":True}, {"active":None}, {"blocked":None},
-                       {"version":1}):
-            save(file, {**state, **change})
-            with self.assertRaisesRegex(ValueError, "Hold back new agents"):
+        for text, refusal in ((json.dumps({**state, "version":3}), "Hold back new agents"),
+                              (json.dumps({**state, "armed":True}), "Hold back new agents"),
+                              (json.dumps({**state, "armed":"false"}), "Hold back new agents"),
+                              *((json.dumps({**state, key:wrong}), "Hold back new agents")
+                                for key in ("active", "blocked", "calls", "failedAt") for wrong in (None, "")),
+                              ('{"armed": false}', "Hold back new agents"), ("[]", "Hold back new agents"),
+                              ("{", "switch for agents cannot be read"), ("", "switch for agents cannot be read")):
+            file.write_text(text)
+            with self.assertRaisesRegex(ValueError, refusal):
                 self.install()
+            self.assertEqual(file.read_text(), text)
             self.assertFalse((self.safety / "install.lock").exists())
             self.assertFalse((self.safety / "installed.json").exists())
         # What the second server left there does not matter once no run is open.
@@ -218,31 +211,18 @@ class Install(unittest.TestCase):
         save(runtime, {"pid": os.getpid()})
         self.install()
 
-    def test_first_installation_starts_the_list_of_retired_runs(self):
-        file = self.safety / "cutover.json"
-        (self.data / "environment-id").write_text("loc\u00e4l\n")
-        for name in ("legacy.json", "retirement-verified.json"):
-            save(self.safety / name, {})
-            with self.assertRaisesRegex(ValueError, "Restore the original"):
-                self.install()
-            (self.safety / name).unlink()
-        self.assertFalse(self.live.exists() and any(self.live.iterdir()))
+    def test_state_of_earlier_releases_is_neither_made_nor_needed_nor_removed(self):
         self.install()
-        read = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e",
-                               "const r = (await import(process.argv[1])).registry(process.argv[2]); console.log(r.size, r.held)",
-                               str(pkg.HERE / "runtime/lib/retirement-registry.ts"), str(self.root)], capture_output=True, text=True)
-        self.assertEqual((read.stdout, read.stderr), ("0 false\n", ""))
-        self.assertEqual([p.name for p in self.safety.iterdir() if p.name.startswith("tmp")], [])
-        first = file.read_bytes()
+        self.assertFalse((self.safety / "cutover.json").exists(), "a new home has no earlier release that reads it")
+        # Installed earlier releases go on reading theirs.
+        for name in ("cutover.json", "retirement-verified.json"):
+            (self.safety / name).write_text("kept")
         (self.runtime / "sample.ts").write_text("second")
         self.seal()
         self.install()
-        self.assertEqual(file.read_bytes(), first)
-        file.unlink()  # A home with a receipt had one. A new, empty one would forget what was retired.
-        (self.runtime / "sample.ts").write_text("third")
-        self.seal()
-        self.install()
-        self.assertFalse(file.exists())
+        self.assertEqual((self.live / "sample.ts").read_text(), "second")
+        for name in ("cutover.json", "retirement-verified.json"):
+            self.assertEqual((self.safety / name).read_text(), "kept")
 
     def test_install_checks_live_os_lock_but_ignores_file_left_after_exit(self):
         db = sqlite3.connect(self.safety / "budget-mutex.sqlite")
