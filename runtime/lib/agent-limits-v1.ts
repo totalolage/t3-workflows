@@ -49,6 +49,21 @@ export const providerOf = (root: string, thread: string) => read(root, db =>
 const rowsOf = (root: string, run: string) => read(root, db => db.prepare("SELECT name, kind, status, thread_id AS thread, result_json AS result, ended_at AS ended FROM workflow_steps WHERE run_id=? ORDER BY rowid").all(run) as any[]);
 // Whether agents may start: the switch that `arm` and `disarm` of support/worker/control.mjs set. One that was never set counts as off.
 const armed = (root: string) => existsSync(join(root, SWITCH)) && JSON.parse(readFileSync(join(root, SWITCH), "utf8")).armed === true;
+// The starts that wait for room, by the step they are for. The one that began to wait first is the oldest, also after a restart, which
+// runs its open step anew in the same row.
+const ROOM = /^limits\/room\/\d+\/(.*)$/s;
+// Whether a start that waits longer for room is still waiting. `step` counts from its own first wait, or as the newest when it has none.
+function behind(root: string, run: string, step: string) {
+  return read(root, db => {
+    const waits = (id: string) => db.prepare("SELECT rowid AS at, name, status FROM workflow_steps WHERE run_id=? AND name GLOB 'limits/room/*' ORDER BY rowid").all(id) as { at: number; name: string; status: string }[];
+    const since = (rows: ReturnType<typeof waits>, name: string) => rows.find(x => ROOM.exec(x.name)?.[1] === name)?.at ?? Infinity;
+    const mine = since(waits(run), step);
+    return (db.prepare("SELECT run_id AS id FROM workflow_runs WHERE ended_at IS NULL").all() as { id: string }[]).some(({ id }) => {
+      const rows = waits(id);
+      return rows.some(x => { const name = ROOM.exec(x.name)?.[1]; return x.status === "running" && name !== undefined && !(id === run && name === step) && since(rows, name) < mine; });
+    });
+  });
+}
 const runOver = (root: string, run: string) => read(root, db => !!(db.prepare("SELECT ended_at AS at FROM workflow_runs WHERE run_id=?").get(run) as any)?.at);
 const json = (file: string) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return undefined; } };
 
@@ -142,7 +157,7 @@ export function turnReceipt(root: string, { run, step, thread }: { run: string; 
   const rows = rowsOf(root, run), part = (base: string, name: string) => name === base || (name.startsWith(base + "/continue-") && /^\d+$/.test(name.slice(base.length + 10)));
   const names = (base: string) => [...new Set([base, ...rows.map(x => x.name).filter(name => part(base, name))])];
   // The turns that a continued thread had before are in the record of the start.
-  const before = (name: string) => rows.map(x => [/^limits\/ready\/\d+\/(.*)$/s.exec(x.name)?.[1], x.status === "completed" ? JSON.parse(x.result ?? "null") : null] as const)
+  const before = (name: string) => rows.map(x => [/^limits\/(?:ready|room)\/\d+\/(.*)$/s.exec(x.name)?.[1], x.status === "completed" ? JSON.parse(x.result ?? "null") : null] as const)
     .findLast(([at, x]) => at === name && x?.value?.kind === "ready")?.[1].value.after;
   const judge = (base: string, continued?: string): Receipt => {
     const starts = rows.filter(x => x.kind === "agent" && part(base, x.name));
@@ -165,6 +180,8 @@ const Ready = Schema.Struct({ kind: Schema.String, after: Schema.Number, at: Sch
 const NO_RESET = 60 * 60_000; // a limit whose end the provider does not tell is tried again after this long
 const WATCH = 5_000; // as often as T3 looks for threads to resume
 const LOOKS = 5; // how often a look that failed is repeated
+const YIELDS = 2; // how often a start lets one that waits longer go first. That one may not get a look at all, so not for good.
+const SOON: Record<string, string> = { busy: "Waiting because the machine is busy", offline: "Waiting for the network" };
 export type Live = {
   root: string; now(): number; network(): boolean; load(): Promise<{ ready: boolean }>; pause(ms: number): Promise<void>;
   settle(thread: string, latestTurn: string): Promise<void>;
@@ -254,20 +271,44 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
       r.receipt.state === "unsent" && receipt.state !== "unsent" ? { ...r, receipt, ...(receipt.thread && { thread: { threadId: receipt.thread } }) } : r);
     const failed = (reason: string, more = {}) => ({ outcome: "failed" as const, reason, receipt, ...more });
     for (let n = 1; ; n++, step = `${name}/continue-${n - 1}`) {
-      let held = false, waiting = false, checked = false, checks = 0;
+      let held = false, waiting = false, checked = false, checks = 0, soon = ""; // soon: what the next look waits for, "busy" or "offline"
       for (let i = 1; ; i++) {
         // Read-only, so what goes wrong here only delays the start.
-        const tried = yield* host.step.try(`limits/ready/${i}/${step}`, { returns: Ready }, attempt(async () => {
+        const gateNow = async (yielding: boolean) => {
           const at = { kind: "wait", after: thread ? turnsBefore(on.root, thread) : 0, at: on.now() };
           if (late(at.at)) return { ...at, kind: "late" };
           if (!armed(on.root)) return { ...at, kind: "off" };
-          if (!on.network()) return at;
+          if (!on.network()) return { ...at, kind: "offline" };
           const provider = ({ codex: "Codex", claudeAgent: "Claude" } as Record<string, string>)[thread ? providerOf(on.root, thread) : options.model.instanceId];
           if (provider && low(on.root, provider, on.now() / 1000, since)) return { ...at, kind: "low" };
           const { ready } = await on.load();
           const then = on.now(); // the sample takes a moment, in which the deadline can pass
-          return { ...at, at: then, kind: late(then) ? "late" : ready ? "ready" : "wait" };
+          return { ...at, at: then, kind: late(then) ? "late" : !ready ? "busy" : yielding && behind(on.root, run.id, step) ? "behind" : "ready" };
+        };
+        // Room can come back at any moment and nothing tells of it. So a start that found none looks again within a minute, however
+        // long it has waited, all inside one step: the journal stays small, and after a restart T3 runs an open step again. The
+        // looks of several starts drift apart. T3 lets a step of a cancelled run finish, so this one ends by itself.
+        const room = async (signal?: AbortSignal) => {
+          for (let yields = 0, broken = 0; ;) {
+            for (let left = 8 + Math.floor(Math.random() * 5); left; left--) {
+              await on.pause(WATCH);
+              if (signal?.aborted || Number.isFinite(notAfter) && late(on.now())) break;
+              try { if (runOver(on.root, run.id)) return { kind: "wait", after: 0, at: on.now() }; } catch { /* The look tells when the records stay unreadable. */ }
+            }
+            if (signal?.aborted) throw Error("The wait was ended.");
+            try {
+              const gate = await gateNow(yields < YIELDS);
+              broken = 0;
+              if (gate.kind === "behind") yields++;
+              else if (gate.kind !== soon) return gate;
+            } catch (e) { if (++broken >= LOOKS) throw e; }
+          }
+        };
+        const tried = yield* host.step.try(`limits/${soon ? "room" : "ready"}/${i}/${step}`, { returns: Ready }, attempt(soon ? room : async () => {
+          const gate = await gateNow(!checked); // One that has just been checked again has given way already.
+          return gate.kind === "behind" ? { ...gate, kind: "busy" } : gate;
         }));
+        soon = "";
         let gate = tried.outcome === "done" ? tried.value : undefined;
         if (!gate) {
           const at = yield* host.step(`limits/time/${i}/ready/${step}`, { returns: Schema.Number }, Effect.sync(on.now));
@@ -287,9 +328,10 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         if (waiting && status && (instead || gate.kind === "late")) yield* status.restore();
         if (gate.kind === "late") return failed("The time for this step passed before it could start.", { expired: true });
         if (instead) return yield* other(held || n > 1);
-        if (status) yield* status.hold(gate.kind === "off" ? "Waiting because new agents are switched off" : gate.kind === "low" ? "Waiting for the model's quota" : "Waiting until an agent can start");
+        if (status) yield* status.hold(gate.kind === "off" ? "Waiting because new agents are switched off" : gate.kind === "low" ? "Waiting for the model's quota" : SOON[gate.kind] ?? "Waiting until an agent can start");
         held = waiting = true;
         checked = false;
+        if (SOON[gate.kind]) { soon = gate.kind; continue; }
         yield* host.sleep(`limits/hold/${i}/${step}`, pause(i, gate.at));
       }
       if (waiting && status) yield* status.restore();

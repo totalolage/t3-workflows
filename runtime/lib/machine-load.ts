@@ -1,4 +1,4 @@
-// Machine load gate: CPU share from a short paired os.cpus() sample, plus memory pressure.
+// Machine load gate: CPU share from a paired os.cpus() sample over a few seconds, so that a short peak doesn't decide, plus memory pressure.
 // macOS: kernel level from `sysctl -n kern.memorystatus_vm_pressure_level` (read-only, no privilege).
 // Linux: MemAvailable / MemTotal from /proc/meminfo. Other platforms report memory as unknown.
 // Pure decision and parsing helpers are exported for deterministic tests; nothing is written.
@@ -30,7 +30,7 @@ export type MachineLoadDeps = {
 };
 
 const DEFAULTS = { maxCpuPercent: 90, minAvailablePercent: 10 };
-const CPU_SAMPLE_MS = 250;
+const CPU_SAMPLE_MS = 3000;
 const SYSCTL = "/usr/sbin/sysctl";
 const PRESSURE_KEY = "kern.memorystatus_vm_pressure_level";
 const CPU_FIELDS: ReadonlyArray<keyof CpuTimes> = ["user", "nice", "sys", "irq", "idle"];
@@ -178,7 +178,7 @@ const liveDeps: MachineLoadDeps = {
   readMeminfo: () => readFile("/proc/meminfo", "utf8"),
 };
 
-// Gate work on actual machine load. Defaults: total CPU <= 90% over a ~250ms paired sample,
+// Gate work on actual machine load. Defaults: total CPU <= 90% over a paired sample of 3 seconds,
 // and memory pressure normal (macOS) or MemAvailable >= 10% of MemTotal (Linux).
 export async function machineLoad(policy?: MachineLoadPolicy): Promise<MachineLoadResult> {
   return machineLoadWith(liveDeps, policy);

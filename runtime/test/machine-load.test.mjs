@@ -156,7 +156,7 @@ test("darwin: normal pressure and CPU under the ceiling is ready after one paire
   const { deps, calls } = fakeDeps();
   const result = await machineLoadWith(deps);
   assert.deepEqual(result, { ready: true, reason: "ready", cpuPercent: 50, pressure: "normal", availablePercent: null });
-  assert.deepEqual([...calls].sort(), ["cpus", "cpus", "sleep:250", "sysctl"]);
+  assert.deepEqual([...calls].sort(), ["cpus", "cpus", "sleep:3000", "sysctl"]);
 });
 
 test("darwin: warning and critical pressure block even when CPU is idle", async () => {
