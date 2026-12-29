@@ -48,6 +48,63 @@ test("false passes: no projects matched, ignored lint targets, missing exit code
   assert.match(verdictOf({ exitCode: null, parsed: parseLog("") }).reasons[0], /missing exit code/);
   assert.equal(verdictOf({ exitCode: 0, parsed: parseLog("Tests  3 passed (3)") }).verdict, "pass");
 });
+// A full check of a monorepo in which two packages run vitest with --passWithNoTests, cut down to the lines that count.
+const emptyPackage = (name, extra = []) => [
+  "> vitest run --passWithNoTests", "", " RUN  v4.1.10 /work/apps/" + name, "",
+  "No test files found, exiting with code 0", "", ...extra,
+  "include: **/*.{test,spec}.?(c|m)[jt]s?(x)", "exclude:  **/node_modules/**, **/.git/**", "",
+].map((l) => `@example/${name}:test-once: ${l}`);
+const fullLog = (extra) => [
+  "   • Running lint-check, ts-check, test-once in 24 packages",
+  "@example/ui:test-once:  Test Files  17 passed (17)",
+  "@example/ui:test-once:       Tests  133 passed (133)",
+  ...emptyPackage("app-one"),
+  "@example/app-one:lint-check: cache hit, replaying logs 0123456789abcdef",
+  "//:root:test-once: ✔ a review from a deleted account is ignored (0.05725ms)",
+  ...emptyPackage("app-two", extra),
+  "//:root:test-once: ℹ tests 507", "//:root:test-once: ℹ pass 507", "//:root:test-once: ℹ fail 0",
+  "", " Tasks:    87 successful, 87 total", "Cached:    74 cached, 87 total", "",
+  "validate passed at tree 0123456789ab",
+].join("\n");
+const verdict = (log, exitCode = 0) => verdictOf({ exitCode, parsed: parseLog(log) });
+test("packages without tests: a full check that passed is a pass and names them", () => {
+  assert.deepEqual(verdict(fullLog()), { verdict: "pass", reasons: [], withoutTests: ["@example/app-one:test-once", "@example/app-two:test-once"] });
+  assert.deepEqual(parseLog(fullLog()).tests, { passed: 640, failed: 0, skipped: 0, total: 640 });
+  const empty = " RUN  v4.1.10 /work/empty\nNo test files found, exiting with code 0";
+  for (const other of ["NX Successfully ran target lint for 1 project", " Tasks: 3 successful, 3 total",
+    "NX Successfully ran target test for 1 project\n Tasks: 1 successful, 1 total",
+    "ℹ pass 10", "Tests:  1 passed, 1 total", "  2 passed (1.2m)", " Tests  0 passed | 1 skipped (1)"]) {
+    for (const log of [empty + "\n" + other, other + "\n" + empty]) assert.equal(verdict(log).verdict, "fail", log);
+  }
+  for (const log of [empty + "\n Tests  1 passed (1)", " Tests  1 passed (1)\n" + empty]) {
+    assert.deepEqual(verdict(log), { verdict: "pass", reasons: [], withoutTests: ["/work/empty"] });
+    assert.equal(verdict(log + "\nfilter: missing.test.ts").verdict, "fail");
+  }
+  assert.deepEqual(verdict("apps/x test: No test files found, exiting with code 0\napps/y test:  Tests  2 passed (2)").withoutTests, ["apps/x test"]);
+  assert.deepEqual(verdict(" RUN  v4.1.10 /work/x\n\u001b[2mNo test files found, exiting with code 0\u001b[22m\n  Tests  2 passed (2)").withoutTests, ["/work/x"]);
+});
+test("packages without tests: nothing tested, a named target without a match and a real failure stay a fail", () => {
+  const nothing = verdict(emptyPackage("app-one").join("\n"));
+  assert.equal(nothing.verdict, "fail");
+  assert.deepEqual(nothing.reasons, ["no tests found: @example/app-one:test-once: No test files found, exiting with code 0"]);
+  assert.equal(verdict([...emptyPackage("app-one"), " Tasks:    1 successful, 1 total"].join("\n")).verdict, "fail");
+  assert.equal(verdict([...emptyPackage("app-one"), "x:test:  Tests  2 skipped (2)"].join("\n")).verdict, "fail");
+  for (const line of ["filter: src/missing.test.ts", "projects: browser"]) {
+    const target = verdict(fullLog([line]));
+    assert.equal(target.verdict, "fail", line);
+    assert.deepEqual(target.reasons, ["no tests found: @example/app-two:test-once: No test files found, exiting with code 0"]);
+    assert.deepEqual(target.withoutTests, ["@example/app-one:test-once"]);
+    assert.equal(verdict(`${line}\nNo test files found, exiting with code 0\n  Tests  2 passed (2)`).verdict, "fail", line);
+  }
+  for (const line of ["No projects matched the filters in \"/x\"", "x:test: No test files found, exiting with code 1", "No tests found, exiting with code 0", "No files matching the pattern \"x\" were found", "x:test:  Tests  1 failed (1)"])
+    assert.equal(verdict(`${fullLog()}\n${line}`).verdict, "fail", line);
+  for (const code of [1, null]) {
+    const r = verdict(fullLog(), code);
+    assert.equal(r.verdict, "fail");
+    assert.equal(r.reasons.length, 3);
+    assert.deepEqual(r.withoutTests, []);
+  }
+});
 test("dirtyPaths reads renames as one entry", () => {
   assert.deepEqual(dirtyPaths(" M a\0R  new\0old\0?? u\0"), [" M a", "R  new", "?? u"]);
 });
@@ -94,6 +151,18 @@ test("fail: exit 0 with 'No projects matched the filters'", async () => {
   const r = await go({ worktree: dir, sha, command: "echo 'No projects matched the filters in \"/x\"'" });
   assert.equal(r.result.verdict, "fail");
   assert.equal(r.result.exitCode, 0);
+});
+
+test("pass: the result and the report name the packages without tests", async () => {
+  const { dir, sha } = repo();
+  const log = join(HOME, "full.log");
+  writeFileSync(log, fullLog());
+  const r = await go({ worktree: dir, sha, command: `cat ${log}`, label: "full", ownerThread: "owner1" });
+  assert.equal(r.result.verdict, "pass");
+  assert.deepEqual(r.result.reasons, []);
+  assert.deepEqual(r.result.withoutTests, ["@example/app-one:test-once", "@example/app-two:test-once"]);
+  assert.equal(r.world.wakes, undefined);
+  assert.match(r.log.find((l) => l.name === "note/report").value.text, /- no test files in: @example\/app-one:test-once, @example\/app-two:test-once\n/);
 });
 
 test("threshold: a check past timeoutMinutes runs to its own end and passes; the threshold is diagnostic only", async () => {

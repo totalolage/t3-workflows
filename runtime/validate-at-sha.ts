@@ -45,6 +45,8 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 //   leftoversStopped boolean      processes the check left in its group after its shell exited were stopped 60 s later
 //                                 (the check's result was already final)
 //   tests, tasks {passed, failed, skipped, total} | null   summed from vitest, jest, playwright, node --test, nx, turbo lines
+//   withoutTests string[]         packages that had no test files while the rest of the check passed Vitest tests, as the
+//                                 log names them. Information, never a reason
 //   logPath      string | null    the command's combined stdout+stderr only (metadata in job.json beside it): ~/.t3/validate-at-sha/<runId>/<label>.log
 //   startedAt, endedAt  string | null
 //   triage       {summary, failingTests[], errors[]} | null   only on "fail"; read from the log, the check is not rerun
@@ -52,6 +54,8 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 //
 // A pass needs exit code 0, HEAD still at sha after the run, no failed tests or tasks in the log, and none of: "No projects matched the filters",
 // ESLint "File ignored ..." / "No files matching the pattern", "No test files found". A missing exit code is a fail.
+// One exception: packages without test files that exit 0 are listed in withoutTests when the rest of the command passed
+// at least one Vitest test. It does not cover a run that was given a file name or project and matched nothing.
 // Only an explicit cancel stops a running check. While it runs past the threshold, the run title says so and names a
 // quiet stretch (from journaled poll results); the live numbers are in ~/.t3/validate-at-sha/<runId>/progress.json.
 // One validation at a time: the run sits in `within("validate-at-sha", {limit: 1})`, and the supervisor also holds a
@@ -118,6 +122,7 @@ const Ran = Schema.Struct({
   leftoversStopped: Schema.Boolean,
   tests: CountsS,
   tasks: CountsS,
+  withoutTests: Schema.Array(Schema.String),
   logPath: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.String),
   endedAt: Schema.NullOr(Schema.String),
@@ -141,6 +146,7 @@ export const ValidateAtShaResult = Schema.Struct({
   leftoversStopped: Schema.Boolean,
   tests: CountsS,
   tasks: CountsS,
+  withoutTests: Schema.Array(Schema.String),
   logPath: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.String),
   endedAt: Schema.NullOr(Schema.String),
@@ -366,14 +372,14 @@ export const validateAtSha = workflow(
       // HEAD and cleanliness as the supervisor read them under the lock, right before the check started.
       const pre = readJson(join(dir, "preflight.json"));
       const base = { head: (pre?.head ?? "") as string, clean: Array.isArray(pre?.dirty) && pre.dirty.length === 0 && pre.head !== "", dirty: (pre?.dirty ?? []) as string[] };
-      if (done.precondition) return { ...base, verdict: "precondition" as const, reasons: done.note ? [done.note] : pre?.reasons ?? ["preflight failed"], cleanAfter: null, headAfter: null, exitCode: null, signal: null, timedOut: false, progress: null, leftoversStopped: false, tests: null, tasks: null, logPath: existsSync(logPath) ? logPath : null, startedAt: null, endedAt: null };
+      if (done.precondition) return { ...base, verdict: "precondition" as const, reasons: done.note ? [done.note] : pre?.reasons ?? ["preflight failed"], cleanAfter: null, headAfter: null, exitCode: null, signal: null, timedOut: false, progress: null, leftoversStopped: false, tests: null, tasks: null, withoutTests: [], logPath: existsSync(logPath) ? logPath : null, startedAt: null, endedAt: null };
       const parsed = await parseFile(logPath);
       // A command may have produced side effects. An isolated transport error
       // is inconclusive, and never authorizes an automatic rerun or paid triage.
       const offline = !!done.exitCode && !done.signal && !parsed.tests?.failed && !parsed.tasks?.failed &&
-        !parsed.falsePasses.length && validationDisconnected(readTail(logPath, 8192));
+        !parsed.falsePasses.length && !parsed.noTests.length && validationDisconnected(readTail(logPath, 8192));
       const v = offline
-        ? { verdict: "precondition" as const, reasons: ["Lost the connection during validation. No confirmed result. The command was not repeated."] }
+        ? { verdict: "precondition" as const, reasons: ["Lost the connection during validation. No confirmed result. The command was not repeated."], withoutTests: [] }
         : verdictOf({ exitCode: done.exitCode, timedOut: done.timedOut, parsed, sha: p.sha, headAfter: done.headAfter });
       return {
         ...base,
@@ -388,6 +394,7 @@ export const validateAtSha = workflow(
         leftoversStopped: done.leftoversStopped,
         tests: parsed.tests,
         tasks: parsed.tasks,
+        withoutTests: v.withoutTests,
         logPath,
         startedAt: (pre?.startedAt ?? null) as string | null,
         endedAt: done.endedAt,
@@ -411,8 +418,8 @@ export const validateAtSha = workflow(
             if (job && typeof job.logPath === "string") return { logPath: job.logPath, refused: null };
             const boot = bootId();
             if (!boot || existsSync(dir) && ["job.json", "claim", "pid", "pgid", "preflight.json", "exit.json", "cancelled"].some(f => existsSync(join(dir, f))))
-              return { logPath: "", refused: { verdict: "precondition" as const, reasons: ["Cannot establish the previous validation's launch state. No command was started."], head: "", clean: false, dirty: [], cleanAfter: null, headAfter: null, exitCode: null, signal: null, timedOut: false, progress: null, leftoversStopped: false, tests: null, tasks: null, logPath: null, startedAt: null, endedAt: null } };
-            if (masksExit(p.command)) return { logPath: "", refused: { verdict: "precondition" as const, reasons: ["the command ends by discarding its status (|| true, ; true, ; exit 0), so its exit code would not be the check's"], head: "", clean: false, dirty: [], cleanAfter: null, headAfter: null, exitCode: null, signal: null, timedOut: false, progress: null, leftoversStopped: false, tests: null, tasks: null, logPath: null, startedAt: null, endedAt: null } };
+              return { logPath: "", refused: { verdict: "precondition" as const, reasons: ["Cannot establish the previous validation's launch state. No command was started."], head: "", clean: false, dirty: [], cleanAfter: null, headAfter: null, exitCode: null, signal: null, timedOut: false, progress: null, leftoversStopped: false, tests: null, tasks: null, withoutTests: [], logPath: null, startedAt: null, endedAt: null } };
+            if (masksExit(p.command)) return { logPath: "", refused: { verdict: "precondition" as const, reasons: ["the command ends by discarding its status (|| true, ; true, ; exit 0), so its exit code would not be the check's"], head: "", clean: false, dirty: [], cleanAfter: null, headAfter: null, exitCode: null, signal: null, timedOut: false, progress: null, leftoversStopped: false, tests: null, tasks: null, withoutTests: [], logPath: null, startedAt: null, endedAt: null } };
             mkdirSync(dir, { recursive: true });
             const logPath = join(dir, `${slug(label)}.log`);
             const jobFile = join(dir, "job.json");
@@ -499,6 +506,7 @@ export const validateAtSha = workflow(
         ...result.reasons.map((r) => `- ${r.slice(0, 500)}`),
         `- HEAD ${ran.head.slice(0, 12)}, clean ${ran.clean}${ran.cleanAfter === false ? " (dirty after the run)" : ""}, exit ${ran.exitCode ?? "none"}`,
         `- ${counts(ran.tests, "tests")}; ${counts(ran.tasks, "tasks")}`,
+        ran.withoutTests.length > 0 && `- no test files in: ${ran.withoutTests.join(", ").slice(0, 2000)}`,
         ran.progress && `- ran ${ran.progress.elapsedMinutes} min, past the ${ran.progress.thresholdMinutes} min diagnostic threshold (not a failure); longest stretch with no output or CPU: ${ran.progress.longestQuietMinutes} min`,
         ran.leftoversStopped && "- processes the check left running after it ended were stopped",
         triageError && "- the failure triage did not finish",

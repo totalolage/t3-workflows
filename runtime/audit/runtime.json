@@ -40,7 +40,7 @@
   "lib/v2h-pure.ts": "c7cf7c6f3acc375d22a2dbf01ad5902cba365a6cbf42cdc538901658902be12c",
   "lib/vas-lock.py": "f81e73ed41c0b91168901db20a6cfa033941b115e7fc8a4dd74c4c0082af3838",
   "lib/vas-supervisor.mjs": "7c34bdc1e6b68ac20481d44b6450f4b2105045217920cc136fdb6a8723497af0",
-  "lib/vas4-pure.ts": "f774650caaec78ab879a9a5500ba6533d6c217fe71c19414a33c7ae1fae9d81e",
+  "lib/vas4-pure.ts": "99617cb41677710ddac46a852336f4f52e16a4321d29e08345bce795298fab64",
   "lib/work-alone.ts": "ce23641758e1362bd8a0a75325725aeef0848ef56469b8bb14fd1ccf30252040",
   "lib/worker-v1.ts": "f27b516505dee1af721f297a2dca5fc121805ee2a8a054a637c6bd1f08ccdef6",
   "operation-watch.ts": "fa04f22c7adde50f6a2918fc0b3c8071803c09798f03186b38cf0bb0b9d895cd",
@@ -50,5 +50,5 @@
   "support/worker/quota-events.ts": "a55fca351ba36b288c7ab33b9adebcf0213b9889290dfff8bb963a08a742ca70",
   "support/worker/stock.py": "2ea26dde079a3a6a525479d9d8ace4f79b4477ad50efa57c5ad0eedfd6268331",
   "support/worker/switch.ts": "0b07b2a476244621efa881aa7e67728f275360fd746305abb51663e1cb9fc39f",
-  "validate-at-sha.ts": "614d93f5ebbe97ae394b281e04f0cfa0ea25485d4b5902583b0eeef747bdae31"
+  "validate-at-sha.ts": "56ef14b0bd0e7f1d6cd584b2fe6c5b48fa605dbfae5596cd9ac0baba8eadfdf7"
 }

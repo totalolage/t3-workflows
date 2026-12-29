@@ -2,7 +2,10 @@
 // No Effect, no I/O, so the test suite imports them directly.
 
 export type Counts = { passed: number; failed: number; skipped: number; total: number };
-export type Parsed = { tests: Counts | null; tasks: Counts | null; falsePasses: string[] };
+// noTests: one entry per run that found no test files and chose to exit 0. `named` says it was given a file name filter or
+// a project, so a requested target matched nothing.
+export type NoTests = { name: string; line: string; named: boolean };
+export type Parsed = { tests: Counts | null; tasks: Counts | null; falsePasses: string[]; noTests: NoTests[]; vitestPassed: boolean };
 
 const n = (s: string | undefined) => (s === undefined ? 0 : Number(s));
 const add = (a: Counts | null, b: Counts): Counts =>
@@ -16,22 +19,30 @@ const pick = (line: string, word: RegExp) => {
 };
 
 // pnpm -r / nx prefix each output line with the package and script ("apps/x test: ", "x:test: ").
-const unprefix = (line: string) => line.replace(/^\S+?(?:\s+[\w:.-]+)?:\s(?=\s*\S)/, "");
+const PREFIX = /^(\S+?(?:\s+[\w:.-]+)?):\s(?=\s*\S)/;
+const unprefix = (line: string) => line.replace(PREFIX, "");
+const NO_TEST_FILES = /^\s*No test files found, exiting with code 0\s*$/;
 
 // Every summary line in the log is added up, because a monorepo run prints one per package. Fed line by line, so a
 // large log never has to be held in memory.
 export const createParser = () => {
   let tests: Counts | null = null;
   let tasks: Counts | null = null;
+  let vitestPassed = false;
   let nodeTest: Partial<Record<"pass" | "fail" | "skipped" | "todo" | "tests", number>> | null = null;
   const falsePasses: string[] = [];
+  const noTests: { source: string; name: string; line: string }[] = [];
+  const named = new Set<string>();
+  const directories = new Map<string, string>();
   const flag = (s: string) => { const t = s.slice(0, 300); if (falsePasses.length < 50 && !falsePasses.includes(t)) falsePasses.push(t); };
 
   const feedOne = (line: string) => {
     // vitest: " Tests  12 passed | 1 failed | 2 skipped (15)"
     let m = /^\s*Tests\s{2,}(.*)\((\d+)\)\s*$/.exec(line);
     if (m && !/Test Files/.test(line)) {
-      tests = add(tests, { passed: pick(m[1], /(\d+) passed/) ?? 0, failed: pick(m[1], /(\d+) failed/) ?? 0, skipped: (pick(m[1], /(\d+) skipped/) ?? 0) + (pick(m[1], /(\d+) todo/) ?? 0), total: Number(m[2]) });
+      const passed = pick(m[1], /(\d+) passed/) ?? 0;
+      if (passed > 0) vitestPassed = true;
+      tests = add(tests, { passed, failed: pick(m[1], /(\d+) failed/) ?? 0, skipped: (pick(m[1], /(\d+) skipped/) ?? 0) + (pick(m[1], /(\d+) todo/) ?? 0), total: Number(m[2]) });
       return true;
     }
     // jest: "Tests:       1 failed, 2 skipped, 12 passed, 15 total"
@@ -78,8 +89,19 @@ export const createParser = () => {
     }
     return false;
   };
+  // vitest prints its directory, then the "no test files" line, then on stderr the filter or project it was given.
+  const feedNoTests = (line: string, source: string) => {
+    const directory = /^\s*RUN\s+v\S+\s+(\S.*?)\s*$/.exec(line);
+    if (directory) directories.set(source, directory[1]);
+    if (/^\s*(filter|projects):\s+\S/.test(line)) named.add(source);
+    if (!NO_TEST_FILES.test(line)) return false;
+    noTests.push({ source, name: source || directories.get(source) || "a package the log does not name", line: line.trim() });
+    return true;
+  };
   const feed = (raw: string) => {
     const line = stripAnsi(raw);
+    const source = PREFIX.exec(line)?.[1] ?? "";
+    const empty = feedNoTests(line, "") || (source !== "" && feedNoTests(unprefix(line), source));
     if (!feedOne(line)) {
       const bare = unprefix(line);
       if (bare !== line) feedOne(bare);
@@ -87,7 +109,7 @@ export const createParser = () => {
     if (/No projects matched the filters/i.test(line)) flag(`no projects matched: ${line.trim()}`);
     if (/File ignored (because of a matching ignore pattern|by default)/i.test(line)) flag(`lint target ignored: ${line.trim()}`);
     if (/No files matching the pattern .* were found/i.test(line)) flag(`lint target matched no files: ${line.trim()}`);
-    if (/No tests? files? found|No tests found, exiting with code 0/i.test(line)) flag(`no tests found: ${line.trim()}`);
+    if (!empty && /No tests? files? found|No tests found, exiting with code 0/i.test(line)) flag(`no tests found: ${line.trim()}`);
     if (/File ignored because no matching configuration was supplied/i.test(line)) flag(`lint target ignored: ${line.trim()}`);
   };
   const result = (): Parsed => {
@@ -96,7 +118,8 @@ export const createParser = () => {
       const t = nodeTest as Record<string, number>;
       all = add(all, { passed: t.pass ?? 0, failed: t.fail ?? 0, skipped: (t.skipped ?? 0) + (t.todo ?? 0), total: t.tests ?? (t.pass ?? 0) + (t.fail ?? 0) });
     }
-    return { tests: all, tasks, falsePasses: [...falsePasses] };
+    return { tests: all, tasks, vitestPassed, falsePasses: [...falsePasses],
+      noTests: noTests.map(({ source, name, line }) => ({ name: name.slice(0, 200), line, named: named.has(source) })) };
   };
   return { feed, result };
 };
@@ -110,16 +133,23 @@ export const parseLog = (raw: string): Parsed => {
 export type Verdict = "pass" | "fail" | "precondition";
 
 // A pass needs a real exit code of 0, nothing in the log that makes a 0 meaningless, and no failed count.
-export const verdictOf = (o: { exitCode: number | null; timedOut?: boolean; parsed: Parsed; sha?: string; headAfter?: string | null }): { verdict: Verdict; reasons: string[] } => {
+export const verdictOf = (o: { exitCode: number | null; timedOut?: boolean; parsed: Parsed; sha?: string; headAfter?: string | null }): { verdict: Verdict; reasons: string[]; withoutTests: string[] } => {
   const reasons: string[] = [];
   if (o.timedOut) reasons.push("timed out: the deadline passed, the check's process group was stopped");
   if (o.sha !== undefined && o.headAfter !== o.sha) reasons.push(`HEAD after the run is ${o.headAfter ?? "unreadable"}, not ${o.sha}`);
   if (o.exitCode === null) reasons.push("missing exit code: the process did not end by itself");
   else if (o.exitCode !== 0) reasons.push(`exit code ${o.exitCode}`);
   reasons.push(...o.parsed.falsePasses);
+  const { vitestPassed, noTests } = o.parsed;
+  const checked = o.exitCode === 0 && vitestPassed;
+  const withoutTests: string[] = [];
+  for (const e of noTests) {
+    const [list, text] = checked && !e.named ? [withoutTests, e.name] : [reasons, `no tests found: ${e.name}: ${e.line}`];
+    if (!list.includes(text)) list.push(text);
+  }
   if ((o.parsed.tests?.failed ?? 0) > 0) reasons.push(`${o.parsed.tests!.failed} failed tests in the log`);
   if ((o.parsed.tasks?.failed ?? 0) > 0) reasons.push(`${o.parsed.tasks!.failed} failed tasks in the log`);
-  return { verdict: reasons.length === 0 ? "pass" : "fail", reasons };
+  return { verdict: reasons.length === 0 ? "pass" : "fail", reasons, withoutTests };
 };
 
 // `git status --porcelain=v1 -z`: entries separated by NUL, a rename carries a second path.
