@@ -191,6 +191,8 @@ Keep durable evidence in notes, such as a release link, coverage gap or handoff.
 
 A report that is over should leave the inbox by itself. The run that wrote it closes it with [`closeNotes`](runtime/lib/report-end1.ts) as soon as it sees that the matter is settled. A later run finds what earlier runs left open with `openNotes`, inside a named step. Close only for a change that was seen, and leave the report when the state can't be read. The frontend then takes it out of the inbox, and the history keeps it with the reason.
 
+A run that ends early says which kind of end it was. T3 shows "stopped" for a run that failed as well as for one that a person ended. So end it with [`endRun`](runtime/lib/run-end1.ts), which first records `finished`, `declined`, `expired`, `replaced` or `failed` with the sentence. Others read that word with `endOf`, inside a named step, and never go by the sentence. A run that a later try can help does not end: its step fails, and T3 pauses it until it is resumed. `safeRuntime` switches T3's own retries off, so say in the report who has to resume it. A run that lost its work to another run ends as `replaced` and never pauses.
+
 When an awaited event lets a waiting thread continue, call [`wakeOwner`](runtime/lib/owner-wake-v1.ts) once inside a named step. If it does not return `queued`, show the note in the inbox instead.
 
 ### Decisions and evidence
