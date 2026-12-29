@@ -1,12 +1,12 @@
 {
-  "await-release-v2.ts": "ea6d0aaf53e31b54af28afecf0aff7b58e3738cbd89703233a1d9d82519c2117",
+  "await-release-v2.ts": "70fc3e1414f77793600d8c936d92e743f517e56522d0e5e8a0bcb308b2cf99a6",
   "conversation-watch-support/context.ts": "89405dce5b0a3ac13ac17ffa8545523b45b36358361688eefe751624014ac30e",
   "conversation-watch-support/delivery.ts": "b87fadd82c4a1325db776bb154fe000be8c9d0f062d5e3c5f246e5c9104fc83d",
   "conversation-watch-support/earlier.ts": "8923c4a2151d2bc7f797533190326c4f7652c0268d2f4cc92eba207e36f96b2d",
   "conversation-watch-support/events.ts": "558b6dbdacb158b5eb466021be8560504f49ef1c1b582b515f0365cdea8cfb17",
   "conversation-watch-support/owner-queue.ts": "f78bef4ddec42b7ec693bbbe34be7d93d9aa90d9bd9a39c1234093a8e63b76bc",
-  "conversation-watch-v2.ts": "e701cf764e921462088218476429bff3c3ef53f6fabe46380007191841ed6cb5",
-  "dotfiles-repair.ts": "c88ce3df34fa21176df5b93a0d4f68227ff2352a5854a5499cfd706f560d14fa",
+  "conversation-watch-v2.ts": "0b55267577c9cb6ec0cd218dfd48d217e1d905b43e7e5a9513600d2313683afe",
+  "dotfiles-repair.ts": "47a1f0dfe3c4a1ccf4c197ca960a2fd0c856cec7890d3a0f87e1c7e6e2183d07",
   "lib/agent-limits-v1.ts": "c34a708d7f3e38159508d2e3327dd084e1b9d21e05011bc0cdc230a1049482ee",
   "lib/boot-v1.ts": "c3ca78e7bcb9b8b60785d2d994ecfdfcb24ccb6c27394da7179168d80e59e356",
   "lib/cw4-xng.ts": "781b0b50b11105bbd7f7ec206bf118073eea1133bd1ab58db749ca5386aeda18",
@@ -44,12 +44,12 @@
   "lib/vas4-pure.ts": "99617cb41677710ddac46a852336f4f52e16a4321d29e08345bce795298fab64",
   "lib/work-alone.ts": "ce23641758e1362bd8a0a75325725aeef0848ef56469b8bb14fd1ccf30252040",
   "lib/worker-v1.ts": "995b46c3f8ea26d843a02ed51d701ba25de7cb021eb0222c90f465842f39bd43",
-  "operation-watch.ts": "fa04f22c7adde50f6a2918fc0b3c8071803c09798f03186b38cf0bb0b9d895cd",
-  "subscription-control.ts": "60498a72ed2276dccabbf27c1420994d53ac237f45caeab905d224671fca1aa3",
+  "operation-watch.ts": "b85cf3ef2fb872b797c19aec6efa5eebbe57ccc9abaabc47b635f5c90cf00e12",
+  "subscription-control.ts": "7968763c1dfbd5379d7662fd7c16fa37951f2a5b5fb1f13cab043412e8f5cfb7",
   "support/dotfiles-repair.py": "249e38ba051f6b497e5b4961ea978dea35731cc9551e0881970805593e69aa93",
   "support/worker/control.mjs": "724e7d75175a6913cb22db0581c8e369fa8576c8e9dd3283d1734b07ca3d7e33",
   "support/worker/quota-events.ts": "a55fca351ba36b288c7ab33b9adebcf0213b9889290dfff8bb963a08a742ca70",
   "support/worker/stock.py": "2ea26dde079a3a6a525479d9d8ace4f79b4477ad50efa57c5ad0eedfd6268331",
   "support/worker/switch.ts": "0b07b2a476244621efa881aa7e67728f275360fd746305abb51663e1cb9fc39f",
-  "validate-at-sha.ts": "56ef14b0bd0e7f1d6cd584b2fe6c5b48fa605dbfae5596cd9ac0baba8eadfdf7"
+  "validate-at-sha.ts": "699588ea24c007298eeaa385ca26156ac347743878803b3a08d552397645d2a1"
 }
