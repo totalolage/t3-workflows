@@ -1,4 +1,5 @@
 import type { StatusReporter } from "./status1.ts";
+import { failedRead } from "./worker-v1.ts";
 // An explicit policy for a read or a request with an idempotency check. Never
 // replay a model call, arbitrary subprocess or unconfirmed external write here.
 const transport = /\b(?:EAI_AGAIN|ENETDOWN|ENETUNREACH|ENETRESET|ECONNABORTED|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|EHOSTDOWN|ENOTFOUND|UND_ERR_(?:CONNECT_TIMEOUT|SOCKET|HEADERS_TIMEOUT))\b/i;
@@ -8,6 +9,8 @@ const refusal = /\b(?:401|403|407|429|disabled|cancelled|canceled|denied|forbidd
 // A wrapped "fetch failed" may actually be a bad certificate or a refusal.
 // Inspect the whole chain before declaring anything recoverable.
 function classify(error: unknown): "offline" | "refused" | "unknown" {
+  // A read of T3's own records never touches the network, whatever its error says.
+  if (failedRead(error)) return "unknown";
   let offline = false;
   for (let depth = 0; error && depth < 8; depth++) {
     const err = error as { message?: unknown; code?: unknown; cause?: unknown };
@@ -65,7 +68,14 @@ export function recoverableConnector(reason: unknown, existing: RegExp): boolean
 }
 
 export const retryDelay = (attempt: number) => 60_000 * Math.min(15, 2 ** (attempt - 1));
-const marker = "t3wf/disconnected-v1";
+const marker = "t3wf/disconnected-v1", busyMarker = "t3wf/busy-v1";
+// T3's records can be too busy to be read. That passes sooner than a lost connection, so the read is tried again sooner. After
+// about an hour it fails as what it is, so that somebody hears of it.
+const busyDelay = (attempt: number) => 15_000 * Math.min(8, 2 ** (attempt - 1));
+const BUSY_TRIES = 32;
+type Passing = "busy" | "offline";
+const passing = (error: unknown, busy: number): Passing | null =>
+  failedRead(error) === "busy" ? busy < BUSY_TRIES ? "busy" : null : waitsOut(error) ? "offline" : null;
 type Policy = true | {
   until?: string | number | null;
   onDeadline?: (step: string) => any;
@@ -75,7 +85,7 @@ type Policy = true | {
 };
 
 // Keep the original name, success codec and result for existing journals. Only
-// a transport failure generates another key. A restart during a delay reuses the
+// a transport failure or busy records generate another key. A restart during a delay reuses the
 // stored failure and the original durable timer, including time spent powered off.
 export function reconnectingSteps(host: typeof T3, status?: StatusReporter) {
   function run(optional: boolean, name: string, options: any, body: any) {
@@ -95,31 +105,36 @@ export function reconnectingSteps(host: typeof T3, status?: StatusReporter) {
     return Effect.gen(function* () {
       if (end != null && !Number.isFinite(end)) return yield* host.stop("Invalid watch deadline.");
       const remaining = (key: string) => host.step(key, {returns: Schema.Number}, Effect.sync(() => end! - Date.now()));
-      for (let n = 0; ; n++) {
+      for (let n = 0, busy = 0, offline = 0; ; n++) {
+        let why: Passing | null;
         const key = n ? "reconnect/" + n + "/" + name : name;
         if (n && end != null && !((yield* remaining(key + "/left")) > 0))
           return yield* expire();
         if (optional) {
           const attempt = yield* host.step.try(key, opts, body);
-          if (attempt.outcome === "done" || !waitsOut(attempt.reason)) {
+          why = attempt.outcome === "done" ? null : passing(attempt.reason, busy);
+          if (!why) {
             if (n && status) yield* status.restore();
             return attempt;
           }
         } else {
-          const returns = Schema.Union([Schema.Struct({ _tag: Schema.Literals([marker]) }), opts.returns]);
-          const result = yield* host.step(key, { ...opts, returns }, Effect.catch(body, (e: unknown) =>
-            waitsOut(e) ? Effect.succeed({ _tag: marker }) : Effect.fail(e)));
-          if (result?._tag !== marker) {
+          const returns = Schema.Union([Schema.Struct({ _tag: Schema.Literals([marker, busyMarker]) }), opts.returns]);
+          const result = yield* host.step(key, { ...opts, returns }, Effect.catch(body, (e: unknown) => {
+            const kind = passing(e, busy);
+            return kind ? Effect.succeed({ _tag: kind === "busy" ? busyMarker : marker }) : Effect.fail(e);
+          }));
+          why = result?._tag === marker ? "offline" : result?._tag === busyMarker ? "busy" : null;
+          if (!why) {
             if (n && status) yield* status.restore();
             return result;
           }
         }
-        let delay = retryDelay(n + 1);
+        let delay = why === "busy" ? busyDelay(++busy) : retryDelay(++offline);
         if (end != null) {
           delay = Math.min(delay, yield* remaining(key + "/remaining"));
           if (!(delay > 0)) return yield* expire();
         }
-        if (status) yield* status.hold("Waiting for the connection to recover");
+        if (status) yield* status.hold(why === "busy" ? "Waiting until T3's records can be read" : "Waiting for the connection to recover");
         yield* host.sleep("offline/" + (n + 1) + "/" + name, Duration.millis(delay));
       }
     });
@@ -152,10 +167,12 @@ export const cleanupWhenOnline = (
   run: () => any,
   wait = (ms: number) => Effect.sleep(Duration.millis(ms)),
 ) => Effect.gen(function* () {
-  for (let n = 1; ; n++) {
-    const done = yield* Effect.catch(Effect.map(run(), () => true), (error: unknown) =>
-      waitsOut(error) ? Effect.succeed(false) : Effect.fail(error));
-    if (done) return;
-    yield* wait(retryDelay(n));
+  for (let busy = 0, offline = 0; ;) {
+    const why: Passing | null = yield* Effect.catch(Effect.map(run(), () => null), (error: unknown) => {
+      const kind = passing(error, busy);
+      return kind ? Effect.succeed(kind) : Effect.fail(error);
+    });
+    if (!why) return;
+    yield* wait(why === "busy" ? busyDelay(++busy) : retryDelay(++offline));
   }
 });

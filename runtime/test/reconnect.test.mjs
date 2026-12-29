@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ExecFailure, install, routeExec, Stop } from "./support/mock.mjs";
-import { disconnected, waitsOut, validationDisconnected, recoverableConnector, retryDelay, reconnectingSteps } from "../lib/reconnect-v1.ts";
+import { cleanupWhenOnline, disconnected, waitsOut, validationDisconnected, recoverableConnector, retryDelay, reconnectingSteps } from "../lib/reconnect-v1.ts";
+import { failedRead, RecordsError } from "../lib/worker-v1.ts";
 install();
 
 const minute = 60_000;
@@ -325,4 +326,44 @@ test("configured connector reads keep their home and defer only trusted silent t
     assert.equal(calls.length, 2);
     assert.deepEqual(sleeps(), []);
   }
+});
+
+test("busy records are no lost connection, are read again soon and fail as what they are after about an hour", async () => {
+  const busy = new RecordsError("busy"), wrapped = "The owner is not known: Error: " + busy.message;
+  for (const error of [busy, busy.message, wrapped, Error("lookup", { cause: busy }), new RecordsError("unreadable", "disk i/o timeout, network is down")])
+    assert.deepEqual([disconnected(error), waitsOut(error)], [false, false], String(error));
+  assert.deepEqual([busy, wrapped, Error("lookup", { cause: busy })].map(failedRead), ["busy", "busy", "busy"]);
+
+  const second = 1000, held = [];
+  const status = { hold: text => Effect.sync(() => held.push(text)), restore: () => Effect.sync(() => held.push("restored")) };
+  for (const optional of [false, true]) {
+    clock(); held.length = 0;
+    const step = reconnectingSteps(T3, status), run = optional ? step.try : step;
+    const errors = [busy, Error("ECONNRESET"), busy, busy];
+    const seen = await run("read", options, thrown(() => { if (errors.length) throw errors.shift(); return "ok"; })).run();
+    assert.deepEqual(seen, optional ? { outcome: "done", value: "ok" } : "ok");
+    assert.deepEqual(sleeps(), [15 * second, minute, 30 * second, minute], "each kind has its own pace");
+    assert.deepEqual(held.filter(x => x !== "restored"), ["Waiting until T3's records can be read", "Waiting for the connection to recover",
+      "Waiting until T3's records can be read", "Waiting until T3's records can be read"]);
+    assert.equal(held.at(-1), "restored");
+
+    clock();
+    const always = run("stuck", options, thrown(() => { throw busy; })).run();
+    if (optional) assert.deepEqual(await always, { outcome: "failed", reason: busy.message });
+    else await assert.rejects(always, busy);
+    const waited = sleeps().reduce((a, b) => a + b, 0);
+    assert.ok(waited > 50 * minute && waited < 70 * minute, String(waited / minute));
+    assert.equal(Math.max(...sleeps()), 2 * minute);
+
+    clock();
+    const broken = new RecordsError("unreadable", "no such column: x");
+    const once = run("broken", options, thrown(() => { throw broken; })).run();
+    if (optional) assert.equal((await once).outcome, "failed"); else await assert.rejects(once, broken);
+    assert.deepEqual(sleeps(), [], "what cannot be read at all is not read again");
+  }
+
+  const waits = [], left = [busy, busy, Error("ECONNRESET")];
+  await cleanupWhenOnline(() => thrown(() => { if (left.length) throw left.shift(); }), ms => Effect.sync(() => waits.push(ms))).run();
+  assert.deepEqual(waits, [15 * second, 30 * second, minute]);
+  await assert.rejects(cleanupWhenOnline(() => thrown(() => { throw busy; }), () => Effect.sync(() => {})).run(), busy);
 });

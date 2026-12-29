@@ -146,6 +146,8 @@ A powered-off machine cannot receive events. When T3 restarts, the journal retai
 
 Use [`limitedAgent`](runtime/lib/agent-limits-v1.ts) for an agent on this T3 server. A new thread has to name its model. It handles a usage limit inside the run: it settles the limited threads, sleeps until the reset and continues the thread that did the work. Every result has a `receipt` that tells whether the turn was never sent, was sent with an unknown outcome, or finished, and in which thread. `validate-at-sha` uses it for its failure analysis. T3 starts a failed step once more by itself. Let code push or post, or let the step look for its earlier work first and write nothing when it cannot read it.
 
+Read T3's own records with [`rowsLater` or `reading`](runtime/lib/worker-v1.ts). A read that fails says `busy` or `unreadable`, and `failedRead` tells which, also from the reason that a step kept. Busy records are read again within seconds, and a `reconnect` step goes on with that for about an hour before it fails. Never take a failed read for a lost network, or for a sign that somebody is still at work. [`activity`](runtime/lib/thread-activity-v1.ts) returns what T3 records about a thread and its subagents at any depth: open turns, attempts, effects and subagents. The caller decides which of these count.
+
 Use [the reconnect helper](runtime/lib/reconnect-v1.ts) through `safeRuntime(T3).step` for a read or a request whose ownership and previous result can be checked on every attempt. For example, inside a workflow body with an existing lookup Effect, use
 
 ```ts

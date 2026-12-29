@@ -31,6 +31,7 @@
         "test:pure",
         "test:quota-v1",
         "test:reconnect",
+        "test:records",
         "test:release",
         "test:report1",
         "test:report-end1",
@@ -175,6 +176,15 @@
     "test:reconnect": {
       "inputs": [
         "runtime/test/reconnect.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
+    "test:records": {
+      "inputs": [
+        "runtime/test/records.test.mjs",
         "runtime/lib/**",
         "runtime/support/**",
         "runtime/conversation-watch-support/**",
