@@ -507,7 +507,7 @@ test("a start tells what it waits for, and only a busy machine and a missing net
   let world;
   const at = () => world.now - T0;
   const w = await scene(t, {}, { status, before: (_, x) => { world = x; }, on: { network: () => at() < 10 * MIN || at() > 30 * MIN, load: async () => ({ ready: at() > 60 * MIN }) } });
-  assert.deepEqual(log, ["Waiting because the Mac is busy", "Waiting for the network", "Waiting because the Mac is busy", "restore"]);
+  assert.deepEqual(log, ["Waiting because the machine is busy", "Waiting for the network", "Waiting because the machine is busy", "restore"]);
   assert.deepEqual([w.result.outcome, w.sleeps, steps(w).length], ["done", [], 4]);
   log.length = 0;
   const off = await scene(t, {}, { status, before: (name, x) => { x.arm(+name.split("/")[2] > 5); } });
@@ -515,7 +515,7 @@ test("a start tells what it waits for, and only a busy machine and a missing net
   // The quota runs low while the machine is busy: that wait goes on as it always did.
   log.length = 0;
   const low = await scene(t, {}, { status, ...loaded(5 * MIN), quota: { codex: now => (now > T0 + 3 * MIN && now < T0 + 2 * HOUR ? 3 : 90) } });
-  assert.deepEqual([[...new Set(log)], low.sleeps.length > 0, low.result.outcome], [["Waiting because the Mac is busy", "Waiting for the model's quota", "restore"], true, "done"]);
+  assert.deepEqual([[...new Set(log)], low.sleeps.length > 0, low.result.outcome], [["Waiting because the machine is busy", "Waiting for the model's quota", "restore"], true, "done"]);
 });
 
 test("the wait for room ends at the deadline, and soon after its run was cancelled", async t => {

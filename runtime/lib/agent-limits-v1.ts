@@ -163,7 +163,7 @@ const Ready = Schema.Struct({ kind: Schema.String, after: Schema.Number, at: Sch
 const WATCH = 5_000; // as often as T3 looks for threads to resume
 const LOOKS = 5; // how often a look that failed is repeated
 const YIELDS = 2; // how often a start lets one that waits longer go first, in all. That one may not get a look at all, so not for good.
-const BUSY = "Waiting because the Mac is busy", SOON: Record<string, string> = { busy: BUSY, behind: BUSY, offline: "Waiting for the network" };
+const BUSY = "Waiting because the machine is busy", SOON: Record<string, string> = { busy: BUSY, behind: BUSY, offline: "Waiting for the network" };
 export type Live = {
   root: string; now(): number; network(): boolean; load(): Promise<{ ready: boolean }>; pause(ms: number): Promise<void>;
   settle(thread: string, latestTurn: string): Promise<void>;
