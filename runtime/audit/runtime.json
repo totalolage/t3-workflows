@@ -5,7 +5,7 @@
   "conversation-watch-support/earlier.ts": "8923c4a2151d2bc7f797533190326c4f7652c0268d2f4cc92eba207e36f96b2d",
   "conversation-watch-support/events.ts": "558b6dbdacb158b5eb466021be8560504f49ef1c1b582b515f0365cdea8cfb17",
   "conversation-watch-support/owner-queue.ts": "f78bef4ddec42b7ec693bbbe34be7d93d9aa90d9bd9a39c1234093a8e63b76bc",
-  "conversation-watch-v2.ts": "0a10256d13c645cc727f0566e6fe0c0234ba6f8dda60eb0c7205793b0be27dc1",
+  "conversation-watch-v2.ts": "2a16ae2fb0bc61adb56bae63ab2bb9adb877d86361d99213891dafe56e65917d",
   "dotfiles-repair.ts": "c88ce3df34fa21176df5b93a0d4f68227ff2352a5854a5499cfd706f560d14fa",
   "lib/agent-limits-v1.ts": "2fb037bcbe304fe29270b6268385080c2d5a84d5a9a2abbedc1bab6830a79208",
   "lib/boot-v1.ts": "c3ca78e7bcb9b8b60785d2d994ecfdfcb24ccb6c27394da7179168d80e59e356",
@@ -52,5 +52,5 @@
   "support/worker/quota-events.ts": "107efb08bc047b8786eeae7a9051e9f7a40ca0b7beca0f3a0567ee33b67c3619",
   "support/worker/quota.ts": "8d632b21b331ad287cfe67bfce63929c45c1509bc8726c0400b0ad48e7c5ef76",
   "support/worker/stock.py": "2ea26dde079a3a6a525479d9d8ace4f79b4477ad50efa57c5ad0eedfd6268331",
-  "validate-at-sha.ts": "eaa8126ff7dd84b0fbe6a98265d6a24a4369b4c010aa4d5d7caf7ac173afca06"
+  "validate-at-sha.ts": "8089ae73de4ed2237013e56249f16a62ebf743f3020aac5eed16c22dd23d70a7"
 }
