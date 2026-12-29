@@ -36,7 +36,7 @@ class Tree:
     def __init__(self, tree):
         self.tree = tree
         files = [f for f in sorted(tree.rglob("*.ts")) if f.relative_to(tree).parts[0] not in ("test", "audit")]
-        self.text = {f: f.read_text(newline="") for f in files}
+        self.text = {f: f.read_bytes().decode() for f in files}
         self.typed = self.numbers()
         places = [(f, m.start(2), int(m[2])) for f, text in self.text.items() for m in NUMBER.finditer(text)]
         self.write({place: place[2] + STEP * n for n, place in enumerate(places, 1)}, {})
@@ -60,7 +60,7 @@ class Tree:
                 text = text[:at] + str(new) + text[at + len(str(old)):]
             for old, new in renamed.items():
                 text = re.sub(rf"\b{old}\b", new, text)
-            file.write_text(text, newline="")
+            file.write_bytes(text.encode())
 
     def set(self, numbers):
         """Write these numbers, in the names of the exports as well."""
