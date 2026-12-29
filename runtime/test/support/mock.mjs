@@ -322,11 +322,19 @@ export function routeExec(world) {
   syncBuiltinESMExports();
 }
 
+export function workflowOf(mod, name) {
+  const found = Object.keys(mod).filter((key) => key.replace(/V\d+$/, "") === name);
+  if (found.length !== 1) throw new Error(`Expected one export for ${name}, found ${found.join(", ") || "none"}`);
+  const workflow = mod[found[0]], number = /V(\d+)$/.exec(found[0])?.[1];
+  if (number && Number(number) !== workflow.opts.version) throw new Error(`${found[0]} is registered as version ${workflow.opts.version}`);
+  return workflow;
+}
+
 export async function runWorkflow(modPath, exportName, payload, scenario, runId = "run-A") {
   globalThis.__SC = scenario;
   globalThis.__LOG = [];
   const mod = await import(modPath);
-  const wf = mod[exportName];
+  const wf = workflowOf(mod, exportName);
   let result, stopped = null, error = null;
   try {
     result = await runE(wf.body(payload, { id: runId }));
