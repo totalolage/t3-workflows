@@ -10,7 +10,7 @@ import { Duration, Effect, Schema } from "./support/mock.mjs";
 const run = async e => (typeof e?.run === "function" ? e.run() : e);
 const lazy = f => ({ run: f, [Symbol.iterator]: function* () { return yield this; } });
 Object.assign(globalThis, { Duration, Schema: { ...Schema, NullOr: () => ({}), Null: {} }, Effect: { ...Effect, all: list => lazy(() => Promise.all(list.map(run))) } });
-const { limitedAgent, turnReceipt } = await import("../lib/agent-limits-v1.ts");
+const { limitedAgent, threadsOf, turnReceipt } = await import("../lib/agent-limits-v1.ts");
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.parse("2026-01-05T10:00:00Z");
 const limit = (inMs, take = 100) => ({ failure: { class: "usage_limit", message: "limit", ...(inMs !== null && { resetIn: inMs }) }, take });
@@ -679,4 +679,26 @@ test("the status goes back to normal and a continued thread keeps the caller's l
   }
   const old = await scene(t, {}, { options: { thread: { threadId: "old" }, timeout: "20 minutes", quiet: "10 minutes" }, before: earlier });
   assert.deepEqual([old.sent[0].timeout, old.sent[0].quiet, old.sent[0].model], ["20 minutes", "10 minutes", undefined]);
+});
+
+test("with T3's indexes, only the threads of the step are read", async t => {
+  const expr = field => `CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.${field}') END`, table = "orchestration_v2_projection_threads";
+  const asked = [{ run: "run", step: "job" }, { run: "run", step: "job", thread: "own", after: 0 }], plans = [];
+  let found;
+  await scene(t, { job: [{}] }, { before: (name, w) => { if (name !== "limits/after/1/job") return;
+    w.db.exec(`CREATE UNIQUE INDEX by_id ON ${table}(thread_id); CREATE INDEX by_root ON ${table}(${expr("rootThreadId")}); CREATE INDEX by_kind ON ${table}(thread_id, ${expr("relationshipToParent")}, ${expr("rootThreadId")});`);
+    w.thread("own", "job"); w.thread("part", "job", "", "own"); w.thread("deeper", "job", "", "part", "subagent", "own");
+    w.thread("other", "next"); w.thread("other-part", "next", "", "other"); w.thread("nobody", ""); w.thread("nobody-part", "", "", "nobody");
+    for (const id of ["own", "part", "deeper", "other-part", "nobody-part"]) w.turn(id, { status: "running" });
+    const prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function (sql) {
+      if (sql.includes(table)) plans.push(...prepare.call(this, "EXPLAIN QUERY PLAN " + sql).all(...Array((sql.match(/\?/g) ?? []).length).fill("x")).map(x => x.detail));
+      return prepare.call(this, sql);
+    };
+    try { found = asked.map(x => threadsOf(w.root, x).map(y => y.id).filter(id => id !== "t1").sort()); } finally { DatabaseSync.prototype.prepare = prepare; }
+  } });
+  assert.deepEqual(found, [["deeper", "own", "part"], ["deeper", "own", "part"]]);
+  const reads = plans.filter(x => x.includes(table));
+  assert.ok(reads.length > 3);
+  assert.deepEqual(reads.filter(x => !/^SEARCH/.test(x) && !/COVERING INDEX/.test(x)), []);
 });

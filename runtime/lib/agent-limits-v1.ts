@@ -73,12 +73,18 @@ export const quotaLow = (root: string, provider: string, now = Date.now() / 1000
 // continued thread only those that still matter are told: at work, or set to resume.
 export const threadsOf = (root: string, asked: Asked): Thread[] => read(root, db => {
   const at = (field: string) => `json_extract(payload_json,'$.${field}')`, child = `${at("lineage.relationshipToParent")}='subagent'`;
-  const rows = db.prepare(`SELECT thread_id AS id, coalesce(${at("worktreePath")},'') AS path, ${child} AS child,
-      ${at("lineage.parentThreadId")} AS parent, ${at("settledAt")} AS settled
-    FROM orchestration_v2_projection_threads WHERE ${asked.thread ? `thread_id=? OR (${child} AND ${at("lineage.rootThreadId")}=
-        (SELECT coalesce(${at("lineage.rootThreadId")},thread_id) FROM orchestration_v2_projection_threads WHERE thread_id=?))`
-      : `${at("workflowRun.runId")}=? AND ${at("workflowRun.step")}=?`} ORDER BY created_at, thread_id`)
-    .all(...(asked.thread ? [asked.thread, asked.thread] : [asked.run, asked.step])) as any[];
+  const threads = "orchestration_v2_projection_threads", mine = `${at("workflowRun.runId")}=? AND ${at("workflowRun.step")}=?`;
+  // Most threads are subagents, and reading them all takes seconds on a busy machine. The exact expressions of T3's indexes tell
+  // them apart without reading them, and find those of one tree.
+  const indexed = (field: string) => `CASE WHEN json_valid(payload_json) THEN ${at(field)} END`, inTree = (root: string) => `${indexed("lineage.rootThreadId")}=${root}`;
+  const ids = asked.thread ? `SELECT ? AS id UNION SELECT thread_id FROM ${threads} WHERE ${child}
+        AND ${inTree(`(SELECT coalesce(${at("lineage.rootThreadId")},thread_id) FROM ${threads} WHERE thread_id=?)`)}`
+    : `SELECT id FROM opened UNION SELECT thread_id FROM opened CROSS JOIN ${threads} WHERE ${inTree("+opened.id")} AND ${mine}`;
+  const rows = db.prepare(`WITH ${asked.thread ? "" : `own AS MATERIALIZED (SELECT thread_id AS id FROM ${threads} WHERE ${indexed("lineage.relationshipToParent")} IS NOT 'subagent'),
+      opened AS MATERIALIZED (SELECT id FROM own CROSS JOIN ${threads} ON thread_id=own.id WHERE ${mine}), `}ids AS MATERIALIZED (${ids})
+    SELECT thread_id AS id, coalesce(${at("worktreePath")},'') AS path, ${child} AS child, ${at("lineage.parentThreadId")} AS parent, ${at("settledAt")} AS settled
+    FROM ids CROSS JOIN ${threads} ON thread_id=ids.id ORDER BY created_at, thread_id`)
+    .all(...(asked.thread ? [asked.thread, asked.thread] : [asked.run, asked.step, asked.run, asked.step])) as any[];
   // A fork shares the root of its source, and so do the subagents that it starts. Only a chain of subagents leads to the thread.
   const parents = new Map(rows.map(x => [x.id, x.id === asked.thread ? null : x.parent]));
   const under = (id: string) => { const seen = new Set<string>(); for (let x = id; parents.has(x) && !seen.has(x); x = parents.get(x)) { if (x === asked.thread) return true; seen.add(x); } return false; };
