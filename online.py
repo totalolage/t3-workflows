@@ -525,7 +525,6 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
         verify(tree, actual)
         active, retained = describe(tree, actual), []
     else:
-        require(server["serverVersion"] == "0.1.16", "A first installation requires T3 0.1.16")
         active, retained = {}, []
     initial = confirmed(root, server, active)
     needs = checked_db(root, pruning=pruning, handlers=end_handlers(active, retained))

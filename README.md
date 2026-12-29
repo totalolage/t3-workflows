@@ -29,7 +29,7 @@ The [local transport](runtime/conversation-watch-support/owner-queue.ts) uses a 
 
 Clone the [standalone package](https://github.com/totalolage/t3-workflows) and run these commands from its root. If you already manage the package inside dotfiles, use the `t3-workflows` subdirectory instead.
 
-Use Node 24 and Python 3.15. First setup targets the signed T3 Code 0.1.16 macOS app. Online installation and pruning support the primary servers in [hosts.json](hosts.json), whose scheduler and registry contracts have been verified. A missing or wrong list accepts none. An upgrade leaves the primary, the pinned 0.1.16 CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
+Use Node 24 and Python 3.15. Installation, first or later, and pruning support the primary servers in [hosts.json](hosts.json), whose scheduler and registry contracts have been verified. A missing or wrong list accepts none. An upgrade leaves the primary, the pinned 0.1.16 CLI in place. Once installed, the launcher and Conversation Watch check the local server process and route independently of the Desktop version. Git, system SQLite, Homebrew GitHub CLI and Exangelos support the corresponding features. The Python dotfiles integration test uses the local `~/.dotfiles` checkout and archives `origin/master` into a disposable fixture.
 
 ```sh
 ./test.sh
@@ -80,6 +80,8 @@ export T3CODE_HOME="$HOME/.t3"
 python3.15 -B runtime/support/worker/stock.py
 python3.15 -B setup.py --install
 ```
+
+The stock tools are the CLI of T3 0.1.16 on every accepted version, and `stock.py` takes them from the signed 0.1.16 macOS app. With a newer app installed it refuses. Then restore a kept copy of `workflow-safety/stock-0.1.16` at the same path instead. Its `t3` script names absolute paths of that home and of Node 24.
 
 The first installation also creates the private `workflow-safety/cutover.json`, the list of retired runs, which starts empty. Every workflow reads it. New agents are held back until the first [`arm`](#control-agent-starts), which creates the file with that switch. Nothing has to be paired. A cold installation checks that no prior work needs the old handlers. For one-time adoption of an existing reviewed checkout on an inactive profile, add `--adopt` and a full Git revision. The installer verifies all files and keeps the checkout metadata. Subsequent installs use the receipt. An empty enabled server with the stock tools already available also supports the online path.
 

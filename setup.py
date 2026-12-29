@@ -157,10 +157,11 @@ def build(tree, files, expected):
 
 
 def stopped(root):
+    from online import HOSTS
     directory(root)
     directory(root / "userdata")
     host = config(root / "userdata/server-runtime.json")
-    require(host["serverVersion"] == "0.1.16" and host["host"] == "127.0.0.1"
+    require(host["serverVersion"] in [h["version"] for h in HOSTS] and host["host"] == "127.0.0.1"
             and type(host["pid"]) is int and host["pid"] > 1, "Expected the tested local T3 server")
     os.kill(host["pid"], 0)
     require(config(root / "userdata/settings.json").get("workflowsEnabled", False) is False,
