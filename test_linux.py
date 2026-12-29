@@ -198,13 +198,27 @@ class RuntimeInstall(Home):
         self.assert_owned_untouched()
         self.assertEqual(self.check().returncode, 0)
 
-    def test_update_accepts_each_tested_primary_but_first_setup_does_not(self):
+    def test_first_setup_accepts_each_tested_primary(self):
         service = {"host": "0.0.0.0", "origin": "http://127.0.0.1:3773", "port": 3773}
-        for version in ("0.1.17", "0.1.18"):
-            self.host({**service, "serverVersion": version})
-            with self.assertRaisesRegex(ValueError, "tested local T3"):
+        for version in ("0.1.16", "0.1.17", "0.1.18"):
+            with self.subTest(version=version):
+                for bad in ({"serverVersion": "0.1.19"}, {"serverVersion": version, "origin": "http://10.0.0.5:3773"}):
+                    self.host({**service, **bad})
+                    with self.assertRaisesRegex(ValueError, "tested local T3"):
+                        self.install()
+                self.assertFalse((self.safety / "installed.json").exists())
+                self.host({**service, "serverVersion": version})
+                pkg.stopped(self.root)
                 self.install()
-        self.assertFalse((self.safety / "installed.json").exists())
+                self.assertEqual(self.receipt()["mode"], "runtime")
+                self.assert_owned_untouched()
+            for scope in pkg.RUNTIME_SCOPES:
+                shutil.rmtree(self.live / scope)
+            shutil.rmtree(self.live / "audit")
+            (self.safety / "installed.json").unlink()
+
+    def test_update_accepts_each_tested_primary(self):
+        service = {"host": "0.0.0.0", "origin": "http://127.0.0.1:3773", "port": 3773}
         self.host(service)
         self.install()
         first = self.receipt()
@@ -225,9 +239,6 @@ class RuntimeInstall(Home):
             self.assertEqual((self.live / "lib/runtime-v1.ts").read_text(), text)
         self.assertEqual(self.receipt()["mode"], "runtime")
         self.assert_owned_untouched()
-        # The full package keeps its own gate.
-        with self.assertRaisesRegex(ValueError, "tested local T3"):
-            pkg.stopped(self.root)
 
     def test_drifted_runtime_is_refused(self):
         self.install()

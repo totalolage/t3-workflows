@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -81,6 +82,22 @@ class Install(unittest.TestCase):
         (self.live / "another.ts").write_text("local")
         with self.assertRaisesRegex(ValueError, "Current installation"):
             self.install()
+
+    def test_cold_installation_on_each_accepted_version_only(self):
+        file = self.data / "server-runtime.json"
+        server = pkg.config(file)
+        for version in ("0.1.15", "0.1.99", "0.1.180", "0.1.18-beta.1", "", None, ["0.1.18"]):
+            save(file, {**server, "serverVersion": version})
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "tested local T3"):
+                self.install()
+        self.assertFalse(self.live.exists())
+        for row in pkg.config(pkg.HERE / "hosts.json"):
+            save(file, {**server, "serverVersion": row["version"]})
+            with self.subTest(version=row["version"]):
+                self.install()
+                self.assertEqual((self.live / "sample.ts").read_text(), "original")
+            shutil.rmtree(self.live)
+            (self.safety / "installed.json").unlink()
 
     def test_rollback_after_live_verification_fails(self):
         self.install()

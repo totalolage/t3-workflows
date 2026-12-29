@@ -204,16 +204,23 @@ class OnlineInstall(unittest.TestCase):
         shutil.rmtree(self.live)
         self.live.mkdir()
         self.db.execute("DROP TABLE cluster_messages")
-        self.serve("0.1.17")
-        with self.assertRaisesRegex(ValueError, "first installation"):
+        self.serve("0.1.99")
+        with self.assertRaisesRegex(ValueError, "tested local T3"):
             self.install()
         self.assertEqual(hashes(self.live), {})
         self.assertFalse(self.marker.exists())
         self.assertFalse((self.safe / "cutover.json").exists())
-        self.serve("0.1.16")
-        self.install()
-        self.assert_verified(1)
-        self.assertEqual(setup.config(self.safe / "cutover.json")["ids"], [])
+        for version in (h["version"] for h in online.HOSTS):
+            with self.subTest(version=version):
+                self.serve(version)
+                self.install()
+                self.assert_verified(1)
+                self.assertEqual(setup.config(self.safe / "cutover.json")["ids"], [])
+            shutil.rmtree(self.live)
+            self.live.mkdir()
+            self.receipt.unlink()
+            (self.safe / "cutover.json").unlink()
+            self.last = None
 
     def test_cancelled_run_keeps_only_registered_end_work(self):
         self.open(1)
