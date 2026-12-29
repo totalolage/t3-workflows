@@ -49,7 +49,10 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   const once = name => { assert.ok(!w.keys.has(name), "a step name is used twice: " + name); w.keys.add(name); };
   const record = (name, value) => db.prepare("INSERT INTO workflow_steps VALUES ('run',?,'step','completed',1,NULL,?,?)").run(name, JSON.stringify({ outcome: "done", value }), iso());
   const step = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); const value = await run(body); after(name, w); return value; });
-  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); try { const value = await run(body); record(name, value); after(name, w); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
+  // T3 records a step when it starts, which the starts that wait for room tell each other apart by. Only their pauses take time here.
+  const open = name => { w.room = /^limits\/room\//.test(name) && name; if (w.room) db.prepare("INSERT INTO workflow_steps VALUES ('run',?,'step','running',1,NULL,NULL,NULL)").run(name); };
+  const shut = name => { if (w.room) db.prepare("DELETE FROM workflow_steps WHERE name=? AND status='running'").run(name); w.room = false; };
+  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); open(name); try { const value = await run(body).finally(() => shut(name)); record(name, value); after(name, w); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
   let opened = 0;
   const host = { step, stop: reason => lazy(async () => { w.stopped = reason; throw Error(reason); }),
     sleep: (name, d) => lazy(async () => { once(name); w.sleeps.push([name, d.ms]); w.now += d.ms; }),
@@ -69,7 +72,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
       }
       return { outcome: "failed", reason: "cut short", ...(thread && { thread: { threadId: thread } }) };
     }) } };
-  const live = { root, now: () => w.now, network: () => true, load: async () => ({ ready: true }), pause: () => new Promise(done => setTimeout(done, 0)),
+  const live = { root, now: () => w.now, network: () => true, load: async () => ({ ready: true }), pause: ms => new Promise(done => setTimeout(done, 0)).then(() => { if (w.room) { w.now += ms; quotas(); } }),
     settle: async (thread, latest) => {
       if (settleFails(w, thread)) throw Error("Thread could not be settled");
       const newest = db.prepare("SELECT run_id id FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1").get(thread).id;
@@ -420,12 +423,12 @@ test("no turn starts when the deadline passes while the machine load is sampled"
 });
 
 test("no turn starts when the deadline passes while the status goes back to normal", async t => {
-  const start = async take => {
+  const start = async left => {
     let samples = 0;
-    return scene(t, {}, { options: { notAfter: T0 + MIN + 200 }, on: { load: async () => ({ ready: ++samples > 1 }) },
-      status: w => ({ hold: () => lazy(async () => {}), restore: () => lazy(async () => { w.now += take; }) }) });
+    return scene(t, {}, { options: { notAfter: T0 + 2 * MIN }, on: { load: async () => ({ ready: ++samples > 1 }) },
+      status: w => ({ hold: () => lazy(async () => {}), restore: () => lazy(async () => { w.now = T0 + 2 * MIN - left; }) }) });
   };
-  const late = await start(300), intime = await start(100);
+  const late = await start(-100), intime = await start(100);
   assert.deepEqual([late.names, late.result.outcome, late.result.expired, late.result.receipt.state], [[], "failed", true, "unsent"]);
   assert.deepEqual([intime.names, intime.result.outcome], [["job"], "done"]);
 });
@@ -467,9 +470,9 @@ test("a new thread needs a model, and only this server is supported", async t =>
 
 test("a start waits for the network, the machine and the quota", async t => {
   const offline = await scene(t, {}, { on: { network: (() => { let n = 0; return () => ++n > 2; })() } });
-  assert.deepEqual([offline.sleeps.map(([, ms]) => ms), offline.names], [[MIN, 2 * MIN], ["job"]]);
+  assert.deepEqual([offline.sleeps, offline.names], [[], ["job"]]);
   const busy = await scene(t, {}, { on: { load: (() => { let n = 0; return async () => ({ ready: ++n > 1 }); })() } });
-  assert.equal(busy.sleeps.length, 1);
+  assert.deepEqual([busy.sleeps, busy.names], [[], ["job"]]);
   const low = await scene(t, {}, { quota: { codex: now => (now < T0 + 5 * HOUR ? 3 : 90) } });
   assert.ok(low.sent[0].at >= T0 + 5 * HOUR);
   // Readings that are old or missing hold nothing back, because a limit is handled anyway.
@@ -479,6 +482,92 @@ test("a start waits for the network, the machine and the quota", async t => {
   let n = 0;
   const locked = await scene(t, {}, { on: { network: () => { if (++n < 3) throw Error("database is locked"); return true; } } });
   assert.deepEqual([locked.sleeps.length, locked.result.outcome], [2, "done"]);
+});
+
+const ROOM = /^limits\/room\//, steps = w => [...w.keys].filter(x => x.startsWith("limits/ready/") || ROOM.test(x));
+const loaded = (until, seen = []) => { let w; return { before: (_, x) => { w = x; }, on: { load: async () => { seen.push(w.now); return { ready: w.now >= T0 + until }; } } }; };
+
+test("a start that was turned away for hours begins within about a minute once there is room, and its journal stays small", async t => {
+  for (const wait of [20 * MIN, 5 * HOUR]) {
+    const looks = [], w = await scene(t, {}, loaded(wait, looks));
+    assert.equal(w.result.outcome, "done");
+    assert.ok(w.sent[0].at - (T0 + wait) <= MIN, `it began ${(w.sent[0].at - T0 - wait) / 1000} seconds late`);
+    assert.deepEqual([steps(w), w.sleeps], [["limits/ready/1/job", "limits/room/2/job"], []]);
+    const gaps = looks.slice(1).map((at, i) => at - looks[i]);
+    assert.ok(gaps.every(x => x >= 40_000 && x <= MIN), "each look comes 40 to 60 seconds after the one before");
+    assert.ok(new Set(gaps).size > 1, "and not always after the same time, so several starts drift apart");
+  }
+});
+
+test("a start tells what it waits for, and only a busy machine and a missing network are looked at each minute", async t => {
+  const log = [], status = () => ({ hold: x => lazy(async () => { log.push(x); }), restore: () => lazy(async () => { log.push("restore"); }) });
+  let world;
+  const at = () => world.now - T0;
+  const w = await scene(t, {}, { status, before: (_, x) => { world = x; }, on: { network: () => at() < 10 * MIN || at() > 30 * MIN, load: async () => ({ ready: at() > 60 * MIN }) } });
+  assert.deepEqual(log, ["Waiting because the Mac is busy", "Waiting for the network", "Waiting because the Mac is busy", "restore"]);
+  assert.deepEqual([w.result.outcome, w.sleeps, steps(w).length], ["done", [], 4]);
+  log.length = 0;
+  const off = await scene(t, {}, { status, before: (name, x) => { x.arm(+name.split("/")[2] > 5); } });
+  assert.deepEqual([off.sleeps.map(([, ms]) => ms / MIN), new Set(log)], [[1, 2, 4, 8, 15], new Set(["Waiting because new agents are switched off", "restore"])]);
+  // The quota runs low while the machine is busy: that wait goes on as it always did.
+  log.length = 0;
+  const low = await scene(t, {}, { status, ...loaded(5 * MIN), quota: { codex: now => (now > T0 + 3 * MIN && now < T0 + 2 * HOUR ? 3 : 90) } });
+  assert.deepEqual([[...new Set(log)], low.sleeps.length > 0, low.result.outcome], [["Waiting because the Mac is busy", "Waiting for the model's quota", "restore"], true, "done"]);
+});
+
+test("the wait for room ends at the deadline, and soon after its run was cancelled", async t => {
+  const late = await scene(t, {}, { ...loaded(HOUR), options: { notAfter: T0 + 10 * MIN } });
+  assert.deepEqual([late.names, late.result.expired, late.now - T0 <= 10 * MIN + 5000], [[], true, true]);
+  let world, ended, took;
+  await scene(t, {}, { on: { load: async () => ({ ready: !!ended }), pause: async ms => {
+    await new Promise(done => setTimeout(done, 0));
+    world.now += ms;
+    if (!ended && world.now > T0 + 5 * MIN) { ended = world.now; world.db.exec("UPDATE workflow_runs SET ended_at='now'"); }
+  } }, before: (_, x) => { world = x; }, after: (name, x) => { if (ROOM.test(name)) took ??= x.now - ended; } });
+  assert.ok(took <= 5000, `it ended after ${took} ms`);
+});
+
+test("records that cannot be read for a moment don't end the wait for room", async t => {
+  let n = 0;
+  const w = await scene(t, {}, { on: { load: async () => { if (++n > 2 && n < 6) throw Error("database is locked"); return { ready: n > 6 }; } } });
+  assert.deepEqual([w.result.outcome, w.sleeps, steps(w).length], ["done", [], 2]);
+  n = 0;
+  const worse = await scene(t, {}, { on: { load: async () => { if (++n > 2 && n < 8) throw Error("database is locked"); return { ready: n > 8 }; } } });
+  assert.deepEqual([worse.result.outcome, worse.sleeps.length], ["done", 1]);
+});
+
+test("the start that waits longest goes first, but one that never gets a look holds nobody back for good", async t => {
+  const other = (w, step = "limits/room/2/theirs", status = "running", run = "other") => w.db.prepare("INSERT INTO workflow_steps VALUES (?,?,'step',?,1,NULL,NULL,NULL)").run(run, step, status);
+  const runs = (w, ended = null) => w.db.prepare("INSERT INTO workflow_runs VALUES ('other',?)").run(ended);
+  const scenario = (setup, more = {}) => { let begun = false; return scene(t, {}, { ...more, before: (name, w) => { if (!begun) { begun = true; setup(w); } more.before?.(name, w); } }); };
+  const began = w => (w.sent[0].at - T0) / MIN;
+  // A newcomer waits behind it, and goes once that one has started.
+  let gone;
+  const newcomer = await scenario(w => { runs(w); other(w); }, { after: (name, w) => { if (name === "limits/ready/1/job") { gone = true; w.db.exec("UPDATE workflow_steps SET status='completed' WHERE run_id='other'"); } } });
+  assert.deepEqual([gone, steps(newcomer).length, began(newcomer) <= 1, newcomer.sleeps], [true, 2, true, []]);
+  // Behind one that stays it waits for a few looks only.
+  const stuck = await scenario(w => { runs(w); other(w); });
+  assert.ok(began(stuck) > 1 && began(stuck) <= 3, `it began after ${began(stuck)} minutes`);
+  // Also when the workflow checks again after the wait: that look gives way no further.
+  let checks = 0;
+  const checked = await scenario(w => { runs(w); other(w); }, { options: { notAfter: T0 + 30 * MIN, recheck: () => lazy(async () => { checks++; return ""; }) } });
+  assert.deepEqual([checked.result.outcome, checks, steps(checked).length, began(checked) <= 3], ["done", 1, 3, true]);
+  // Neither one that has ended, nor one that waits for something else, nor a finished wait counts.
+  for (const setup of [w => { runs(w, "now"); other(w); }, w => { runs(w); other(w, "limits/hold/2/theirs"); }, w => { runs(w); other(w, "limits/room/2/theirs", "completed"); }])
+    assert.equal(began(await scenario(setup)), 0);
+  // One that began to wait later does not come first, also when this start has to wait a second time.
+  const busy = loaded(5 * MIN);
+  let world;
+  const older = await scene(t, {}, { ...busy, before: (name, w) => { busy.before(name, w); }, on: { ...busy.on, pause: async ms => {
+    await new Promise(done => setTimeout(done, 0));
+    world.now += ms;
+    if (!world.joined) { world.joined = true; runs(world); other(world); }
+  } }, after: (_, w) => { world = w; } });
+  assert.ok(began(older) <= 6, `it began after ${began(older)} minutes`);
+  const again = await scenario(w => { runs(w); w.db.exec("INSERT INTO workflow_steps VALUES ('run','limits/room/2/job','step','completed',1,NULL,NULL,NULL)"); other(w); });
+  assert.equal(began(again), 0);
+  // The wait of another step of the same run counts like any other.
+  assert.ok(began(await scenario(w => other(w, "limits/room/2/job2", "running", "run"))) > 1);
 });
 
 test("a thread whose work is over is put away, whatever came of it", async t => {
@@ -671,7 +760,7 @@ test("the status goes back to normal and a continued thread keeps the caller's l
   const w = await scene(t, { job: [limit(HOUR), {}] }, { settleFails: () => first, before: name => { if (name.startsWith("limits/after/")) first = name === "limits/after/1/job"; }, status });
   assert.deepEqual([w.result.outcome, log.at(-1), log.length > 1], ["done", "restore", true]);
   // Also after a hold that ends in another model or at the deadline.
-  for (const more of [{ options: { fallback: claude }, quota: { codex: now => (now < T0 + MIN ? 80 : 3) } }, { options: { notAfter: T0 + MIN } }]) {
+  for (const more of [{ options: { fallback: claude }, quota: { codex: now => (now < T0 + MIN / 2 ? 80 : 3) } }, { options: { notAfter: T0 + MIN / 2 } }]) {
     log.length = 0;
     let k = 0;
     const x = await scene(t, {}, { status, on: { network: () => ++k > 1 }, ...more });

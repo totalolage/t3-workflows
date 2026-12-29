@@ -134,7 +134,7 @@ const load = await machineLoad({ maxCpuPercent: 90, minAvailablePercent: 10 });
 if (load.ready) await runLocalJob();
 ```
 
-The example shows the defaults. CPU is the busy share across all cores over about 250 ms. macOS must report normal kernel memory pressure. On Linux, the available fraction uses `MemAvailable / MemTotal`. Treat an unknown measurement as busy. A busy machine never cancels work already sent.
+The example shows the defaults. CPU is the busy share across all cores over 3 seconds, so a call takes that long. macOS must report normal kernel memory pressure. On Linux, the available fraction uses `MemAvailable / MemTotal`. Treat an unknown measurement as busy. A busy machine never cancels work already sent.
 
 `check`, `arm` and each agent start read quota from `caches/delegation-quota/windows-v2.json` and newer local T3 provider events. No provider request is made for it. Workflows ask no question about quota: an agent that meets a usage limit waits for the reset and goes on.
 
