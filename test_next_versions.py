@@ -164,6 +164,18 @@ class NextVersions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cannot find the version number of pool"):
             self.run_tool()
 
+    def test_a_retired_workflow(self):
+        (self.runtime / "offset.ts").unlink()
+        self.seal()
+        code, rows, out = self.run_tool()
+        self.assertEqual(code, 1)
+        self.assertIn("not on the list of retired workflows: ['pool']", out)
+        self.write("audit/retired.json", '["pool"]')
+        self.seal()
+        code, rows, out = self.run_tool()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("pool", rows)
+
     def test_an_overlay_with_pins_that_are_out_of_date(self):
         overlay = self.temp / "overlay"
         (overlay / "runtime/audit").mkdir(parents=True)

@@ -19,6 +19,7 @@ from setup import (HERE, build, config, current, directory, exact, manifest, req
 ENTRY = "online.ts"
 AUDIT = "audit/runtime.json"
 STATE = "audit/online.json"
+RETIRED = "audit/retired.json"
 PENDING = "online-pending.json"
 ACCEPTED = "accepted-hosts.json"
 CONTROL = "support/worker/control.mjs"
@@ -136,6 +137,20 @@ def confirmed(root, server, entries, *, previous=None, publishing=False):
         require(publishing and time.monotonic() < deadline,
                 "T3 has not confirmed the expected registrations and triggers")
         time.sleep(0.5)
+
+
+def retired_names(tree):
+    """The workflows that a release says are gone for good."""
+    file = tree / RETIRED
+    names = config(file) if os.path.lexists(file) else []
+    require(type(names) is list and all(type(n) is str for n in names), "Invalid list of retired workflows")
+    return frozenset(names)
+
+
+def dropped(before, after):
+    """The records of one receipt whose registrations the next one no longer has."""
+    kept = set(labels([*after["current"].values(), *after["retained"]]))
+    return [r for r in [*before.get("current", {}).values(), *before.get("retained", [])] if not kept.issuperset(labels([r]))]
 
 
 def end_handlers(active, retained):
@@ -346,6 +361,8 @@ def prepare(backup, before, stage, expected, active, retained, removed):
         if "/" not in path:
             (plan / path).unlink()
     keep = {r["source"].split("/")[1] for r in [*active.values(), *retained] if "/" in r["source"]}
+    if stage is not None:
+        keep.add(key)
     for folder in (plan / "releases").iterdir():
         if folder.name not in keep:
             shutil.rmtree(folder)
@@ -368,22 +385,44 @@ def is_release(name):
     return re.fullmatch(r"releases/[a-f0-9]{64}", name) is not None
 
 
-def write_needed(tree, before, after):
-    """The only recoverable partial state is a mix of the two sealed trees."""
+def write_needed(tree, before, after, between={}):
+    """The only recoverable partial state is a mix of the two sealed trees and the files `between` them."""
     seen = manifest(source_files(tree, checkout=True))
     for k in before.keys() | after.keys() | seen.keys():
-        require(seen.get(k) in (before.get(k), after.get(k))
+        require(seen.get(k) in (before.get(k), after.get(k), between.get(k, after.get(k)))
                 and (k in before or k in after), f"Concurrent source change at {k}")
     return {k for k in set(seen) | set(after) if seen.get(k) != after.get(k)}
 
 
-def verify_journal(root, target, *, removing_from=None):
+class StillNeeded(ValueError):
+    """Open work needs a registration that is about to go."""
+
+
+def verify_journal(root, target, lost=()):
     # Check the handlers we propose removing, including on recovery.
-    source = removing_from or target
-    needs = checked_db(root, pruning=removing_from is not None,
-                       handlers=end_handlers(source["current"], source["retained"]))
-    require(needs is not None, "A timer has no known owner. Leave this release in place")
+    needs = checked_db(root, pruning=bool(lost), handlers=end_handlers(target["current"], [*target["retained"], *lost]))
+    if needs is None:
+        raise StillNeeded("A timer has no known owner. Leave this release in place")
+    if busy := needs.intersection(labels(lost)):
+        raise StillNeeded(f"Still required by open runs. Repeat this once they have ended: {', '.join(sorted(busy))}")
     versions.prune(target["current"], target["retained"], needs)
+
+
+def with_lost(after, lost):
+    """The map and the root module that load the retired workflows beside the new release."""
+    index = layout(after["current"], [*after["retained"], *lost])
+    return {STATE: encoded(index), ENTRY: entrypoints(index)}
+
+
+def bring_back(tree, backup, after, lost):
+    """Load the retired workflows again, for a run that began before T3 let go of them."""
+    for name in {r["source"] for r in lost if "/" not in r["source"]}:
+        if not os.path.lexists(tree / name):
+            atomic(tree / name, (backup / "runtime" / name).read_bytes(), backup)
+    if (tree / ENTRY).exists() and (tree / ENTRY).read_bytes() == with_lost(after, [])[ENTRY]:
+        for name, data in with_lost(after, lost).items():
+            if (tree / name).read_bytes() != data:
+                atomic(tree / name, data, backup)
 
 
 def finish(root, server, journal, expected, *, revision=None):
@@ -391,12 +430,13 @@ def finish(root, server, journal, expected, *, revision=None):
         commit(root, server, journal, expected, revision=revision)
     except Exception:
         # A newly queued delivery can veto cleanup between planning and
-        # publication. Only abandon an untouched prune, never a partial one.
-        if journal["pruning"]:
+        # publication, and a new run a retirement. Only abandon an untouched
+        # operation, never a partial one.
+        if journal["lost"]:
             safety = root / "workflow-safety"
             before = journal["before"]
             marker = safety / PENDING
-            if (marker.exists() and config(marker) == journal
+            if (marker.exists() and {"lost": journal["lost"], **config(marker)} == journal
                     and config(safety / "installed.json") == before
                     and manifest(source_files(root / "workflows", checkout=True)) == before["files"]):
                 marker.unlink()
@@ -429,8 +469,21 @@ def commit(root, server, journal, expected, *, revision=None):
         sync_dir(safety)
         print("Confirmed the previous publication")
         return
-    changes = write_needed(tree, before["files"], after["files"])
     pruning = journal["pruning"]
+    lost = journal["lost"]
+    between = {} if pruning or not lost else {k: hashlib.sha256(v).hexdigest() for k, v in with_lost(after, lost).items()}
+    changes = write_needed(tree, before["files"], after["files"], between)
+
+    def check_journal():
+        try:
+            verify_journal(root, after, lost)
+        except StillNeeded:
+            if between:
+                bring_back(tree, backup, after, lost)
+            raise
+
+    if between:
+        check_journal()
     # After an interrupted update this may be a fresh server. If the root
     # module is still to be published, observe this server's own baseline.
     if revision is None and any("/" not in k and k.endswith(".ts") for k in changes):
@@ -458,7 +511,7 @@ def commit(root, server, journal, expected, *, revision=None):
             continue
         target = tree / name
         if name not in after["files"]:
-            require(pruning and "/" not in name and name.endswith(".ts"), "Unexpected removal")
+            require("/" not in name and name.endswith(".ts"), "Unexpected removal")
             operations.append((target, staged / ("removed-" + name)))
             continue
         temp = staged / name
@@ -468,9 +521,9 @@ def commit(root, server, journal, expected, *, revision=None):
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         operations.append((temp, target))
     persist(staged)
-    require(write_needed(tree, before["files"], after["files"]) == changes, "Live files changed")
+    require(write_needed(tree, before["files"], after["files"], between) == changes, "Live files changed")
     require(identity(root) == server, "Server changed before publication")
-    verify_journal(root, after, removing_from=before if pruning else None)
+    check_journal()
     if not pruning and incoming is not None:
         incoming.rename(releases / after["release"])
         sync_dir(releases)
@@ -483,13 +536,14 @@ def commit(root, server, journal, expected, *, revision=None):
 
     # Deletion is a separate operation. Keep every previously referenced
     # module on disk until T3 confirms removal of its root imports.
-    confirmed(root, server, after["current"], previous=revision, publishing=True)
-    verify_journal(root, after, removing_from=before if pruning else None)
-    if pruning:
-        for folder in sorted({"/".join(name.split("/")[:2]) for name in changes if name.startswith("releases/")}):
-            require(is_release(folder) and not any(k.startswith(folder + "/") for k in after["files"]),
-                    "Unexpected removal from live release")
-            (tree / folder).rename(staged / Path(folder).name)
+    try:
+        confirmed(root, server, after["current"], previous=revision, publishing=True)
+    finally:
+        check_journal()
+    for folder in sorted({"/".join(name.split("/")[:2]) for name in changes - after["files"].keys() if name.startswith("releases/")}):
+        require(is_release(folder) and not any(k.startswith(folder + "/") for k in after["files"]),
+                "Unexpected removal from live release")
+        (tree / folder).rename(staged / Path(folder).name)
     check_plan(tree, after)
     require(identity(root) == server, "Server changed during publication")
     atomic(receipt, encoded(after), safety)
@@ -513,6 +567,7 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
         require(journal["pruning"] is pruning, "Repeat the interrupted operation first")
         if not pruning:
             require(journal["after"]["release"] == digest(expected), "Resume with the same verified release")
+        journal.setdefault("lost", dropped(journal["before"], journal["after"]))
         return finish(root, server, journal, expected)
     actual = current(tree, safety, None)
     before = config(receipt) if os.path.lexists(receipt) else {"files": {}}
@@ -532,6 +587,7 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
         print("A pending clock has no known owner. Kept all earlier definitions")
         return
     keep, remove = versions.prune(active, retained, needs)
+    past = before.get("retired", {})
     with tempfile.TemporaryDirectory(dir=safety) as folder:
         stage = None
         if pruning:
@@ -540,27 +596,33 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
                 return
             retained = keep
         else:
-            remove = []
             stage = Path(folder) / "runtime"
             build(stage, files, expected)
             chosen = describe(stage, expected, f"releases/{digest(expected)}/")
-            latest, retained = versions.advance(active, chosen, retained)
+            latest, kept = versions.advance(active, chosen, retained, retired_names(stage), past)
             if active == latest:
                 print("Already serving the requested workflow versions")
                 return
-            active = latest
+            remove = dropped(dict(current=active, retained=retained), dict(current=latest, retained=kept))
+            busy = needs.intersection(labels(remove))
+            require(not busy, f"Finish the open runs of retired workflows before installing: {', '.join(sorted(busy))}")
+            past = {name: number for name, number in {**past, **versions.highest(remove)}.items()
+                    if not any(name in row["definitions"] for row in latest.values())}
+            active, retained = latest, kept
         backup = safety / ("previous-" + uuid.uuid4().hex)
         backup.mkdir(mode=0o700)
         copy_checked(tree, backup / "runtime", actual)
         after = prepare(backup, before, stage, expected, active, retained, remove)
+        if past:
+            after["retired"] = past
     exact(current(tree, safety, None), actual, "Live files changed during staging")
     if os.path.lexists(receipt):
         require(config(receipt) == before, "Concurrent receipt change")
     # A revision change between snapshots can signal another writer.
     require(confirmed(root, server, before.get("current", {}) if "format" in before else
                       (describe(tree, actual) if actual else {})) == initial, "T3 reloaded during staging")
-    verify_journal(root, after, removing_from=before if pruning else None)
-    journal = dict(before=before, after=after, pruning=pruning)
+    verify_journal(root, after, remove)
+    journal = dict(before=before, after=after, pruning=pruning, lost=remove)
     atomic(backup / ".previous-receipt", encoded(before), backup)
     persist(backup)
     atomic(marker, encoded(journal), safety)

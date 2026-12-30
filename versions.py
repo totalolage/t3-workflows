@@ -90,24 +90,44 @@ def _identity(record):
     return {k: sorted(v) if k == "triggers" else v for k, v in record.items() if k != "source"}
 
 
-def advance(current: dict, candidate: dict, retained: list[dict]) -> tuple[dict, list[dict]]:
+def highest(records) -> dict[str, int]:
+    """The highest known version of each workflow name."""
+    known = {}
+    for record in records:
+        for name, (version,) in record["definitions"].items():
+            known[name] = max(version, known.get(name, 0))
+    return known
+
+
+def advance(current: dict, candidate: dict, retained: list[dict], retired=frozenset(),
+            past: dict[str, int] | None = None) -> tuple[dict, list[dict]]:
     """Plan activation of candidate, returning (new_current, new_retained).
 
     A file unchanged apart from its source keeps its current record. Any other
     file needs a fresh source and, for each existing name, a version above all
     known ones. Superseded current records are appended to retained.
+
+    Only names in retired may be missing. Every version of a missing name is
+    dropped, because T3 would go on offering the newest one it has. past holds
+    the last numbers of names dropped earlier, which must not be used again.
     """
     _, sources = _check_state(current, retained)
     _check_entries(candidate)
-    highest = {}
-    for record in [*current.values(), *retained]:
-        for name, (version,) in record["definitions"].items():
-            highest[name] = max(version, highest.get(name, 0))
+    installed = highest([*current.values(), *retained])
+    known = {name: max(installed.get(name, 0), (past or {}).get(name, 0)) for name in installed.keys() | (past or {}).keys()}
     present = {n for r in current.values() for n in r["definitions"]}
-    if missing := highest.keys() - {n for r in candidate.values() for n in r["definitions"]}:
-        raise ValueError(f"removing or renaming workflows is not supported: {sorted(missing)}")
-    if orphans := highest.keys() - present:
+    offered = {n for r in candidate.values() for n in r["definitions"]}
+    if back := offered & set(retired):
+        raise ValueError(f"still on the list of retired workflows: {sorted(back)}")
+    missing = installed.keys() - offered
+    if unlisted := missing - set(retired):
+        raise ValueError(f"missing and not on the list of retired workflows: {sorted(unlisted)}")
+    if orphans := installed.keys() - present:
         raise ValueError(f"retained names missing from current: {sorted(orphans)}")
+    for record in [*current.values(), *retained]:
+        names = record["definitions"].keys()
+        if names & missing and names - missing:
+            raise ValueError(f"{record['source']} also has workflows that stay: {sorted(names - missing)}")
 
     planned, reused = {}, set()
     for key, record in candidate.items():
@@ -119,13 +139,14 @@ def advance(current: dict, candidate: dict, retained: list[dict]) -> tuple[dict,
         if record["source"].casefold() in sources:
             raise ValueError(f"source path already in use: {record['source']}")
         for name, (version,) in record["definitions"].items():
-            if version <= highest.get(name, 0):
-                raise ValueError(f"{name!r} changed and needs a version above {highest[name]}")
+            if version <= known.get(name, 0):
+                raise ValueError(f"{name!r} changed and needs a version above {known[name]}")
         planned[key] = record
 
     superseded = [record for key, record in current.items() if key not in reused]
-    _check_state(planned, [*retained, *superseded])
-    return deepcopy(planned), deepcopy([*retained, *superseded])
+    kept = [record for record in [*retained, *superseded] if not record["definitions"].keys() & missing]
+    _check_state(planned, kept)
+    return deepcopy(planned), deepcopy(kept)
 
 
 def _cohort(record):

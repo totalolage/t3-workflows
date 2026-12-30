@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 GENERATED = {"audit/runtime.json", "audit/WORKFLOWS.md"}
 TEST_OUTPUT = {"node_modules", ".turbo", ".test"}  # ignored folders of test.sh at the package root
+BACKUPS = 3
 
 
 def require(ok, message):
@@ -299,11 +300,110 @@ def install_guard(root):
         os.close(fd)
 
 
+def backups(safety):
+    """Each backup with the receipts before and after its installation, newest first. The receipts link them."""
+    after, seen = config(safety / "installed.json"), set()
+    while True:
+        name = after.get("previous")
+        if type(name) is not str or not re.fullmatch("previous-[0-9a-f]{32}", name) or name in seen:
+            return
+        seen.add(name)
+        folder = safety / name
+        if not os.path.lexists(folder / ".previous-receipt"):
+            return
+        before = config(folder / ".previous-receipt")
+        yield folder, before, after
+        after = before
+
+
+def contents(folder):
+    """The hash of each file, and each directory with a slash at its end."""
+    files = manifest(source_files(folder))
+    return files | {path.relative_to(folder).as_posix() + "/": "" for path in folder.rglob("*") if path.is_dir()}
+
+
+def check_backup(folder, before, after):
+    """Accept only what this installation puts there: the earlier sources and, if it was online, its plan and staging folders."""
+    directory(folder, private=True)
+    found = contents(folder)
+    old, new = before["files"], after["files"]
+    parts = {"runtime": old}
+    if "format" in after:
+        kept = {path.split("/")[1] for path in new if path.startswith("releases/")}
+        staged = {path: value for path, value in new.items() if old.get(path) != value and not path.startswith("releases/")}
+        for path, value in old.items():
+            if "/" not in path and path not in new:
+                staged["removed-" + path] = value
+            elif path.startswith("releases/") and path.split("/")[1] not in kept:
+                staged[path.removeprefix("releases/")] = value
+        for path, value in new.items():
+            if path.startswith(f"releases/{after['release']}/") and path not in old:
+                staged["release/" + path.split("/", 2)[2]] = value
+        parts |= {"plan": new, **{path[:-1]: staged for path in found if re.fullmatch("tmp[a-z0-9_]{8}/", path)}}
+    known = {".previous-receipt": found.get(".previous-receipt")}
+    for top, files in parts.items():
+        known[top + "/"] = ""
+        for path, value in files.items():
+            known[f"{top}/{path}"] = value
+            known |= {f"{top}/{parent.as_posix()}/": "" for parent in Path(path).parents if parent.name}
+    unknown = sorted(path for path, value in found.items() if known.get(path) != value)
+    require(not unknown, "not from the installer: " + ", ".join(unknown[:5]))
+    for top in parts.keys() & {"runtime", "plan"}:
+        exact({path.removeprefix(top + "/"): value for path, value in found.items() if path.startswith(top + "/") and path[-1] != "/"},
+              parts[top], top)
+    return found
+
+
+def recorded(folder, entry):
+    """Whether this is the very folder of the record and holds nothing else."""
+    directory(folder, private=True)
+    return folder.stat().st_ino == entry["inode"] and contents(folder).items() <= entry["files"].items()
+
+
+def trim(safety):
+    """Remove all but the newest backups. The record lets an interrupted removal of the same folder go on."""
+    from online import atomic
+    if any(os.path.lexists(safety / name) for name in ("online-pending.json", "install.lock")):
+        return
+    record = safety / "removing.json"
+    if os.path.lexists(record):
+        entry = config(record)
+        require(re.fullmatch("removing-[0-9a-f]{32}", entry["folder"]), f"Invalid record {record}")
+        gone = safety / entry["folder"]
+        if os.path.lexists(gone):
+            if recorded(gone, entry):
+                shutil.rmtree(gone)
+            else:
+                print(f"Kept {gone}: it is not the backup that was being removed, or has other files")
+        record.unlink()
+    for folder, before, after in reversed(list(backups(safety))[BACKUPS:]):
+        gone = folder.with_name(folder.name.replace("previous-", "removing-"))
+        try:
+            entry = {"folder": gone.name, "inode": folder.lstat().st_ino, "files": check_backup(folder, before, after)}
+            require(not os.path.lexists(gone), f"{gone} exists")
+        except ValueError as error:
+            print(f"Kept {folder}: {error}")
+            continue
+        atomic(record, json.dumps(entry).encode(), safety)
+        folder.rename(gone)
+        if recorded(gone, entry):
+            shutil.rmtree(gone)
+            print(f"Removed the old backup {folder.name}")
+        else:
+            gone.rename(folder)
+            print(f"Kept {folder}: it changed after the check")
+        record.unlink()
+
+
 def install(root, files, expected, adopt=None):
     from online import announce  # refuses without a valid list of accepted T3 versions
     with install_guard(root) as safety:
         install_locked(root, files, expected, adopt, safety)
         announce(safety)
+        try:
+            trim(safety)
+        except Exception as error:
+            print(f"Warning: the installation is complete, but old backups could not be removed: {error}", file=sys.stderr)
 
 
 def install_locked(root, files, expected, adopt, safety):

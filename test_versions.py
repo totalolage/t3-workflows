@@ -89,6 +89,33 @@ class AdvanceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 advance(stock(), candidate, [])
 
+    def test_a_listed_workflow_is_dropped_with_all_its_versions(self):
+        stays = {"parent.ts": stock()["parent.ts"]}
+        current = stays | {"child.ts": release("1", "child.ts", "d", child=2)}
+        old = [stock()["child.ts"]]
+        self.assertEqual(advance(current, stays, old, {"child", "never-installed"}), (stays, []))
+        with self.assertRaisesRegex(ValueError, "not on the list.*parent"):
+            advance(current, {}, old, {"child"})
+        with self.assertRaisesRegex(ValueError, "still on the list.*child"):
+            advance(current, current, old, {"child"})
+
+    def test_a_dropped_workflow_comes_back_only_with_a_higher_number(self):
+        installed = {"parent.ts": stock()["parent.ts"]}
+        for number in (1, 4):
+            back = installed | {"child.ts": release("1", "child.ts", "c", child=number)}
+            with self.subTest(number=number), self.assertRaisesRegex(ValueError, "above 4"):
+                advance(installed, back, [], past={"child": 4})
+        back = installed | {"child.ts": release("1", "child.ts", "c", child=5)}
+        self.assertEqual(advance(installed, back, [], past={"child": 4}), (back, []))
+
+    def test_a_workflow_that_shares_its_file_or_is_pinned_cannot_be_dropped_alone(self):
+        pair = {"pair.ts": release("1", "pair.ts", "a", one=1, two=1)}
+        with self.assertRaisesRegex(ValueError, "workflows that stay.*two"):
+            advance(pair, {"pair.ts": release("2", "pair.ts", "b", two=2)}, [], {"one"})
+        pinned = {**stock(), "parent.ts": {**stock()["parent.ts"], "requires": ["child@1"]}}
+        with self.assertRaisesRegex(ValueError, "unavailable pinned"):
+            advance(pinned, {"parent.ts": pinned["parent.ts"]}, [], {"child"})
+
     def test_source_reuse(self):
         with self.assertRaises(ValueError):  # overwrite of a live flat file
             advance(stock(), stock() | {"child.ts": record("child.ts", "c", child=2)}, [])

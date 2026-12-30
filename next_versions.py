@@ -72,17 +72,9 @@ class Tree:
         return online.describe(self.tree, manifest(source_files(self.tree)), CANDIDATE)
 
 
-def highest(current, retained):
-    known = {}
-    for record in [*current.values(), *retained]:
-        for name, (number,) in record["definitions"].items():
-            known[name] = max(number, known.get(name, 0))
-    return known
-
-
-def plan(tree, current, retained, published):
+def plan(tree, current, retained, past, published):
     """The lowest numbers that the installer accepts. A raised one is also above the published one."""
-    known = highest(current, retained)
+    known = {**past, **versions.highest([*current.values(), *retained])}
     numbers = {name: known.get(name, published.get(name, 0) + 1) for name in tree.typed}
     changed = True
     while changed:
@@ -95,14 +87,15 @@ def plan(tree, current, retained, published):
                 if name in known and numbers[name] == known[name]:
                     numbers[name] = max(known[name], published.get(name, 0)) + 1
                     changed = True
-    versions.advance(current, tree.records(), retained)
+    offered = set(tree.typed)
+    versions.advance(current, tree.records(), retained, known.keys() - offered, past)
     tree.set(tree.typed)
     return known, numbers
 
 
-def refused(tree, current, retained):
+def refused(tree, current, retained, past):
     try:
-        versions.advance(current, tree.records(), retained)
+        versions.advance(current, tree.records(), retained, online.retired_names(tree.tree), past)
     except ValueError as error:
         return str(error)
 
@@ -180,7 +173,7 @@ def main():
             assemble(args.published, None, earlier)
             published = Tree(earlier).typed
         main_tree = Tree(trees[-1])
-        state = (receipt["current"], receipt["retained"])
+        state = (receipt["current"], receipt["retained"], receipt.get("retired", {}))
         typed, (known, needed) = main_tree.typed, plan(main_tree, *state, published)
         sources = {name: main_tree.place[name][0].name for name in typed}
         low = []
