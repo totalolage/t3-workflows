@@ -1,4 +1,6 @@
 """Installation tests only touch new synthetic directories."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -80,6 +82,170 @@ class Install(unittest.TestCase):
         (self.live / "another.ts").write_text("local")
         with self.assertRaisesRegex(ValueError, "Current installation"):
             self.install()
+
+    def update(self, *texts):
+        for text in texts:
+            (self.runtime / "sample.ts").write_text(text)
+            self.seal()
+            self.install()
+
+    def kept(self):
+        """What the backups hold, newest first."""
+        return [(folder / "runtime/sample.ts").read_text() for folder, _, _ in pkg.backups(self.safety)
+                if (folder / "runtime/sample.ts").exists()]
+
+    def folders(self, kind="previous"):
+        return {f.name for f in self.safety.glob(kind + "-*")}
+
+    def test_only_the_newest_three_backups_stay(self):
+        self.update("1", "2", "3", "4")
+        self.assertEqual(self.kept(), ["3", "2", "1"])
+        first, = self.folders() - {folder.name for folder, _, _ in pkg.backups(self.safety)}
+        self.assertFalse((self.safety / first / ".previous-receipt").exists())
+        self.update("5", "6")
+        self.assertEqual(self.kept(), ["5", "4", "3"])
+        self.assertEqual(len(self.folders()), 4)
+        self.assertEqual(self.folders("removing"), set())
+        before = self.folders()
+        self.install()
+        self.assertEqual(self.folders(), before)
+
+    def test_a_backup_with_other_contents_stays(self):
+        self.update("1", "2")
+        for name, text, stays in (("notes.md", "mine", True), ("runtime/notes.md", "mine", True), ("runtime/sample.ts", "changed", True),
+                                  ("plan/sample.ts", "other", True), ("tmpabcd1234/sample.ts", "unknown", True),
+                                  ("mine/sample.ts", "original", True), ("tmpabcd1234/my-copy.txt", None, True),
+                                  ("tmpabcd1234/mine/", None, True), ("runtime/mine/", None, True), ("mine/", None, True),
+                                  ("tmpabcd1234/sample.ts", None, True), ("tmpabcd1234/", None, True), ("plan/", None, True), (None, None, False)):
+            newest = next(pkg.backups(self.safety))[0]
+            file = newest / (name or "")
+            if name and name.endswith("/"):
+                file.mkdir(parents=True)
+            elif name:
+                file.parent.mkdir(exist_ok=True)
+                file.write_text((newest / "runtime/sample.ts").read_text() if text is None else text)
+            with self.subTest(name=name, text=text), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.update(*(f"{name} {text} {n}" for n in range(4)))
+                self.assertEqual(newest.exists(), stays)
+                self.assertEqual(f"Kept {newest}" in out.getvalue(), stays)
+
+    def test_folders_that_no_receipt_names_stay(self):
+        self.update("1", "2")
+        copy = self.safety / ("previous-" + "a" * 32)
+        shutil.copytree(next(pkg.backups(self.safety))[0], copy)
+        mine = "previous-old", "removing-old", "removing-" + "b" * 32, "other"
+        for name in mine:
+            (self.safety / name).mkdir(mode=0o700)
+            (self.safety / name / "notes").write_text("mine")
+        self.update("3", "4", "5", "6")
+        self.assertTrue(copy.exists())
+        self.assertEqual({(self.safety / name / "notes").read_text() for name in mine}, {"mine"})
+
+    def test_a_folder_that_takes_the_place_of_a_checked_backup_stays(self):
+        self.update("1", "2", "3", "4")
+        with patch.object(pkg, "trim"):
+            self.update("5")
+        oldest = list(pkg.backups(self.safety))[-1][0]
+        real = pkg.check_backup
+        for name in "notes", ".previous-receipt":
+            def swap(folder, *receipts):
+                files = real(folder, *receipts)
+                folder.rename(self.temp / "moved")
+                folder.mkdir(mode=0o700)
+                shutil.copyfile(self.temp / "moved/.previous-receipt", folder / name)
+                return files
+
+            with self.subTest(name=name), patch.object(pkg, "check_backup", swap):
+                pkg.trim(self.safety)
+                self.assertEqual([f.name for f in oldest.iterdir()], [name])
+                self.assertFalse((self.safety / "removing.json").exists())
+            shutil.rmtree(oldest)
+            (self.temp / "moved").rename(oldest)
+        pkg.trim(self.safety)
+        self.assertFalse(oldest.exists())
+
+    def test_an_interrupted_removal_goes_on_with_the_next_installation(self):
+        self.update("1", "2", "3", "4")
+        real = shutil.rmtree
+
+        def stop(folder, *args, **kwargs):
+            if Path(folder).name.startswith("removing-"):
+                next(Path(folder).rglob("sample.ts")).unlink()
+                raise KeyboardInterrupt
+            return real(folder, *args, **kwargs)
+
+        with patch.object(shutil, "rmtree", stop), self.assertRaises(KeyboardInterrupt):
+            self.update("5")
+        self.assertEqual((self.live / "sample.ts").read_text(), "5")
+        self.assertEqual(self.kept(), ["4", "3", "2"])
+        gone, = self.folders("removing")
+        record = (self.safety / "removing.json").read_bytes()
+        for name in "runtime/notes", "mine/":
+            other = self.safety / gone / name
+            other.mkdir() if name.endswith("/") else other.write_text("mine")
+            pkg.trim(self.safety)
+            self.assertTrue(other.exists())
+            self.assertFalse((self.safety / "removing.json").exists())
+            other.rmdir() if name.endswith("/") else other.unlink()
+            (self.safety / "removing.json").write_bytes(record)
+        self.update("6")
+        self.assertEqual(self.kept(), ["5", "4", "3"])
+        self.assertEqual(self.folders("removing"), set())
+
+    def test_a_folder_that_takes_the_place_of_a_half_removed_backup_stays(self):
+        self.update("1", "2", "3", "4")
+        with patch.object(pkg, "trim"):
+            self.update("5")
+        with patch.object(shutil, "rmtree", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            pkg.trim(self.safety)
+        gone, = self.folders("removing")
+        (self.safety / gone).rename(self.temp / "moved")
+        (self.safety / gone).mkdir(mode=0o700)
+        shutil.copyfile(self.temp / "moved/.previous-receipt", self.safety / gone / ".previous-receipt")
+        self.update("6")
+        self.assertEqual([f.name for f in (self.safety / gone).iterdir()], [".previous-receipt"])
+        self.assertFalse((self.safety / "removing.json").exists())
+
+    def test_a_removal_that_stopped_before_it_began_starts_again(self):
+        self.update("1", "2", "3", "4")
+        real = Path.rename
+
+        def stop(folder, target):
+            if Path(target).name.startswith("removing-"):
+                raise KeyboardInterrupt
+            return real(folder, target)
+
+        with patch.object(Path, "rename", stop), self.assertRaises(KeyboardInterrupt):
+            self.update("5")
+        self.assertEqual(self.kept(), ["4", "3", "2", "1"])
+        self.assertTrue((self.safety / "removing.json").exists())
+        self.update("6")
+        self.assertEqual(self.kept(), ["5", "4", "3"])
+        self.assertFalse((self.safety / "removing.json").exists())
+
+    def test_a_removal_that_fails_is_only_a_warning(self):
+        self.update("1", "2", "3", "4")
+        with patch.object(pkg, "trim", side_effect=PermissionError("not allowed")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.update("5")
+        self.assertIn("not allowed", err.getvalue())
+        self.assertEqual((self.live / "sample.ts").read_text(), "5")
+        self.assertEqual(self.kept(), ["4", "3", "2", "1"])
+        self.update("6")
+        self.assertEqual(self.kept(), ["5", "4", "3"])
+
+    def test_nothing_is_removed_while_an_installation_is_unfinished(self):
+        self.update("1", "2", "3", "4")
+        with patch.object(pkg, "trim"):
+            self.update("5")
+        for name in ("online-pending.json", "install.lock"):
+            (self.safety / name).write_text("{}")
+            with self.subTest(name=name):
+                pkg.trim(self.safety)
+                self.assertEqual(self.kept(), ["4", "3", "2", "1"])
+            (self.safety / name).unlink()
+        pkg.trim(self.safety)
+        self.assertEqual(self.kept(), ["4", "3", "2"])
 
     def test_cold_installation_on_each_accepted_version_only(self):
         file = self.data / "server-runtime.json"

@@ -90,13 +90,23 @@ class OnlineInstall(unittest.TestCase):
         self.assertEqual(server, self.server)
         if not (self.live / online.ENTRY).exists():
             active = ["demo@1"] if (self.live / "sample.ts").exists() else []
+            triggered = active
         else:
-            active = online.labels(online.inventory(self.live).values())
-            source = (self.live / online.ENTRY).read_bytes() + bytes([(self.live / "sample.ts").exists()])
+            newest = {}
+            for row in online.inventory(self.live, "--loaded").values():
+                for name, (number,) in row["definitions"].items():
+                    if number > newest.get(name, (0, False))[0]:
+                        newest[name] = number, f"{name}@{number}" in row["triggers"]
+            unfinished = {tag for tag, in self.db.execute("SELECT engine_tag FROM workflow_runs WHERE ended_at IS NULL")}
+            if not unfinished <= set(self.loaded()):
+                raise ValueError("T3 reported a workflow definition problem")
+            active = sorted(f"{name}@{number}" for name, (number, _) in newest.items())
+            triggered = sorted(f"{name}@{number}" for name, (number, has) in newest.items() if has)
+            source = (self.live / online.ENTRY).read_bytes() + " ".join(sorted(f.name for f in self.live.glob("*.ts"))).encode()
             if self.last != source:
                 self.last = source
                 self.revision += 1
-        return dict(enabled=True, problem=False, revision=self.revision, names=active, triggered=active)
+        return dict(enabled=True, problem=False, revision=self.revision, names=active, triggered=triggered)
 
     def install(self):
         files = setup.source_files(self.base)
@@ -196,6 +206,50 @@ class OnlineInstall(unittest.TestCase):
         self.assert_verified(3)
         self.assertEqual(len(list((self.live / "releases").iterdir())),1)
         self.assertTrue((self.live / "support/worker/control.mjs").exists())
+
+    def test_online_updates_keep_the_newest_three_backups(self):
+        def held():
+            return [setup.config(folder / ".previous-receipt").get("release") for folder, _, _ in setup.backups(self.safe)]
+
+        releases = [None]
+        for version in range(2, 6):
+            self.release(version)
+            self.install()
+            releases.insert(0, setup.config(self.receipt)["release"])
+        self.assertEqual(held(), releases[1:4])
+        self.assertEqual(len(list(self.safe.glob("previous-*"))), 3)
+        self.release(6)
+        with patch.object(online, "commit", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.install()
+        setup.trim(self.safe)
+        self.assertEqual(held(), releases[1:4])
+        self.assertEqual(len(list(self.safe.glob("previous-*"))), 4)
+        self.install()
+        self.assertEqual(held(), releases[:3])
+        self.assertEqual(len(list(self.safe.glob("previous-*"))), 3)
+        online.cleanup(self.home)
+        self.assert_verified(6)
+        self.assertEqual(len(list(self.safe.glob("previous-*"))), 4)
+        self.release(7)
+        self.install()
+        self.assertEqual(len(list(self.safe.glob("previous-*"))), 3)
+        self.assert_verified(6, 7)
+        self.release(8)
+        self.install()
+        changed, same = [folder for folder, _, _ in setup.backups(self.safe)][:2]
+        online.cleanup(self.home)
+        pruned = next(setup.backups(self.safe))[0]
+        incoming = f"releases/{setup.config(self.receipt)['release']}/sample.ts"
+        copies = []
+        for folder, source, path in ((changed, online.ENTRY, online.ENTRY), (changed, incoming, "release/sample.ts"),
+                                     (same, "lib/demo.ts", "lib/demo.ts"), (pruned, incoming, "release/sample.ts")):
+            copies.append(folder / "tmpabcd1234" / path)
+            copies[-1].parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(folder / "plan" / source, copies[-1])
+        for version in range(9, 12):
+            self.release(version)
+            self.install()
+        self.assertEqual([copy.exists() for copy in copies], [False, False, True, True])
 
     def test_online_first_install(self):
         self.receipt.unlink()
@@ -363,6 +417,208 @@ class OnlineInstall(unittest.TestCase):
             self.install()
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.receipt.read_bytes(),self.initial)
+
+    def extra(self, version, retired=(), step=1):
+        """The release of `version` with a second workflow, or without it and with this list."""
+        file, listed = self.base / "extra.ts", self.base / online.RETIRED
+        file.unlink(missing_ok=True)
+        listed.unlink(missing_ok=True)
+        if version:
+            file.write_text('T3.workflow("extra",{version:' + str(version) + ',payload:Schema.Struct({}),onEnd:()=>{},'
+                            'triggers:[T3.every("5 minutes")]},()=>{})')
+        if retired:
+            save(listed, list(retired))
+        self.release(self.version + step)
+
+    def loaded(self):
+        return online.labels(online.inventory(self.live, "--loaded").values())
+
+    def refused(self, reason):
+        before = self.receipt.read_bytes(), hashes(self.live)
+        with self.assertRaisesRegex(ValueError, reason):
+            self.install()
+        self.assertEqual((self.receipt.read_bytes(), hashes(self.live)), before)
+        self.assertFalse(self.marker.exists())
+
+    def run_extra(self, status, ended=None):
+        self.db.execute("DELETE FROM workflow_runs")
+        self.db.execute("INSERT INTO workflow_runs VALUES('x','extra',1,'extra@1',?,?)", (ended, status))
+        self.db.commit()
+
+    def test_a_retired_workflow_leaves_with_all_its_versions(self):
+        self.extra(1)
+        self.install()
+        self.extra(2)
+        self.install()
+        self.assertTrue({"extra@1", "extra@2"} <= set(self.loaded()))
+        self.extra(None)
+        self.refused("not on the list of retired workflows.*extra")
+        self.extra(None, ["extra"])
+        self.run_extra("waiting")
+        self.refused("open runs of retired workflows.*extra@1")
+        self.run_extra("cancelled", "2999-01-01")
+        self.refused("open runs of retired workflows.*extra@1")
+        self.run_extra("completed", "2999-01-01")
+        self.install()
+        after = setup.config(self.receipt)
+        self.assertEqual(after["retired"], {"extra": 2})
+        self.assertEqual(after["files"], hashes(self.live))
+        online.check_plan(self.live, after)
+        self.assertFalse([name for name in self.loaded() if name.startswith("extra")])
+        self.assertEqual(self.db.execute("SELECT workflow, status FROM workflow_runs").fetchall(), [("extra", "completed")])
+
+        self.release(self.version + 1)
+        self.install()
+        online.cleanup(self.home)
+        self.assertEqual(setup.config(self.receipt)["retired"], {"extra": 2})
+        self.extra(2)
+        self.refused("above 2")
+        self.extra(3, ["extra"])
+        self.refused("still on the list.*extra")
+        self.extra(3)
+        self.install()
+        self.assertNotIn("retired", setup.config(self.receipt))
+        self.assertIn("extra@3", self.loaded())
+
+    def flat_extra(self):
+        """An installation from before online updates that also has the second workflow, and the registry of its server."""
+        source = 'T3.workflow("extra",{version:1,payload:Schema.Struct({})},()=>{})'
+        (self.live / "extra.ts").write_text(source)
+        (self.live / "audit/WORKFLOWS.md").write_bytes(subprocess.check_output(
+            ["node", "--no-warnings", "audit/inventory.mjs"], cwd=self.live))
+        save(self.live / online.AUDIT, online.audit_hashes({k: v for k, v in hashes(self.live).items()}))
+        save(self.receipt, {"files": hashes(self.live), "previous": "fixture"})
+        real = self.snapshot
+
+        def flat(root, server):
+            if (self.live / online.ENTRY).exists():
+                return real(root, server)
+            names = [f"{name}@1" for name, file in (("demo", "sample.ts"), ("extra", "extra.ts")) if (self.live / file).exists()]
+            if "extra@1" not in names and self.db.execute("SELECT 1 FROM workflow_runs WHERE ended_at IS NULL").fetchone():
+                raise ValueError("T3 reported a workflow definition problem")
+            return {**real(root, server), "names": names}
+        self.extra(None, ["extra"])
+        return source, patch.object(online, "registry", flat)
+
+    def test_a_workflow_of_a_flat_installation_can_be_retired(self):
+        source, registry = self.flat_extra()
+        with registry:
+            with patch.object(online, "confirmed", self.at_publication(lambda: self.run_extra("waiting"))), \
+                    self.assertRaisesRegex(ValueError, "open runs.*extra@1"):
+                self.install()
+            self.assertEqual((self.live / "extra.ts").read_text(), source)
+            self.assertIn("extra@1", self.loaded())
+            self.run_extra("completed", "2999-01-01")
+            self.install()
+        self.assertFalse((self.live / "extra.ts").exists())
+        self.assertEqual(setup.config(self.receipt)["retired"], {"extra": 1})
+        self.assert_verified(1, self.version)
+
+    def test_a_flat_workflow_comes_back_if_only_its_removal_was_done(self):
+        source, registry = self.flat_extra()
+        real = os.replace
+
+        def stop(src, dst):
+            if Path(dst) == self.live / online.ENTRY:
+                self.run_extra("waiting")
+                raise InterruptedError
+            return real(src, dst)
+        with registry:
+            with patch.object(os, "replace", stop), self.assertRaises(InterruptedError):
+                self.install()
+            self.assertFalse((self.live / "extra.ts").exists())
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "open runs.*extra@1"):
+                    self.install()
+                self.assertEqual((self.live / "extra.ts").read_text(), source)
+            self.run_extra("completed", "2999-01-01")
+            self.install()
+        self.assertFalse((self.live / "extra.ts").exists())
+        self.assert_verified(1, self.version)
+
+    def test_an_interrupted_retirement_goes_on(self):
+        self.extra(1)
+        self.install()
+        self.extra(None, ["extra"])
+        with patch.object(online, "confirmed", self.at_publication(self.interrupt)), self.assertRaises(InterruptedError):
+            self.install()
+        self.assertTrue(self.marker.exists())
+        self.assertFalse([name for name in self.loaded() if name.startswith("extra")])
+        self.run_extra("waiting")
+        with self.assertRaisesRegex(ValueError, "open runs.*extra@1"):
+            self.install()
+        self.assertIn("extra@1", self.loaded())
+        self.run_extra("completed", "2999-01-01")
+        self.install()
+        self.assertEqual(setup.config(self.receipt)["retired"], {"extra": 1})
+        self.assertEqual(setup.config(self.receipt)["files"], hashes(self.live))
+
+    def interrupt(self):
+        raise InterruptedError
+
+    def at_publication(self, act):
+        real = online.confirmed
+
+        def confirmed(*args, publishing=False, **kwargs):
+            if publishing:
+                act()
+            return real(*args, publishing=publishing, **kwargs)
+        return confirmed
+
+    def test_a_release_can_only_retire(self):
+        self.extra(1)
+        self.install()
+        demo = f"demo@{self.version}"
+        self.extra(None, ["extra"], step=0)
+        self.install()
+        self.assertEqual(self.loaded(), ["demo@1", demo])
+        self.assertEqual(setup.config(self.receipt)["files"], hashes(self.live))
+        self.release(self.version + 1)
+        self.install()
+        online.cleanup(self.home)
+        self.assert_verified(self.version)
+
+    def test_a_run_that_starts_with_the_publication_keeps_its_workflow(self):
+        self.extra(1)
+        self.install()
+        self.extra(2)
+        self.install()
+        old = self.version
+        self.extra(None, ["extra"])
+        with patch.object(online, "confirmed", self.at_publication(lambda: self.run_extra("waiting"))), \
+                self.assertRaisesRegex(ValueError, "open runs.*extra@1"):
+            self.install()
+        self.assertTrue(self.marker.exists())
+        self.assertTrue({"extra@1", "extra@2", f"demo@{old}", f"demo@{self.version}"} <= set(self.loaded()))
+        live = hashes(self.live)
+        with self.assertRaisesRegex(ValueError, "open runs.*extra@1"):
+            self.install()
+        self.assertEqual(hashes(self.live), live)
+        self.run_extra("completed", "2999-01-01")
+        self.install()
+        self.assertFalse([name for name in self.loaded() if name.startswith("extra")])
+        after = setup.config(self.receipt)
+        self.assertEqual((after["retired"], after["files"]), ({"extra": 2}, hashes(self.live)))
+        self.assertFalse(self.marker.exists())
+
+    def test_a_run_that_starts_during_a_retirement_stops_it_before_publication(self):
+        self.extra(1)
+        self.install()
+        live = hashes(self.live)
+        self.extra(None, ["extra"])
+        real = online.persist
+
+        def started(tree):
+            if tree.name.startswith("tmp"):
+                self.run_extra("waiting")
+            return real(tree)
+        with patch.object(online, "persist", started), self.assertRaisesRegex(ValueError, "open runs.*extra@1"):
+            self.install()
+        self.assertEqual(hashes(self.live), live)
+        self.assertFalse(self.marker.exists())
+        self.run_extra("completed", "2999-01-01")
+        self.install()
+        self.assertEqual(setup.config(self.receipt)["retired"], {"extra": 1})
 
     def test_version_bump_required_for_changed_helper(self):
         (self.base / "lib/demo.ts").write_text("export const name='demo'")
