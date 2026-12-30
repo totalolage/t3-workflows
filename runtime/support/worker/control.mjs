@@ -295,9 +295,10 @@ export async function control([action,...args],root=t3home(),on={}) {
     const providers=preflight(root);
     console.log(JSON.stringify({enabled:settings(root).workflowsEnabled===true,armed:readSwitch(root).armed,load:await machineLoad(),providers},null,2));
     if(action==="check") return;
-    if(!Object.values(providers).includes("ready")) throw Error("Quota is too low on every provider. Nothing was changed.");
+    const enough=found=>{if(!Object.values(found).includes("ready")) throw Error("Quota is too low on every provider. Nothing was changed.");};
+    enough(providers);
     privateDir(state(root));
-    setArmed(root,true,()=>preflight(root));
+    setArmed(root,true,()=>enough(preflight(root)));
     console.log("Agents may start.");
     return;
   }

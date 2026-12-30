@@ -69,6 +69,15 @@ test("a fresh setup needs no file of an earlier release, and one provider with q
   assert.deepEqual(await f.json("inspect"),{enabled:true,armed:true});
   for(const old of ["prepare","serve","release"]) await assert.rejects(f.run(old,...old==="release"?["left"]:[]),/^Error: Use check, inspect/);
 });
+test("arm changes nothing when quota runs low while it measures the load", async t=>{
+  const f=await installation(t), at=f.windows.weekly[2], low={weekly:[5,at+60000,at]}, log=console.log;
+  f.put({}); const before=readFileSync(f.file,"utf8");
+  let seen;
+  console.log=x=>{seen=JSON.parse(x).providers; f.quota({Claude:low,Codex:low});};
+  try {await assert.rejects(f.tool.control(["arm"],f.root),/Quota is too low on every provider/);} finally {console.log=log;}
+  assert.deepEqual(seen,{Claude:"ready",Codex:"ready"});
+  assert.equal(readFileSync(f.file,"utf8"),before);
+});
 test("quota that is not known does not stop arm", async t=>{
   const f=await installation(t), at=f.windows.weekly[2];
   for(const data of [{},{Claude:{weekly:[0,at-1,at-9000]}}]) {

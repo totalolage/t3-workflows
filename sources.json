@@ -2,7 +2,7 @@
   "audit/WORKFLOWS.md": "794179bfe7b648bb1434daa5606df7bee36f77d538e3c8e54175c739e3a929ea",
   "audit/check.mjs": "15bc3d8fb9a87c83033f93e6084820f17bfd5099d562dbc7120de37625dea2a1",
   "audit/inventory.mjs": "1b466db438b0f741ae98658d3f6b6fbd2d91be41ef1bc6105a90aad8ad373d27",
-  "audit/runtime.json": "fc196bd33192df1d950057261c71efc333cec89f2913a20a8a861217cd12986a",
+  "audit/runtime.json": "e3abf44d12cc0e4c944767defe98e51cdebc7ca6081685833e0658d0bdba02c3",
   "await-release-v2.ts": "70fc3e1414f77793600d8c936d92e743f517e56522d0e5e8a0bcb308b2cf99a6",
   "conversation-watch-support/context.ts": "89405dce5b0a3ac13ac17ffa8545523b45b36358361688eefe751624014ac30e",
   "conversation-watch-support/delivery.ts": "b87fadd82c4a1325db776bb154fe000be8c9d0f062d5e3c5f246e5c9104fc83d",
@@ -51,7 +51,7 @@
   "operation-watch.ts": "b85cf3ef2fb872b797c19aec6efa5eebbe57ccc9abaabc47b635f5c90cf00e12",
   "subscription-control.ts": "7968763c1dfbd5379d7662fd7c16fa37951f2a5b5fb1f13cab043412e8f5cfb7",
   "support/dotfiles-repair.py": "249e38ba051f6b497e5b4961ea978dea35731cc9551e0881970805593e69aa93",
-  "support/worker/control.mjs": "724e7d75175a6913cb22db0581c8e369fa8576c8e9dd3283d1734b07ca3d7e33",
+  "support/worker/control.mjs": "adf074b4ecdde47449531db0b637aba76ae260f8eca72b58e579cb98b25c6234",
   "support/worker/quota-events.ts": "a55fca351ba36b288c7ab33b9adebcf0213b9889290dfff8bb963a08a742ca70",
   "support/worker/stock.py": "2ea26dde079a3a6a525479d9d8ace4f79b4477ad50efa57c5ad0eedfd6268331",
   "support/worker/switch.ts": "0b07b2a476244621efa881aa7e67728f275360fd746305abb51663e1cb9fc39f",
@@ -87,6 +87,6 @@
   "test/support/notes.mjs": "217b01f371972b938223f12f6421794a46d2019e22760f15aaa3fd03d4f40200",
   "test/support/status.mjs": "fc59359eb4295ab835d72869257e64a27d75873a985f16e5c3eb054ffbae4c53",
   "test/validate-at-sha.test.mjs": "ac7b73676b34746f06cd5c85b3c45f7ad7ee1748302e597f9b85caca69680feb",
-  "test/worker-control.test.mjs": "e4e80b301c6f8b01c8e28c6b8bb7dd6c30e94452d50e739730befa66bb712b5a",
+  "test/worker-control.test.mjs": "579ab49106d7e2cb93f8b93301b7b70f3bc4bd08e0488ac29882621c26ec1d16",
   "validate-at-sha.ts": "699588ea24c007298eeaa385ca26156ac347743878803b3a08d552397645d2a1"
 }
