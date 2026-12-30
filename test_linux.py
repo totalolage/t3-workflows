@@ -278,7 +278,7 @@ class RuntimeInstall(Home):
             self.install()
         save(self.data / "settings.json", {})
         for ledger in ({"armed": True}, {"armed": False, "active": {"step": "one"}},
-                       {"version": 2, "armed": True, "active": [], "blocked": []}):
+                       {"version": 2, "armed": True, "active": [], "blocked": [], "calls": [], "failedAt": {}}):
             save(self.safety / "budget.json", ledger)
             with self.assertRaisesRegex(ValueError, "disarm"):
                 self.install()
@@ -292,55 +292,23 @@ class RuntimeInstall(Home):
         self.assertFalse((self.safety / "install.lock").exists())
         self.assert_owned_untouched()
         # What the second server of earlier releases left behind does not matter.
-        save(self.safety / "budget.json", {"version": 2, "armed": False, "active": [{"token": "x"}], "blocked": []})
+        save(self.safety / "budget.json", {"version": 2, "armed": False, "active": [{"token": "x"}], "blocked": [], "calls": [], "failedAt": {}})
         runtime = self.root / "workflow-worker/userdata/server-runtime.json"
         runtime.parent.mkdir(parents=True)
         save(runtime, {"pid": os.getpid()})
         self.install()
         self.assert_owned_untouched()
 
-    def test_retired_runs_start_empty_beside_unrelated_open_runs(self):
-        file = self.safety / "cutover.json"
+    def test_files_that_only_earlier_releases_read_stay_as_they_are(self):
+        names = ("cutover.json", "legacy.json", "retirement-verified.json")
+        self.install()  # beside an open run of another workflow
+        self.assertFalse(any((self.safety / name).exists() for name in names))
+        for name in names:
+            (self.safety / name).write_text("kept")
+        (self.runtime / "lib/runtime-v1.ts").write_text("export const runtime = 2;\n")
+        self.seal()
         self.install()
-        first = file.read_bytes()
-        self.assertEqual((json.loads(first)["environment"], json.loads(first)["ids"]), ("local", []))
-        self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
-        registry = (HERE / "runtime/lib/retirement-registry.ts").as_uri()
-        subprocess.run(["node", "--no-warnings", "--input-type=module", "-e",
-                        f"const {{registry}} = await import({json.dumps(registry)}); process.exit(registry({json.dumps(str(self.root))}).held ? 1 : 0)"],
-                       check=True)
-        self.install()
-        self.assertEqual(first, file.read_bytes())
-        # An earlier release left this to a command that a host may never have run.
-        file.unlink()
-        self.install()
-        self.assertEqual(first, file.read_bytes())
-
-    def test_an_existing_list_of_retired_runs_is_never_overwritten(self):
-        file = self.safety / "cutover.json"
-        kept = json.dumps({"environment": "local", "ids": ["a" * 32], "digest": "0" * 64}, indent=1)
-        file.write_text(kept)
-        for _ in range(2):  # a first installation and a repeated one, both beside an open run
-            self.install()
-            self.assertEqual(kept, file.read_text())
-        pkg.enroll(self.root)  # a full installation
-        self.assertEqual(kept, file.read_text())
-        # A list that appears while the empty one is being written wins too.
-        file.unlink()
-        with patch.object(pkg.os, "fsync", side_effect=lambda _: file.write_text(kept)):
-            with self.assertRaises(FileExistsError):
-                pkg.enroll(self.root, shared=True)
-        self.assertEqual(kept, file.read_text())
-        self.assertEqual([], list(self.safety.glob("tmp*")))
-        self.assert_owned_untouched()
-
-    def test_a_migration_without_its_list_of_retired_runs_is_refused(self):
-        save(self.safety / "legacy.json", {"runs": {}, "subs": {}})
-        with self.assertRaisesRegex(ValueError, "Restore the original cutover.json"):
-            self.install()
-        self.assertFalse((self.safety / "cutover.json").exists())
-        self.assertFalse((self.safety / "installed.json").exists())
-        self.assertFalse((self.live / "lib").exists())
+        self.assertEqual({(self.safety / name).read_text() for name in names}, {"kept"})
         self.assert_owned_untouched()
 
     def test_online_installation_state_refuses_runtime_install(self):

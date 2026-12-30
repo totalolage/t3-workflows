@@ -12,6 +12,7 @@ const lazy = f => ({ run: f, [Symbol.iterator]: function* () { return yield this
 Object.assign(globalThis, { Duration, Schema: { ...Schema, NullOr: () => ({}), Null: {} }, Effect: { ...Effect, all: list => lazy(() => Promise.all(list.map(run))) } });
 const { limitedAgent, threadsOf, turnReceipt } = await import("../lib/agent-limits-v1.ts");
 
+const RESTART = Error("T3 restarts");
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.parse("2026-01-05T10:00:00Z");
 const limit = (inMs, take = 100) => ({ failure: { class: "usage_limit", message: "limit", ...(inMs !== null && { resetIn: inMs }) }, take });
 const crash = (kind = "transport_error", take = 100) => ({ failure: { class: kind, message: "broke" }, take });
@@ -33,7 +34,7 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
     CREATE TABLE orchestration_v2_effect_outbox (thread_id TEXT, effect_type TEXT, status TEXT);
     CREATE TABLE workflow_steps (run_id TEXT, name TEXT, kind TEXT, status TEXT, attempts INT, thread_id TEXT, result_json TEXT, ended_at TEXT);
     CREATE TABLE workflow_runs (run_id TEXT, ended_at TEXT); INSERT INTO workflow_runs VALUES ('run',NULL);`);
-  const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ armed })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null };
+  const w = { arm: armed => writeFileSync(join(root, "workflow-safety/budget.json"), JSON.stringify({ version: 2, armed, active: [], blocked: [], calls: [], failedAt: {} })), root, now: T0, db, sent: [], sleeps: [], settled: [], keys: new Set(), stopped: null, restarts: 0 };
   w.arm(true);
   const iso = () => new Date(w.now).toISOString();
   w.thread = (id, step, path = "", parent, kind = "subagent", root = parent) => db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?)").run(id, iso(), JSON.stringify({ worktreePath: path || null, ...(step && { workflowRun: { runId: "run", step } }), ...(parent && { lineage: { parentThreadId: parent, rootThreadId: root, relationshipToParent: kind } }) }));
@@ -52,7 +53,9 @@ async function scene(t, turns, { options = {}, quota = {}, on = {}, before = () 
   // T3 records a step when it starts, which the starts that wait for room tell each other apart by. Only their pauses take time here.
   const open = name => { w.room = /^limits\/room\//.test(name) && name; if (w.room) db.prepare("INSERT INTO workflow_steps VALUES ('run',?,'step','running',1,NULL,NULL,NULL)").run(name); };
   const shut = name => { if (w.room) db.prepare("DELETE FROM workflow_steps WHERE name=? AND status='running'").run(name); w.room = false; };
-  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); open(name); try { const value = await run(body).finally(() => shut(name)); record(name, value); after(name, w); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
+  // A restart ends what the open step does and runs it anew, in the same row.
+  const again = body => run(body).catch(e => { if (e !== RESTART) throw e; w.restarts++; return again(body); });
+  step.try = (name, _, body) => lazy(async () => { once(name); quotas(); before(name, w); open(name); try { const value = await again(body).finally(() => shut(name)); record(name, value); after(name, w); return { outcome: "done", value }; } catch (e) { return { outcome: "failed", reason: e.message }; } });
   let opened = 0;
   const host = { step, stop: reason => lazy(async () => { w.stopped = reason; throw Error(reason); }),
     sleep: (name, d) => lazy(async () => { once(name); w.sleeps.push([name, d.ms]); w.now += d.ms; }),
@@ -539,19 +542,39 @@ test("records that cannot be read for a moment don't end the wait for room", asy
 test("the start that waits longest goes first, but one that never gets a look holds nobody back for good", async t => {
   const other = (w, step = "limits/room/2/theirs", status = "running", run = "other") => w.db.prepare("INSERT INTO workflow_steps VALUES (?,?,'step',?,1,NULL,NULL,NULL)").run(run, step, status);
   const runs = (w, ended = null) => w.db.prepare("INSERT INTO workflow_runs VALUES ('other',?)").run(ended);
-  const scenario = (setup, more = {}) => { let begun = false; return scene(t, {}, { ...more, before: (name, w) => { if (!begun) { begun = true; setup(w); } more.before?.(name, w); } }); };
+  const scenario = (setup, more = {}) => { let begun = false; return scene(t, more.turns ?? {}, { ...more, before: (name, w) => { if (!begun) { begun = true; setup(w); } more.before?.(name, w); } }); };
   const began = w => (w.sent[0].at - T0) / MIN;
   // A newcomer waits behind it, and goes once that one has started.
   let gone;
   const newcomer = await scenario(w => { runs(w); other(w); }, { after: (name, w) => { if (name === "limits/ready/1/job") { gone = true; w.db.exec("UPDATE workflow_steps SET status='completed' WHERE run_id='other'"); } } });
   assert.deepEqual([gone, steps(newcomer).length, began(newcomer) <= 1, newcomer.sleeps], [true, 2, true, []]);
-  // Behind one that stays it waits for a few looks only.
-  const stuck = await scenario(w => { runs(w); other(w); });
-  assert.ok(began(stuck) > 1 && began(stuck) <= 3, `it began after ${began(stuck)} minutes`);
+  // Behind one that stays it gives way twice in all, also when T3 restarts again and again, when what it waits for changes, and in the
+  // starts that follow.
+  const gave = w => w.db.prepare("SELECT name, result_json AS result FROM workflow_steps WHERE run_id='run' AND name GLOB 'limits/r*'").all().filter(x => JSON.parse(x.result ?? "null")?.value.kind === "behind").map(x => x.name);
+  const stays = w => { runs(w); other(w); };
+  const stuck = await scenario(stays);
+  assert.deepEqual([gave(stuck), steps(stuck).length, stuck.result.outcome], [["limits/ready/1/job", "limits/room/2/job"], 3, "done"]);
+  assert.ok(began(stuck) <= 2, `it began after ${began(stuck)} minutes`);
+  let here, next = T0 + 75_000;
+  const restarted = await scenario(w => { here = w; stays(w); }, { on: { pause: async ms => {
+    await new Promise(done => setTimeout(done, 0));
+    if (!here.room) return;
+    here.now += ms;
+    if (here.now >= next && here.restarts < 40) { next = here.now + 90_000; throw RESTART; }
+  } } });
+  assert.deepEqual([gave(restarted).length, restarted.result.outcome], [2, "done"]);
+  assert.ok(restarted.restarts > 0 && began(restarted) <= 4, `it began after ${began(restarted)} minutes and ${restarted.restarts} restarts`);
+  let look = 0;
+  const flapping = await scenario(stays, { on: { network: () => ++look % 2 === 0 } });
+  assert.deepEqual([gave(flapping).length, flapping.result.outcome], [2, "done"]);
+  for (const [options, second] of [[{}, "job/continue-1"], [{ fallback: claude }, "job/fallback"]]) {
+    const followed = await scenario(stays, { options, turns: { job: [limit(HOUR), limit(HOUR)] } });
+    assert.deepEqual([followed.names, gave(followed)], [["job", second], ["limits/ready/1/job", "limits/room/2/job"]]);
+  }
   // Also when the workflow checks again after the wait: that look gives way no further.
   let checks = 0;
   const checked = await scenario(w => { runs(w); other(w); }, { options: { notAfter: T0 + 30 * MIN, recheck: () => lazy(async () => { checks++; return ""; }) } });
-  assert.deepEqual([checked.result.outcome, checks, steps(checked).length, began(checked) <= 3], ["done", 1, 3, true]);
+  assert.deepEqual([checked.result.outcome, checks, gave(checked).length, steps(checked).length], ["done", 1, 2, 4]);
   // Neither one that has ended, nor one that waits for something else, nor a finished wait counts.
   for (const setup of [w => { runs(w, "now"); other(w); }, w => { runs(w); other(w, "limits/hold/2/theirs"); }, w => { runs(w); other(w, "limits/room/2/theirs", "completed"); }])
     assert.equal(began(await scenario(setup)), 0);
@@ -598,7 +621,9 @@ test("the host's quota policy opens neither the switch nor a low quota here", as
 test("nothing starts while agents are switched off", async t => {
   // Until a time, or until the switch was set at all.
   const held = off => ({ before: (name, w) => { if (w.now < T0 + HOUR) off(w); else w.arm(true); } });
-  for (const off of [w => w.arm(false), w => rmSync(join(w.root, "workflow-safety/budget.json"), { force: true }), w => writeFileSync(join(w.root, "workflow-safety/budget.json"), "{")]) {
+  const put = text => w => writeFileSync(join(w.root, "workflow-safety/budget.json"), text);
+  for (const off of [w => w.arm(false), w => rmSync(join(w.root, "workflow-safety/budget.json"), { force: true }), put("{"), put('{"armed":true}'),
+    put('{"version":3,"armed":true,"active":[],"blocked":[],"calls":[],"failedAt":{}}')]) {
     const w = await scene(t, {}, held(off));
     assert.deepEqual([w.names, w.result.outcome], [["job"], "done"]);
     assert.ok(w.sent[0].at >= T0 + HOUR);

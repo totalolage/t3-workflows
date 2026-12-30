@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { install, makeWorld, names, routeExec, runWorkflow, wake } from "./support/mock.mjs";
+import { install, makeWorld, names, routeExec, runWorkflow, wake, workflowOf } from "./support/mock.mjs";
 
 install();
 const AR = new URL("../await-release-v2.ts", import.meta.url).href;
@@ -19,7 +19,7 @@ for (const owner of [undefined, "owner1"]) {
   test(`await-release records a release brief as a workflow note (owner: ${!!owner})`, async () => {
     const world = makeWorld({ threads: { owner1: [] }, subscribeOutputHasSubject: true });
     routeExec(world);
-    const result = await runWorkflow(AR, "awaitReleaseV28", {
+    const result = await runWorkflow(AR, "awaitRelease", {
       ...watch, then: { ownerThread: owner, project: "/fixture", brief },
     }, { now, wakes: [{ at: now + 1, wake: tag() }] });
     assert.equal(result.error, null);
@@ -49,7 +49,7 @@ test("Jira plan verification stays deterministic when the published tag appears 
   });
   routeExec(world);
   const planned = wake(1, "field.changed", { payload: { fieldId: "fixVersions", field: "Fix Version", toString: "1.2.3" } });
-  const result = await runWorkflow(AR, "awaitReleaseV28", {
+  const result = await runWorkflow(AR, "awaitRelease", {
     kind: "jira", jira: "ABC-1", repo: "o/r", intent: "Release evidence", then: { ownerThread: "owner1", brief },
   }, { now, wakes: [{ at: now + 1, wake: planned }] });
   assert.equal(result.error, null);
@@ -64,7 +64,7 @@ test("v8 leaves unverified release claims pending and records the full manual br
   routeExec(world);
   const event = wake(3, "tag.created", { payload: { name: "v1.2.3" } });
   const followUp = "\\n🚀\n".repeat(900);
-  const result = await runWorkflow(AR, "awaitReleaseV28", {
+  const result = await runWorkflow(AR, "awaitRelease", {
     ...watch, then: { ownerThread: "owner1", brief: followUp },
   }, { now, wakes: [
     { at: now + 1, wake: { ...tag(), source: undefined } },
@@ -93,7 +93,7 @@ const go = async (payload, { wakes = [], ...options } = {}) => {
   if (options.ownerWake) world.ownerWake = options.ownerWake;
   if (options.setup) options.setup(world);
   routeExec(world);
-  const r = await runWorkflow(AR, "awaitReleaseV28", { intent: "Know when the fix ships", then: THEN, ...payload },
+  const r = await runWorkflow(AR, "awaitRelease", { intent: "Know when the fix ships", then: THEN, ...payload },
     { now, ...(options.before ? { store: options.before } : {}), wakes: wakes.map(([ms, w]) => ({ at: now + ms, wake: w })) });
   assert.equal(r.error, null);
   for (const n of notesOf(r)) {
@@ -492,7 +492,7 @@ test("pr: a wrong number ends at once, and a wrong payload is refused before any
   for (const payload of [{ ...PR, sha: COMMIT }, { ...PR, kind: "jira", jira: "A-1" }, { ...PR, repo: undefined }, { ...PR, pr: 0 }]) {
     const world = makeWorld({ threads: { owner1: [] }, gh: github() });
     routeExec(world);
-    assert.match((await runWorkflow(AR, "awaitReleaseV28", { intent: "i", ...payload }, { now, wakes: [] })).error, /pr |either pr/);
+    assert.match((await runWorkflow(AR, "awaitRelease", { intent: "i", ...payload }, { now, wakes: [] })).error, /pr |either pr/);
     assert.deepEqual(world.subs, []);
   }
   const { planSubscription } = await import("../lib/v2g-release.ts");
@@ -528,7 +528,7 @@ test("pr: a crash at any step, with its result lost, changes neither the outcome
   } });
   T3.wait = (name, options) => kept(name, wait(name, options));
   try {
-    const module = AR + "?replay", { opts } = (await import(module)).awaitReleaseV28, { onEnd } = opts;
+    const module = AR + "?replay", { opts } = workflowOf(await import(module), "awaitRelease"), { onEnd } = opts;
     const once = async crashAt => {
       journal.clear();
       const world = makeWorld({ threads: { owner1: [] }, gh: github({ pull: t => t < 2 * H ? { state: "OPEN" } : merged, tags: t => t > 5 * H ? [["v1.2.3", 9, true]] : [] }) });
@@ -539,12 +539,12 @@ test("pr: a crash at any step, with its result lost, changes neither the outcome
       const payload = { ...PR, intent: "Know when the fix ships", then: THEN };
       left = crashAt;
       opts.onEnd = crashAt === Infinity ? onEnd : undefined; // a crash is not the end of the run
-      let r = await runWorkflow(module, "awaitReleaseV28", payload, scenario);
+      let r = await runWorkflow(module, "awaitRelease", payload, scenario);
       const cut = !!r.error;
       left = Infinity;
       opts.onEnd = onEnd;
       if (cut) {
-        r = await runWorkflow(module, "awaitReleaseV28", payload, scenario);
+        r = await runWorkflow(module, "awaitRelease", payload, scenario);
       }
       assert.equal(r.error, null, `crash at ${crashAt}`);
       assert.equal(r.result?.version, "v1.2.3", `crash at ${crashAt}`);

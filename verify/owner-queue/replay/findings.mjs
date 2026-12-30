@@ -115,7 +115,7 @@ const together = () => {
   return again;
 };
 const PAYLOAD = { connector: "slack", selection: LINK, intent: "The state of the build", ownerThread: OWNER, until: new Date(now + 6 * 3600_000).toISOString() };
-const start = (s, wakes, run = RUN) => runWorkflow(WATCH, "conversationWatchV47", PAYLOAD,
+const start = (s, wakes, run = RUN) => runWorkflow(WATCH, "conversationWatch", PAYLOAD,
   { now, store: s.store, wakes: wakes.map(([minutes, wake]) => ({ at: now + minutes * 60_000, wake })) }, run);
 function outside(options) {
   const world = makeWorld({ threads: { [OWNER]: [] }, subjectOf: () => SUBJECT, ...options });

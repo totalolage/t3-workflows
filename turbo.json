@@ -22,7 +22,7 @@
         "test:await-release",
         "test:conversation-context",
         "test:conversation-delivery",
-        "test:cutover",
+        "test:registration",
         "test:dotfiles-repair",
         "test:flows",
         "test:linux-host",
@@ -33,12 +33,13 @@
         "test:pure",
         "test:quota-v1",
         "test:reconnect",
+        "test:records",
         "test:release",
         "test:report1",
         "test:report-end1",
         "test:run-end1",
         "test:resume-guard",
-        "test:retire-v1",
+        "test:runtime-v1",
         "test:runtime-policy",
         "test:status-utilities",
         "test:status1",
@@ -94,7 +95,7 @@
         "runtime/test/support/**"
       ]
     },
-    "test:cutover": {
+    "test:registration": {
       "inputs": [
         "runtime/**"
       ]
@@ -189,6 +190,15 @@
         "runtime/test/support/**"
       ]
     },
+    "test:records": {
+      "inputs": [
+        "runtime/test/records.test.mjs",
+        "runtime/lib/**",
+        "runtime/support/**",
+        "runtime/conversation-watch-support/**",
+        "runtime/test/support/**"
+      ]
+    },
     "test:release": {
       "inputs": [
         "runtime/test/release.test.ts",
@@ -230,9 +240,9 @@
         "runtime/test/support/**"
       ]
     },
-    "test:retire-v1": {
+    "test:runtime-v1": {
       "inputs": [
-        "runtime/test/retire-v1.test.mjs",
+        "runtime/test/runtime-v1.test.mjs",
         "runtime/lib/**",
         "runtime/support/**",
         "runtime/conversation-watch-support/**",

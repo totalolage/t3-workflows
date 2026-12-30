@@ -87,7 +87,7 @@ python3.15 -B setup.py --install
 
 The stock tools are the CLI of T3 0.1.16 on every accepted version, and `stock.py` takes them from the signed 0.1.16 macOS app, or on Linux from the stock runtime at `$T3CODE_HOME/runtime/versions/0.1.16`. It refuses when a newer app is installed or that Linux runtime is missing. Then restore a kept copy of `workflow-safety/stock-0.1.16` at the same path instead. On macOS, its `t3` script names absolute paths of that home and of Node 24.
 
-The first installation also creates the private `workflow-safety/cutover.json`, the list of retired runs, which starts empty. Every workflow reads it. New agents are held back until the first [`arm`](#control-agent-starts), which creates the file with that switch. Nothing has to be paired. A cold installation checks that no prior work needs the old handlers. For one-time adoption of an existing reviewed checkout on an inactive profile, add `--adopt` and a full Git revision. The installer verifies all files and keeps the checkout metadata. Subsequent installs use the receipt. An empty enabled server with the stock tools already available also supports the online path.
+New agents are held back until the first [`arm`](#control-agent-starts), which creates the file with that switch. Nothing has to be paired. A cold installation checks that no prior work needs the old handlers. For one-time adoption of an existing reviewed checkout on an inactive profile, add `--adopt` and a full Git revision. The installer verifies all files and keeps the checkout metadata. Subsequent installs use the receipt. An empty enabled server with the stock tools already available also supports the online path.
 
 On macOS, `stock.py` verifies the app signature and unpacks the server. On Linux, it checks the completed stock install at `$T3CODE_HOME/runtime/versions/0.1.16`, copies it into a private `workflow-safety/stock-0.1.16` and runs the copy's `t3 --version`. It refuses links that resolve outside that directory, special files, world-writable paths, and a group-writable version directory or `t3` binary. Later runs compare the copy with the source and change nothing. On both platforms, the full stop and the online installer's registry check run `workflow-safety/stock-0.1.16/t3`. On macOS this file starts the Node that was in use when `stock.py` created it, by its full path. Keep that Node version installed, as `stop --now` needs it.
 
@@ -102,7 +102,7 @@ python3.15 -B runtime/support/worker/stock.py
 python3.15 -B setup.py --install-runtime
 ```
 
-This mode owns only `lib/`, `support/worker/`, `conversation-watch-support/`, which `lib/` imports, `audit/check.mjs` and a generated `audit/runtime.json` that lists exactly the files in those subtrees. `workflow-safety/installed.json` records `"mode": "runtime"`. Other top-level files and folders stay unchanged. The installer refuses to proceed while Workflows is on, new agents are not held back, or installed runtime files differ from the receipt. Open runs of other workflows do not block it, because it replaces no workflow source. The source check verifies every file in these subtrees and rejects links. On a fresh runtime-only home it creates the empty list of retired runs, also while other workflows have open runs. It refuses when a migration's list is missing. `--install`, cold or online, and `--prune` refuse a runtime-only home. `--install-runtime` refuses a full or online installation and a pending online update. A runtime-only home has no online path: before each runtime update, turn Workflows off and disarm. The first setup and later updates accept every version in [hosts.json](hosts.json). An update keeps the pinned 0.1.16 CLI. After an update, run `check`, `arm`, then turn Workflows on.
+This mode owns only `lib/`, `support/worker/`, `conversation-watch-support/`, which `lib/` imports, `audit/check.mjs` and a generated `audit/runtime.json` that lists exactly the files in those subtrees. `workflow-safety/installed.json` records `"mode": "runtime"`. Other top-level files and folders stay unchanged. The installer refuses to proceed while Workflows is on, new agents are not held back, or installed runtime files differ from the receipt. Open runs of other workflows do not block it, because it replaces no workflow source. The source check verifies every file in these subtrees and rejects links. `--install`, cold or online, and `--prune` refuse a runtime-only home. `--install-runtime` refuses a full or online installation and a pending online update. A runtime-only home has no online path: before each runtime update, turn Workflows off and disarm. The first setup and later updates accept every version in [hosts.json](hosts.json). An update keeps the pinned 0.1.16 CLI. After an update, run `check`, `arm`, then turn Workflows on.
 
 ## Control agent starts
 
@@ -110,16 +110,16 @@ Every agent of a workflow runs on this T3 server, in a thread that the sidebar d
 
 | Command | What it does |
 | --- | --- |
-| `node support/worker/control.mjs check` | Shows whether agents may start (`armed`), the state of retirement, the machine load and the provider readings. |
-| `… inspect` | Shows the switch and what [earlier releases](#runs-of-earlier-releases) left in its file. |
+| `node support/worker/control.mjs check` | Shows whether agents may start (`armed`), the machine load and the quota of each provider. |
+| `… inspect` | Shows only whether Workflows is on (`enabled`) and whether agents may start (`armed`). |
 | `… arm` | Lets agents start, after its checks. |
 | `… disarm` | Holds back new agents. |
 | `… stop`, `… stop --now` | Lists what the full stop would end, or does it. |
 
-The switch and T3's own Workflows setting are separate. A migrated installation also retains a local record of retired runs.
+The switch and T3's own Workflows setting are separate. A missing file means that agents are held back. A file that cannot be read or has another format is refused and left as it is, and no agent starts.
 
-1. Keep new agents held back at first and check the retirement hold before starting work. A fresh installation has an empty registry. With a hold, current runs skip and retired IDs cannot run again. For a one-time migration, verify terminal states, cleanup, leases and connector state with the original reviewed retirement release. Only that release’s `accept-retirement` command, run from its verified runtime or retained backup with the same primary home, can release the hold. Never edit the registry or manufacture a receipt.
-2. Run `check` again. `arm` is an explicit separate decision. A fresh setup never arms itself. `arm` needs unchanged sources, no retirement hold, the local T3 server and a current quota reading for at least one provider. Ordinary thread recovery settings stay unchanged.
+1. Keep new agents held back at first. `arm` is an explicit separate decision, and a fresh setup never arms itself. It needs unchanged sources and the local T3 server. Ordinary thread recovery settings stay unchanged.
+2. `check` and `arm` judge quota as each agent start does. A provider is `low` when a reading that still counts shows 5% or less, or a limit that was reached. Otherwise it is `ready`, also when nothing is known about it, because every start looks again. `arm` refuses when every provider is `low`.
 3. `disarm` holds back new agent starts. Agent steps wait until `arm`. It does not cancel an in-flight turn. A later `arm` repeats the checks.
 
 **Full stop.** `node support/worker/control.mjs stop` lists every workflow agent that is working, every thread that T3 will resume after a usage limit or go on with after a restart, and every agent that left something running after its turn. It changes nothing. `stop --now` does the full stop:
@@ -138,10 +138,10 @@ Turning Workflows off is not enough on its own. New runs are refused and no new 
 
 Earlier releases sent their agents to a second local T3 server, the worker. That server is retired, and nothing here starts it any more. **A run that began under a release that used the second server cannot start agents any more.** It keeps its original code, its waits and its subscription, but an agent step in it waits or fails, because that server does not come back. Let such a run end, or cancel it with `t3 workflow cancel <run>` and start the work again under the current version. Runs that already start their agents on this server are not affected.
 
-`safeRuntime(T3)` no longer has an `agent`. Move a host's own workflow that still uses it to [`limitedAgent`](runtime/lib/agent-limits-v1.ts), and raise its version, before you update the shared runtime.
+`safeRuntime(T3)` no longer has an `agent`. Move a host's own workflow that still uses it to [`limitedAgent`](runtime/lib/agent-limits-v1.ts), and raise its version, before you update the shared runtime. The same goes for one that imports `lib/retire-v1.ts`, `lib/retirement-registry.ts` or `support/worker/quota.ts`, which are gone.
 
-- `workflow-safety/budget.json` can still hold permits and quota stops of that server. They stay there as they are. `arm` leaves out those whose run has ended or no longer exists. It refuses while such a run is open, and names it. It also refuses when an entry does not show which run it belongs to. `inspect` lists them all.
-- Installed earlier releases read the same file, so its format does not change.
+- `workflow-safety/budget.json` keeps its format, because installed earlier releases read it. What that server left there next to `armed` stays as it is and has no effect here.
+- An installation can also hold `cutover.json` and `retirement-verified.json`, which only earlier releases read. Leave them there. A home that starts with this release has neither.
 - The old files of that server at the installation root are not used. Its data folder, `$T3CODE_HOME/workflow-worker`, holds its transcripts, drafts and worktrees. Keep it for as long as you want them.
 
 ## Parallel turns and local load
@@ -161,23 +161,15 @@ The example shows the defaults. CPU is the busy share across all cores over 3 se
 
 `check`, `arm` and each agent start read quota from `caches/delegation-quota/windows-v2.json` and newer local T3 provider events. No provider request is made for it. Workflows ask no question about quota: an agent that meets a usage limit waits for the reset and goes on.
 
-For a provider to be ready there, every window must be fresh within ten minutes, have a future reset and have more than 5 percent remaining. Claude needs weekly and five-hour data. Codex needs weekly data. `arm` needs one ready provider.
-
-A host without a quota cache writer can add an owner-only `workflow-safety/quota-policy.json` file. Without this file, the rules above apply unchanged. It applies to `check` and `arm`. [agent-limits](runtime/lib/agent-limits-v1.ts) does not read it and keeps its own quota check. The file is strict. With an unknown key, a wrong type or a file that others can read, no provider is ready.
-
-A file that still has the `staleAction` of earlier releases stays valid. The key has no effect.
-
-| Key | Default | Effect |
-| --- | --- | --- |
-| `maxAgeSeconds` | `600` | Freshness limit for every window, up to `21600` |
-| `requireClaude5h` | `true` | With `false`, Claude needs only `weekly`. A reported five-hour window is still checked |
-| `allowGemini` | `false` | With `true`, `check` and `arm` also read the Gemini `weekly` and `5h` cache windows |
+A host that runs Gemini agents can add an owner-only `workflow-safety/quota-policy.json` file with `{"allowGemini": true}`. Then `check` and `arm` also judge the quota of Gemini, by the same rule. [agent-limits](runtime/lib/agent-limits-v1.ts) does not read the file. It is strict: with an unknown key, a wrong type or a file that others can read, `check` and `arm` fail. A file that still has `maxAgeSeconds`, `requireClaude5h` or `staleAction` of earlier releases stays valid. These keys have no effect.
 
 ## Laptop sleep and reconnects
 
 A powered-off machine cannot receive events. When T3 restarts, the journal retains finished work and pending waits. Exangelos supplies retained events. A missing interval is a coverage gap, and the absence of an event proves nothing about that interval.
 
 Use [`limitedAgent`](runtime/lib/agent-limits-v1.ts) for an agent on this T3 server. A new thread has to name its model. It handles a usage limit inside the run: it settles the limited threads, sleeps until the reset and continues the thread that did the work. Every result has a `receipt` that tells whether the turn was never sent, was sent with an unknown outcome, or finished, and in which thread. `validate-at-sha` uses it for its failure analysis. An agent is told to work alone unless the step sets `delegates: true`, and a new thread runs in `auto` mode unless the step names another `runtimeMode`. A wait can last days, so a workflow whose start depends on live state passes `recheck`: it runs after every wait, right before the turn, and can refuse it. T3 starts a failed step once more by itself. Let code push or post, or let the step look for its earlier work first and write nothing when it cannot read it.
+
+Read T3's own records with [`rowsLater` or `reading`](runtime/lib/worker-v1.ts). A read that fails says `busy` or `unreadable`, and `failedRead` tells which, also from the reason that a step kept. Busy records are read again within seconds, and a `reconnect` step goes on with that for about an hour before it fails. Never take a failed read for a lost network, or for a sign that somebody is still at work. [`activity`](runtime/lib/thread-activity-v1.ts) returns what T3 records about a thread and its subagents at any depth: open turns, attempts, effects and subagents. The caller decides which of these count.
 
 Use [the reconnect helper](runtime/lib/reconnect-v1.ts) through `safeRuntime(T3).step` for a read or a request whose ownership and previous result can be checked on every attempt. For example, inside a workflow body with an existing lookup Effect, use
 

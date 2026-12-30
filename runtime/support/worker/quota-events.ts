@@ -1,11 +1,13 @@
-// Newest local quota readings from stock T3 provider logs, for use as an overlay on the shared cache.
+// Whether a provider has too little quota for another agent, from the shared cache and the newest local readings in stock T3's
+// provider logs.
 // Reads bounded tails of recent events.*.log files. Observation time is the timestamp
 // on the log line itself; file times only choose which recent files to read.
 // Only trust decoded incoming protocol envelopes from the provider adapter.
-import { closeSync, fstatSync, openSync, readSync, readdirSync, lstatSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 
 export const RESERVE_PERCENT = 5;
+export const NO_RESET = 60 * 60_000; // a limit whose end the provider does not tell is tried again after this long
 export type Reading = { remaining: number; reset: number | null; observed: number };
 export type LocalReadings = Map<string, Map<string, Reading>>;
 
@@ -190,4 +192,21 @@ export function readLocalReadings(root: string, now: number): LocalReadings {
     budget -= scanTail(path, Math.min(budget, TAIL_BYTES), now, best);
   }
   return best;
+}
+
+function cached(root: string, provider: string): Record<string, unknown> {
+  try { return JSON.parse(readFileSync(join(root, "caches/delegation-quota/windows-v2.json"), "utf8"))?.data?.[provider] ?? {}; } catch { return {}; }
+}
+
+// Whether a reading that still counts shows too little quota: the newest one of a window whose reset has not passed. One
+// without a reset counts for an hour. Everything else lets the agent start, because a limit it meets is taken care of.
+// `since`: the end of a limit that was just waited for, which a window that ended by then no longer tells anything about.
+export function quotaLow(root: string, provider: string, now = Date.now() / 1000, since = 0): boolean {
+  const windows = new Map<string, Reading>(readLocalReadings(root, now).get(provider) ?? []);
+  for (const [name, row] of Object.entries(cached(root, provider))) {
+    if (!Array.isArray(row)) continue;
+    const [remaining, reset, observed] = row as any[];
+    if (typeof remaining === "number" && !(windows.get(name)?.observed! > observed)) windows.set(name, { remaining, reset, observed });
+  }
+  return [...windows.values()].some(w => w.remaining <= RESERVE_PERCENT && (w.reset ?? w.observed) > since && (w.reset ?? w.observed + NO_RESET / 1000) > now);
 }

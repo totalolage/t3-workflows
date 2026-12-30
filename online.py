@@ -13,7 +13,7 @@ import time
 import uuid
 
 import versions
-from setup import (HERE, build, config, current, directory, enroll, exact, loopback_primary,
+from setup import (HERE, build, config, current, directory, exact, loopback_primary,
                    manifest, require, source_files, verify)
 
 ENTRY = "online.ts"
@@ -22,8 +22,8 @@ STATE = "audit/online.json"
 PENDING = "online-pending.json"
 ACCEPTED = "accepted-hosts.json"
 CONTROL = "support/worker/control.mjs"
-# Kept current in the installation root. Packages of earlier releases have the first one only.
-TOOL = (CONTROL, "support/worker/quota.ts", "support/worker/quota-events.ts")
+# Kept current in the installation root. Packages of earlier releases have only some of them, and the root can still have others.
+TOOL = (CONTROL, "support/worker/switch.ts", "support/worker/quota-events.ts")
 
 
 def accepted_hosts(file):
@@ -561,8 +561,6 @@ def upgrade(root, *, files=None, expected=None, adopt=None):
     require(confirmed(root, server, before.get("current", {}) if "format" in before else
                       (describe(tree, actual) if actual else {})) == initial, "T3 reloaded during staging")
     verify_journal(root, after, removing_from=before if pruning else None)
-    if not actual:
-        enroll(root)
     journal = dict(before=before, after=after, pruning=pruning)
     atomic(backup / ".previous-receipt", encoded(before), backup)
     persist(backup)

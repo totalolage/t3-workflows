@@ -10,10 +10,10 @@ test("only meaningful changes and repairs surface", async () => {
   T3.every = (duration) => duration;
   T3.store.transaction = (effect) => effect;
   Option.getOrElse = (o, fallback) => Option.isSome(o) ? o.value : fallback();
-  const versions = new Map();
+  const bodies = [];
   T3.workflow = (_, opts, fn) => {
     assert.equal(opts.triggers, undefined);
-    versions.set(opts.version, fn);
+    bodies.push(fn);
   };
   // Replace only the external reconcile step, never execute a live repair.
   const step = T3.step;
@@ -21,8 +21,8 @@ test("only meaningful changes and repairs surface", async () => {
   T3.step = (name, opts, effect) => step(name, opts,
     name === "reconcile" ? Effect.succeed(result) : effect);
   await import("../dotfiles-repair.ts");
-  assert.deepEqual([...versions.keys()], [15]);
-  const body = versions.get(15);
+  assert.equal(bodies.length, 1);
+  const [body] = bodies;
   async function check(value, kind) {
     globalThis.__LOG = [];
     result = value;

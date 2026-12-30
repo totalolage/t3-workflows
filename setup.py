@@ -196,11 +196,14 @@ def stopped(root):
             db.close()
     budget = safety / "budget.json"
     if os.path.lexists(budget):
-        gate = config(budget)
-        # What the second server of earlier releases left there belongs to runs, and inactive() refuses while one is open.
-        known = (gate.get("version") == 2 and type(gate.get("active")) is list and type(gate.get("blocked")) is list
-                 or "version" not in gate and gate.get("active", False) is None and not gate.get("blocked"))
-        require(gate.get("armed") is False and known, "Hold back new agents with `control.mjs disarm` first")
+        try:
+            gate = config(budget)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"The switch for agents cannot be read. Look at {budget}") from error
+        require(type(gate) is dict and gate.get("version") == 2 and gate.get("armed") is False
+                and all(type(gate.get(key)) is list for key in ("active", "blocked", "calls"))
+                and type(gate.get("failedAt")) is dict,
+                "Hold back new agents with `control.mjs disarm` first")
     require(not os.path.lexists(safety / "lock"), "Budget change in progress")
     return safety
 
@@ -238,37 +241,6 @@ def inactive(root):
     finally:
         conn.close()
     return safety
-
-
-def enroll(root, shared=False):
-    """Give a new home its empty list of retired runs. Every workflow reads it before it does anything.
-
-    In a shared, runtime-only home the open runs belong to workflows that this package does not own."""
-    safety = root / "workflow-safety"
-    file = safety / "cutover.json"
-    if os.path.lexists(file):
-        return
-    require(not any(os.path.lexists(safety / name) for name in ("legacy.json", "retirement-verified.json")),
-            "The list of retired runs is missing. Restore the original cutover.json")
-    if not shared:
-        db = sqlite3.connect((root / "userdata/statev2.sqlite").as_uri() + "?mode=ro", uri=True)
-        try:
-            require(db.execute("SELECT 1 FROM workflow_runs WHERE ended_at IS NULL LIMIT 1").fetchone() is None,
-                    "Finish open runs on the previous release before setup")
-        finally:
-            db.close()
-    environment = (root / "userdata/environment-id").read_text().strip()
-    require(environment, "This T3 has no environment ID yet")
-    # The digest as retirement-registry.ts computes it, over what JSON.stringify writes.
-    digest = hashlib.sha256(json.dumps([environment, []], separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-    with tempfile.NamedTemporaryFile("w", dir=safety, delete=False) as out:
-        json.dump({"environment": environment, "ids": [], "digest": digest}, out)
-        out.flush()
-        os.fsync(out.fileno())
-    try:
-        os.link(out.name, file)  # never over one that appeared meanwhile
-    finally:
-        os.unlink(out.name)
 
 
 def current(tree, safety, adopt):
@@ -376,8 +348,6 @@ def install_locked(root, files, expected, adopt, safety):
             build(stage, files, expected)
             inactive(root)
             exact(current(tree, safety, adopt), prior, "Live files changed during staging")
-            if not os.path.lexists(safety / "installed.json"):
-                enroll(root)
             backup = safety / ("previous-" + uuid.uuid4().hex)
             replace(tree, stage, backup, root, expected, prior)
         print(f"Installed with Workflows disabled. Previous source in {backup}")
@@ -526,7 +496,6 @@ def install_runtime_locked(root, chosen, audit, expected, safety):
         tree = root / "workflows"
         tree.mkdir(mode=0o700, exist_ok=True)
         prior = runtime_current(tree, safety)
-        enroll(root, shared=True)
         if prior == expected:
             verify_runtime(tree, expected)
             print("Already installed")
