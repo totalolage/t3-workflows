@@ -10,7 +10,9 @@ export type StatusWatch = {
   cancelStopsRun?: boolean;
   connector?: string;
 };
-type Details = { about?: string; facts?: readonly StatusFact[]; watch?: StatusWatch };
+// needsPerson: the run waits for something only the person it belongs to can do, and no question about it is open.
+// Leave it out while a question is open or when somebody else is awaited.
+type Details = { about?: string; facts?: readonly StatusFact[]; watch?: StatusWatch; needsPerson?: boolean };
 const Status = Schema.Struct({
   schema: Schema.Literals(["t3wf/status"]),
   v: Schema.Literals([1]),
@@ -24,6 +26,7 @@ const Status = Schema.Struct({
     channel: Schema.String, controls: Schema.Boolean, monitorOnly: Schema.Boolean,
     cancelStopsRun: Schema.optional(Schema.Boolean), connector: Schema.optional(Schema.String),
   })),
+  needsPerson: Schema.optional(Schema.Literals([true])),
   at: Schema.String,
 });
 
@@ -51,7 +54,7 @@ export function createStatus(about: string, branch?: string) {
   const prefix = branch ? "status/" + branch + "-" : "status/";
   let previous = "";
   let changes = 0;
-  type Snapshot = { state: StatusState; now: string; about: string; facts?: StatusFact[]; watch?: StatusWatch };
+  type Snapshot = { state: StatusState; now: string; about: string; facts?: StatusFact[]; watch?: StatusWatch; needsPerson?: true };
   let current: Snapshot | undefined;
   let beforeWait: Snapshot | undefined;
   const write = Effect.fn(function* (snapshot: Snapshot) {
@@ -72,15 +75,18 @@ export function createStatus(about: string, branch?: string) {
     yield* write({
       about: line(details.about ?? about, 96) || "Workflow", now: line(now, 96) || state, state,
       ...(facts?.length ? { facts } : {}), ...(watch ? { watch } : {}),
+      ...(details.needsPerson === true ? { needsPerson: true as const } : {}),
     });
   });
   // A durable retry may suspend any business phase. Keep its known facts and
-  // watch, and resume the phase once, even after several identical waits.
+  // watch, and resume the phase once, even after several identical waits. Such
+  // a wait ends by itself, so nobody is needed until the phase is back.
   return Object.assign(report, {
     hold: Effect.fn(function* (now: string) {
       if (!current) return;
       beforeWait ??= current;
-      yield* write({ ...current, state: "waiting", now: line(now, 96) });
+      const { needsPerson: _, ...known } = current;
+      yield* write({ ...known, state: "waiting", now: line(now, 96) });
     }),
     restore: Effect.fn(function* () {
       if (beforeWait) yield* write(beforeWait);
