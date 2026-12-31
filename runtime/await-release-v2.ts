@@ -59,7 +59,7 @@ import { wakeOwner } from "./lib/owner-wake-v1.ts";
 //
 import { ack, cancelOwn, exec, GH, Wake, xng, type WakeEvent } from "./lib/exangelos.ts";
 import { subscribeV2, Sub2, retireLegacyOrFail, Retired, containsFix, refExists, publishedFor, Published, Admission, releaseLease } from "./lib/v2g-xng.ts";
-import { acceptsWake, segmentAtCutoff } from "./lib/v2h-pure.ts";
+import { acceptsWake, segmentAtCutoff, takeWake } from "./lib/v2h-pure.ts";
 import { acknowledge, checkBacklog, persistBatch, releaseEvidence } from "./lib/pending-v1.ts";
 import { classify, failedRunsOf, globMatches, madeUpFor, planSubscription, succeededRunsOf, versionToken } from "./lib/v2g-release.ts";
 import { followPull, pullProblem, pullUrl, TROUBLE } from "./lib/pr-merge-v1.ts";
@@ -327,7 +327,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   const channel = `wake-${run.id}`;
   const spec = yield* step("spec", { returns: Spec }, specOf(p));
   const publishers = p.kind === "repo" && p.sha ? [...new Set(p.workflows)] : [];
-  let commit = p.sha ?? ""; // the first look at the runs gives it in full, as the events name it
+  let commit = p.sha ?? ""; // the first look at the runs gives it in full
   let options = { runId: run.id, workflow: NAME, channel, connector: spec.connector, args: [...spec.args], intent: `${p.intent} (workflow ${NAME})`, until: p.until, similarOk: p.replaces ? [...p.replaces] : undefined };
   const sub = yield* step("subscribe", { reconnect: setupRead, returns: Sub2, retry: RETRY },
     guardSubscribe({ workflow: NAME, runId: run.id, connector: spec.connector }, subscribeV2(options)));
@@ -354,6 +354,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: spec.connector },
   });
   const giveUp = (slug: string, detail: string, now: string, reason: string) => Effect.gen(function* () {
+    for (const failed of lateFailures) yield* tellFailed(failed, true);
     yield* reportEnd(slug, detail);
     yield* situation("done", now);
     return yield* stop(reason);
@@ -387,7 +388,8 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   const limits: string[] = [];
   const tagsKnown = new Set<string>(); // every tag with the commit that an event or a look showed
   const toldRuns = new Set<string>();
-  const succeeded: Array<typeof FailedRuns.Type["made"][number]> = []; // every successful attempt that was seen: an earlier failure is not told
+  const lateFailures: Array<typeof FailedRun.Type> = []; // reported after the deadline. The last look may show their success, so they are told at the end
+  const succeeded: Array<typeof FailedRuns.Type["made"][number]> = []; // every successful attempt that was seen: a failure that ended before one is not told
   let looked = ""; // the subscription whose earlier runs were looked at
   let looks = 0;
   let looksAt = 0; // when the next look is due
@@ -777,6 +779,12 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     if (!acceptsWake(wakeIn, current, spec.connector, sub.subject)) continue;
     const late = p.until && (yield* step(`late-${i}`, { returns: Schema.Boolean },
       Effect.sync(() => Date.now() >= Date.parse(p.until!))));
+    const whole = takeWake(handled, wakeIn);
+    if (late && whole.real) { // runs end in another order than their events come, so one from after the deadline hides none behind it
+      const before = whole.fresh.filter((e) => inTime(e.occurredAt, p.until));
+      succeeded.push(...succeededRunsOf(before, commit, publishers));
+      lateFailures.push(...failedRunsOf(before, commit, publishers));
+    }
     const { part: t, gap: cutoff } = segmentAtCutoff(handled, wakeIn, late ? p.until : undefined);
     // Process the confirmed prefix, but never advance past its first gap.
     if (cutoff) yield* monitorNote("cutoff-gap-" + i, cutoff);
@@ -856,9 +864,9 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
         }
       }
     }
-    if (!found && t.real && publishers.length) {
+    if (!found && !late && t.real && publishers.length) {
       succeeded.push(...succeededRunsOf(t.fresh, commit, publishers));
-      if (!late) for (const failed of failedRunsOf(t.fresh, commit, publishers)) yield* tellFailed(failed); // the last look finds it otherwise
+      for (const failed of failedRunsOf(t.fresh, commit, publishers)) yield* tellFailed(failed);
     }
     if (found) yield* situation("working", "Recording the release");
     if (t.ack) {
@@ -906,4 +914,4 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   return record;
 });
 
-export const awaitReleaseV36 = workflow(NAME, { version: 36, payload: Payload, onEnd }, body);
+export const awaitReleaseV37 = workflow(NAME, { version: 37, payload: Payload, onEnd }, body);

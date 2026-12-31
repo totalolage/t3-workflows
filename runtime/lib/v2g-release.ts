@@ -79,18 +79,20 @@ export const matchingTag = (version: string, names: ReadonlyArray<string>) => na
 
 // How a run ends that published nothing and should have. A skipped or neutral one had nothing to publish.
 export const publishFailed = (conclusion: unknown) => typeof conclusion === "string" && !["success", "skipped", "neutral"].includes(conclusion);
-type Attempt = { readonly id: number; readonly attempt: number; readonly workflow: string };
-// Whether `made`, a successful attempt, came after the failed one: a later attempt of its run or a newer run.
-export const madeUpFor = (failed: Attempt, made: Attempt) => made.workflow === failed.workflow && (made.id > failed.id || (made.id === failed.id && made.attempt > failed.attempt));
-// The finished runs of these workflows for exactly this commit among the events of one wake. The selectors of a subscription can be changed.
+// `at`: when it ended.
+type Ended = { readonly workflow: string; readonly at: string };
+// Whether `made`, a successful attempt, ended after the failed one. The numbers of the runs do not tell: an older run can be started again.
+export const madeUpFor = (failed: Ended, made: Ended) => made.workflow === failed.workflow && Date.parse(made.at) > Date.parse(failed.at);
+// The finished runs of these workflows for this commit among the events of one wake. The events name it in full and in lower case, the caller perhaps
+// not. The selectors of a subscription can be changed.
 const finishedRuns = (events: ReadonlyArray<WakeEventLike & { link?: string | null }>, commit: string, workflows: ReadonlyArray<string>, counts: (conclusion: unknown) => boolean) => events
-  .filter((e) => e.type === "workflow.completed" && pl(e).sha === commit && workflows.includes(String(pl(e).workflow)) && counts(pl(e).conclusion))
-  .map((e) => ({ e, x: pl(e), id: Number(pl(e).runId), attempt: Number(pl(e).attempt), workflow: String(pl(e).workflow) }));
-export const succeededRunsOf = (events: ReadonlyArray<WakeEventLike>, commit: string, workflows: ReadonlyArray<string>): Attempt[] =>
-  finishedRuns(events, commit, workflows, (c) => c === "success").map(({ id, attempt, workflow }) => ({ id, attempt, workflow }));
+  .filter((e) => e.type === "workflow.completed" && String(pl(e).sha).startsWith(commit.toLowerCase()) && workflows.includes(String(pl(e).workflow)) && counts(pl(e).conclusion))
+  .map((e) => ({ e, x: pl(e), id: Number(pl(e).runId), attempt: Number(pl(e).attempt), workflow: String(pl(e).workflow), at: e.occurredAt ?? "" }));
+export const succeededRunsOf = (events: ReadonlyArray<WakeEventLike>, commit: string, workflows: ReadonlyArray<string>): Ended[] =>
+  finishedRuns(events, commit, workflows, (c) => c === "success").map(({ workflow, at }) => ({ workflow, at }));
 export const failedRunsOf = (events: ReadonlyArray<WakeEventLike & { link?: string | null }>, commit: string, workflows: ReadonlyArray<string>) =>
   finishedRuns(events, commit, workflows, publishFailed)
-    .map(({ e, x, id, attempt, workflow }) => ({ id, attempt, workflow, number: Number(x.runNumber), name: String(x.name), conclusion: String(x.conclusion), link: str(x.url) ?? e.link ?? "" }));
+    .map(({ e, x, id, attempt, workflow, at }) => ({ id, attempt, workflow, at, number: Number(x.runNumber), name: String(x.name), conclusion: String(x.conclusion), link: str(x.url) ?? e.link ?? "" }));
 
 // A name list of a Jira field as the connector prints it ("v1.2.3" or "v1.2.3, v2.0.0"); null and "" are empty.
 const names = (x: unknown): string[] =>

@@ -551,8 +551,8 @@ test("pr: a person's pause stops the reading, a cancel ends the run without a wa
 const crashes = [["release", () => ({ gh: github({ pull: t => t < 2 * H ? { state: "OPEN" } : merged, tags: t => t > 5 * H ? [["v1.2.3", 9, true]] : [] }), setup: crowded(), wakes: [] })],
   ["publish-failed-9-1,publish-failed-9-2,tag-without-release,release", () => ({ named: true, gh: github({ ...PUBLISHES, pull: t => t < 2 * H ? { state: "OPEN" } : merged, runs: () => [run({ id: 9 })] }), setup: () => {},
     wakes: [[3 * H, finished(1, { attempt: 2 }, "sub_2")], [4 * H, wake(2, "tag.created", { payload: { name: "v1.2.3" } }, "sub_2")], [8 * H, wake(3, "release.published", { payload: { tag: "v1.2.3" } }, "sub_2")]] })],
-  // Two failures that only the last look shows, after a late event.
-  ["publish-failed-8-1,publish-failed-9-1,gave-up", () => {
+  // The last look shows two failures. A third, a repeated attempt, is known only from an event after the deadline.
+  ["publish-failed-8-1,publish-failed-9-1,publish-failed-9-2,gave-up", () => {
     const parts = [finished(1, {}, "sub_2"), finished(2, { attempt: 2 }, "sub_2"), finished(3, { sha: OLD }, "sub_2")];
     parts.forEach((w, i) => { w.events[0].occurredAt = at(i < 2 ? 3 * H : 4 * H + 100); });
     return { named: true, until: until(4), gh: github({ ...PUBLISHES, pull: t => t < 2 * H ? { state: "OPEN" } : merged, runs: t => t > 4 * H - MIN ? [run({ id: 8, to: 1 }), run({ id: 9, to: 1 })] : [] }), setup: () => {}, wakes: [[4 * H + 200, { ...parts[0], events: parts.flatMap(w => w.events), through: 3 }]] };
@@ -849,8 +849,8 @@ const run = ({ id = 1, attempt = 1, workflow = "release.yml", name = "Release", 
 const unreadable = text => text.includes("releases?per_page") || text.includes("release(tagName:");
 const NAMED = { ...BARE, workflows: ["release.yml"] };
 const PUBLISHES = { published: () => [["v1.2.2", -29 * H, OLD]], contains: ref => ref !== "v1.2.2" };
-const finished = (number, { attempt = 1, sha = COMMIT, conclusion = "failure", runId = 9, workflow = "release.yml" } = {}, sub) => wake(number, "workflow.completed",
-  { payload: { workflow, name: "Release", runId, attempt, runNumber: 40, branch: "main", sha, event: "push", url: `https://example.test/runs/${runId}`, conclusion } }, sub);
+const finished = (number, { attempt = 1, sha = COMMIT, conclusion = "failure", runId = 9, workflow = "release.yml", to = number } = {}, sub) => wake(number, "workflow.completed",
+  { occurredAt: at(to), payload: { workflow, name: "Release", runId, attempt, runNumber: 40, branch: "main", sha, event: "push", url: `https://example.test/runs/${runId}`, conclusion } }, sub);
 const shipped = (number, tag = "v1.2.3") => wake(number, "release.published", { payload: { tag } });
 const events = x => x.wakes.map(w => w.event);
 
@@ -1189,7 +1189,7 @@ test("7a: a run that had failed before the start counts, also with a short commi
   assert.deepEqual(events(x), ["publish-failed-9-1", "gave-up"]);
   assert.equal(reads.runs, 3, "one at the start, one after the first poll of the connector and one at the deadline");
   // A newer run, one still going and one that failed for another workflow say nothing.
-  for (const mine of [[run({ id: 9 }), run({ id: 10, conclusion: "success" })], [run({ id: 9, attempt: 2, status: "in_progress", conclusion: null })], [run({ workflow: "tests.yml", name: "Publish tests" })]])
+  for (const mine of [[run({ id: 9 }), run({ id: 10, conclusion: "success", to: 2 })], [run({ id: 9, attempt: 2, status: "in_progress", conclusion: null })], [run({ workflow: "tests.yml", name: "Publish tests" })]])
     assert.deepEqual(events(await go({ ...NAMED, until: until(3) }, { gh: github({ ...PUBLISHES, runs: () => mine }) })), ["gave-up"]);
 });
 
@@ -1287,15 +1287,35 @@ test("7a: at the deadline only the last look tells of a failure, and not of one 
   assert.deepEqual(await said([failure, run({ id: 10, ...success })]), ["gave-up"]);
   assert.deepEqual(await said([run({ id: 9, attempt: 2, ...success })]), ["gave-up"]);
   // An older success and one of another workflow make up for nothing.
-  assert.deepEqual(await said([run({ id: 8, ...success }), failure, run({ id: 11, workflow: "tests.yml", ...success })]), ["publish-failed-9-1", "gave-up"]);
+  assert.deepEqual(await said([run({ id: 8, ...success, to: MIN }), failure, run({ id: 11, workflow: "tests.yml", ...success })]), ["publish-failed-9-1", "gave-up"]);
+});
+
+test("7a: a failure that is reported only after the deadline is told, whatever the last look shows", async () => {
+  const D = 4 * MIN, failed = finished(1, { to: 2 * MIN }), wakes = [[D + 100, failed]], again = [run({ id: 9, attempt: 2, status: "in_progress", conclusion: null })];
+  const said = (gh, options = {}) => go({ ...NAMED, until: at(D) }, { gh: github({ ...PUBLISHES, ...gh }), wakes, ...options });
+  const pause = world => { const exec = world.exec; world.exec = (cmd, args) => { if (world.subs[0]) world.subs[0].state = { _tag: "Paused", reason: { _tag: "Actor", actor: { _tag: "You" } } }; return exec(cmd, args); }; };
+  const undated = { ...failed, events: [...failed.events, ...finished(2, { sha: OLD, to: D + 100 }).events], through: 2 };
+  for (const x of [await said({ runs: t => t > MIN ? again : [] }), await said({ down: text => /\/runs\?/.test(text) && elapsed() > MIN }), await said({}, { setup: pause }), await said({}, { wakes: [[D + 100, undated]] })]) {
+    assert.deepEqual(events(x), ["publish-failed-9-1", "gave-up"]);
+    assert.match(x.wakes[0].text, /reached its deadline and ends now/);
+  }
+  // Events come in another order than the runs ended, so one from after the deadline can stand before or between them.
+  const batch = (...parts) => [[D + 100, { ...failed, events: parts.flatMap((w, i) => w.events.map(e => ({ ...e, number: i + 1 }))), through: parts.length }]];
+  const after = finished(1, { runId: 20, sha: OLD, to: D }), tooLate = finished(1, { runId: 21, to: D + 1 }), success = finished(1, { runId: 10, conclusion: "success", to: 3 * MIN });
+  const dark = { down: text => /\/runs\?/.test(text) && elapsed() > MIN };
+  for (const [parts, told] of [[[after, failed], true], [[failed, after], true], [[failed, after, success], false], [[after, success, failed], false], [[tooLate, after], false]])
+    assert.deepEqual(events(await said(dark, { wakes: batch(...parts) })), [...(told ? ["publish-failed-9-1"] : []), "gave-up"]);
+  assert.deepEqual(events(await said(dark, { wakes: batch(after, failed).map(([ms, w]) => [ms, { ...w, source: "manual" }]) })), ["gave-up"]);
+  // Unless its success is reported as well before the end.
+  const made = finished(2, { attempt: 2, conclusion: "success", to: 3 * MIN });
+  assert.deepEqual(events(await said({}, { wakes: [...wakes, [D + 200, made]] })), ["gave-up"]);
 });
 
 test("7a: a failure that arrives after its successful retry was seen is not told, whatever showed the retry", async () => {
-  const D = 4 * MIN, success = { attempt: 2, conclusion: "success" }, first = finished(1);
-  first.events[0].occurredAt = at(MIN);
+  const D = 4 * MIN, success = { attempt: 2, conclusion: "success", to: 1.5 * MIN }, first = finished(1, { to: MIN });
   // A look at the runs, or an earlier event, showed the success.
-  const looked = await go({ ...NAMED, until: until(2) }, { wakes: [[H, finished(1)]], gh: github({ ...PUBLISHES, runs: () => [run({ id: 9, ...success })] }) });
-  const event = await go({ ...NAMED, until: until(4) }, { wakes: [[H, finished(1, success)], [2 * H, finished(2)]], gh: github(PUBLISHES) });
+  const looked = await go({ ...NAMED, until: until(2) }, { wakes: [[H, first]], gh: github({ ...PUBLISHES, runs: () => [run({ id: 9, ...success })] }) });
+  const event = await go({ ...NAMED, until: until(4) }, { wakes: [[H, finished(1, success)], [2 * H, finished(2, { to: MIN })]], gh: github(PUBLISHES) });
   assert.deepEqual([events(looked), events(event)], [["gave-up"], ["gave-up"]]);
   // It stays known when a later look shows only the third attempt.
   const third = await go({ ...NAMED, until: at(D) }, { wakes: [[D + 200, first]], gh: github({ ...PUBLISHES, runs: t => [t < 2 * MIN ? run({ id: 9, ...success }) : run({ id: 9, attempt: 3, to: 3 * MIN })] }) });
@@ -1350,7 +1370,7 @@ test("7a: every failed attempt counts, also when two are read together, unless a
   assert.deepEqual(await said({}, [[H, together({}, { runId: 10 })]]), ["publish-failed-9-1", "publish-failed-10-1", "gave-up"]);
   assert.deepEqual(await said({}, [[H, together({}, { runId: 10, conclusion: "success" }, { runId: 11 })]]), ["publish-failed-11-1", "gave-up"]);
   assert.deepEqual(await said({}, [[H, together({ conclusion: "success" }, { attempt: 2 })]]), ["publish-failed-9-2", "gave-up"]);
-  assert.deepEqual(await said({ runs: () => [run({ id: 9 }), run({ id: 8 }), run({ id: 7, conclusion: "success" }), run({ id: 6 })] }), ["publish-failed-8-1", "publish-failed-9-1", "gave-up"]);
+  assert.deepEqual(await said({ runs: () => [run({ id: 9, to: 3 }), run({ id: 8, to: 3 }), run({ id: 7, conclusion: "success", to: 2 }), run({ id: 6 })] }), ["publish-failed-8-1", "publish-failed-9-1", "gave-up"]);
 });
 
 test("7a: other commits, skipped runs, hand-sent events and an attempt that was already repeated wake nobody", async () => {
@@ -1413,6 +1433,29 @@ test("7b: a short commit that cannot be read in full is said, and read again", a
   for (const sha of [short.sha, COMMIT.toUpperCase()]) {
     const x = await go({ ...short, sha }, { gh: github(PUBLISHES), wakes: [[H, finished(1)]] });
     assert.deepEqual([events(x), toldAt(x)], [["publish-failed-9-1", "gave-up"], H]);
+  }
+});
+
+test("7b: an attempt that failed while a short or upper-case commit cannot be read in full is told at once", async () => {
+  const down = text => /\/runs\?|\.\.\. on Commit/.test(text) && elapsed() < 4 * H, runs = () => [run({ id: 9, attempt: 2, status: "in_progress", conclusion: null })];
+  for (const sha of [COMMIT.slice(0, 9), COMMIT.slice(0, 9).toUpperCase(), COMMIT.toUpperCase(), COMMIT]) {
+    const x = await go({ ...NAMED, sha, until: until(9) }, { gh: github({ ...PUBLISHES, runs, down }), wakes: [[H, finished(1, { sha: OLD, runId: 8 })], [2 * H, finished(2)]] });
+    assert.deepEqual([events(x), toldAt(x)], [["publish-failed-9-1", "gave-up"], 2 * H], sha);
+  }
+});
+
+test("7b: an older run that is started again and fails after a newer one succeeded is told", async () => {
+  const success = { conclusion: "success", to: H }, again = { attempt: 2, to: 2 * H };
+  const wakes = [[H, finished(1, { runId: 10, ...success })], [2 * H, finished(2, again)]];
+  const event = await go({ ...NAMED, until: until(4) }, { gh: github(PUBLISHES), wakes });
+  const looked = await go({ ...NAMED, until: until(4) }, { gh: github({ ...PUBLISHES, runs: t => t < 3 * H ? [] : [run({ id: 10, ...success }), run({ id: 9, ...again })] }) });
+  const order = await go({ ...NAMED, until: until(4) }, { gh: github(PUBLISHES), wakes: [[3 * H, { ...wakes[0][1], events: wakes.flatMap(([, w]) => w.events), through: 2 }]] });
+  assert.deepEqual([event, looked, order].map(events), Array(3).fill(["publish-failed-9-2", "gave-up"]));
+  // An end in the same second, or one without a time, proves no later success.
+  for (const timed of [true, false]) {
+    const same = [finished(1, { runId: 10, conclusion: "success", to: again.to }), finished(2, again)];
+    if (!timed) delete same[0].events[0].occurredAt;
+    assert.deepEqual(events(await go({ ...NAMED, until: until(4) }, { gh: github(PUBLISHES), wakes: same.map((w, i) => [(2 + i) * H, w]) })), ["publish-failed-9-2", "gave-up"]);
   }
 });
 

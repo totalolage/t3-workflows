@@ -127,21 +127,21 @@ const commitNamed = (repo: string, sha: string) => Effect.gen(function* () {
 // The failed runs of these workflows for the commit, and in `made` the successful ones, which can have made up for a failure.
 // The connector tells nothing about a run that was over before its first poll. Only the newest attempt of a run counts: whoever repeated an
 // earlier one had seen it. With `until`, neither a failure nor a success after it counts.
-export const FailedRun = Schema.Struct({ id: Schema.Number, attempt: Schema.Number, workflow: Schema.String, number: Schema.Number, name: Schema.String, conclusion: Schema.String, link: Schema.String });
-export const FailedRuns = Schema.Struct({ commit: Schema.String, failed: Schema.Array(FailedRun), made: Schema.Array(Schema.Struct({ id: Schema.Number, attempt: Schema.Number, workflow: Schema.String })) });
+export const FailedRun = Schema.Struct({ id: Schema.Number, attempt: Schema.Number, workflow: Schema.String, at: Schema.String, number: Schema.Number, name: Schema.String, conclusion: Schema.String, link: Schema.String });
+export const FailedRuns = Schema.Struct({ commit: Schema.String, failed: Schema.Array(FailedRun), made: Schema.Array(Schema.Struct({ workflow: Schema.String, at: Schema.String })) });
 export const failedRuns = (repo: string, sha: string, workflows: ReadonlyArray<string>, until?: string) => Effect.gen(function* () {
   const commit = /^[0-9a-f]{40}$/.test(sha) ? sha : yield* commitNamed(repo, sha);
   const runs: any[] = [];
   for (const workflow of workflows) {
     for (const run of yield* runsOf(repo, workflow, commit)) {
-      if (inTime(run.updated_at, until)) runs.push({ ...run, attempt: { id: run.id, attempt: run.run_attempt ?? 1, workflow } });
+      if (inTime(run.updated_at, until)) runs.push({ ...run, ended: { workflow, at: String(run.updated_at) } });
     }
   }
   return {
     commit,
-    made: runs.filter((run) => run.conclusion === "success").map((run) => run.attempt),
+    made: runs.filter((run) => run.conclusion === "success").map((run) => run.ended),
     failed: runs.filter((run) => publishFailed(run.conclusion)).sort((a, b) => a.id - b.id)
-      .map((run) => ({ ...run.attempt, number: run.run_number, name: String(run.name ?? run.attempt.workflow), conclusion: String(run.conclusion), link: String(run.html_url) })),
+      .map((run) => ({ ...run.ended, id: run.id, attempt: run.run_attempt ?? 1, number: run.run_number, name: String(run.name ?? run.ended.workflow), conclusion: String(run.conclusion), link: String(run.html_url) })),
   };
 });
 
