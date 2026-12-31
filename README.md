@@ -191,6 +191,8 @@ Use the returned `step` for reconnecting reads and `agent` for guarded work. A r
 
 Each completed `status/<slug>` is a full `t3wf/status` v1 snapshot. Read the latest in journal order. It includes `about`, `now`, `at` and `state` (`working`, `waiting`, `blocked` or `done`). Reserve `blocked` for work requiring outside help. Keep identifiers, message contents, log output and hashes out of display text. A fact's `ok` is `null` when unknown or neutral. Omitted facts and watches clear previous ones.
 
+Pass `needsPerson: true` while the run waits for something that only the person it belongs to can do and no question about it is open, such as marking a draft ready. The record has the field only then. Leave it out when somebody else is awaited. A usage limit or an outage in between takes it out by itself and brings it back.
+
 Include `watch` only after confirming the subscription channel. `monitorOnly` joins a pure watch to the subscription row. Enable `controls` only when the workflow honours pause, resume and cancel. Set `cancelStopsRun` when cancellation ends monitoring. The frontend gives native decisions, pauses, errors and terminal state priority, including when a forced stop prevents a final record. An ended run has no controls.
 
 Keep durable evidence in notes, such as a release link, coverage gap or handoff. Preserve records used for routing, including the `original-owner` step of a shared conversation. A status change alone should never fill the reports inbox. Every note states `inbox`. Use `true` only when a person has to act or asked for that result, and `false` to keep it in the run's history. Write it with `noteText`: a first line of at most 80 characters that says what happened or what to do, then short details.

@@ -149,3 +149,41 @@ test("labels and refs cannot display raw run or subscription identifiers", async
   ],watch:{...watch,channel}}).run();
   assert.equal(used.length,1);
 });
+
+test("needsPerson is on record only while it is true, and any other status looks as before", async()=>{
+  reset();
+  const status=createStatus("PR #1");
+  await status("waiting","Waiting for you",{facts,watch,needsPerson:true}).run();
+  await status("waiting","Waiting for you",{facts,watch,needsPerson:true}).run();
+  await status("waiting","Waiting for you",{facts,watch,needsPerson:false}).run();
+  await status("waiting","Waiting for you",{facts,watch}).run();
+  await status("waiting","Waiting for a review",{facts,watch,needsPerson:undefined}).run();
+  assert.deepEqual(used,["status/1","status/2","status/3"]);
+  assert.equal(journal.get("status/1").needsPerson,true);
+  assert.deepEqual(Object.entries(journal.get("status/2")),Object.entries({
+    schema:"t3wf/status",v:1,about:"PR #1",now:"Waiting for you",state:"waiting",facts,watch,at:new Date(now).toISOString()}));
+  assert.ok(!("needsPerson" in journal.get("status/3")));
+});
+
+test("a retry needs nobody, and the phase it interrupted needs its person again", async()=>{
+  reset();
+  async function run(){
+    const status=createStatus("PR #1");
+    await status("waiting","Waiting for you",{facts,watch,needsPerson:true}).run();
+    await status.hold("Waiting for quota").run();
+    await status.hold("Waiting for the connection to recover").run();
+    await status.restore().run();
+    await status.hold("Waiting for quota").run();
+    await status("working","Merging").run();
+    await status.restore().run();
+  }
+  await run();
+  assert.deepEqual([...journal.values()].map(x=>[x.now,x.needsPerson]),[["Waiting for you",true],["Waiting for quota",undefined],
+    ["Waiting for the connection to recover",undefined],["Waiting for you",true],["Waiting for quota",undefined],["Merging",undefined]]);
+  assert.ok(!("needsPerson" in journal.get("status/2")));
+  assert.deepEqual(journal.get("status/2").facts,facts);
+  const before=structuredClone([...journal]);
+  used=[];
+  await run();
+  assert.deepEqual([...journal],before);
+});

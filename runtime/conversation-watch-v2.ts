@@ -99,7 +99,7 @@ const routes = (id: string) => Effect.gen(function* () {
 // Older parents reference this name. Keep the name closed to new requests while
 // their original, version-pinned handlers drain on online installations.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 35, payload: Schema.Struct({}),
+  version: 37, payload: Schema.Struct({}),
 }, Effect.fn(function* () {
   const status = createStatus("Conversation watch");
   yield* status("done", "Incoming messages no longer create reminders");
@@ -583,6 +583,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV48 = workflow(NAME, {
-  version: 48, payload: Payload, onEnd,
+export const conversationWatchV50 = workflow(NAME, {
+  version: 50, payload: Payload, onEnd,
 }, body);
