@@ -100,7 +100,7 @@ def highest(records) -> dict[str, int]:
 
 
 def advance(current: dict, candidate: dict, retained: list[dict], retired=frozenset(),
-            past: dict[str, int] | None = None) -> tuple[dict, list[dict]]:
+            past=None) -> tuple[dict, list[dict]]:
     """Plan activation of candidate, returning (new_current, new_retained).
 
     A file unchanged apart from its source keeps its current record. Any other

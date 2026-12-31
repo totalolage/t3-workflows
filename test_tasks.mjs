@@ -388,6 +388,38 @@ else:
     assert.equal(result.status, 0, result.stderr);
   });
 
+  test("recorder sees a Python probe that a class keeps as an attribute", t => {
+    const { run, put } = recorded(t, "", "python3.15 -B test.py");
+    put("test.py", `
+import os
+class Files:
+    stat = os.stat
+Files().stat("fixture.txt")
+`);
+    const result = run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /undeclared input fixture.txt/);
+  });
+
+  test("recorder sees the paths that pathlib checks, lists and opens", t => {
+    const { run, put } = recorded(t, "", "python3.15 -B test.py");
+    put("listed/file", "");
+    put("test.py", `
+import os
+from pathlib import Path
+Path("fixture.txt").exists()
+Path("missing.txt").is_file()
+os.listdir(Path("listed"))
+os.close(os.open(Path("opened.txt"), os.O_RDONLY))
+`);
+    put("opened.txt", "");
+    const result = run();
+    assert.equal(result.status, 1, result.stderr);
+    for (const path of ["fixture.txt", "missing.txt", "listed/**", "opened.txt"]) {
+      assert.ok(result.stderr.includes("undeclared input " + path), result.stderr);
+    }
+  });
+
   test("recorder lifetime keeps successful parallel, nonzero and signalled children distinct", t => {
     const { run } = recorded(t, `
       import cp from "node:child_process";

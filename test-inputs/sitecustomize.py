@@ -11,7 +11,7 @@ seen = set()
 
 
 def observe(path, listing=False):
-    if not isinstance(path, (str, bytes)):
+    if not isinstance(path, (str, bytes, os.PathLike)):
         return
     path = os.fsdecode(path)
     if path.startswith("<"):
@@ -46,12 +46,14 @@ def audit(event, args):
     observe("." if args[0] is None else args[0], event != "open")
 
 
-def probe(fn):
-    def checked(path, *args, **kwargs):
+class Probe:
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __call__(self, path, *args, **kwargs):
         if kwargs.get("dir_fd") is None:
             observe(path)
-        return fn(path, *args, **kwargs)
-    return checked
+        return self.fn(path, *args, **kwargs)
 
 
 def launch(self, args, *rest, **kwargs):
@@ -111,5 +113,5 @@ subprocess.Popen.__init__ = launch
 subprocess.Popen.wait = wait
 sys.addaudithook(audit)
 for key in ("stat", "lstat", "access", "readlink"):
-    setattr(os, key, probe(getattr(os, key)))
+    setattr(os, key, Probe(getattr(os, key)))
 record(f"@ready {os.environ.pop('SUITE_ID', '-')} {os.getpid()}")
