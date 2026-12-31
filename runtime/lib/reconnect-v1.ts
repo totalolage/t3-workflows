@@ -134,7 +134,7 @@ export function reconnectingSteps(host: typeof T3, status?: StatusReporter) {
           delay = Math.min(delay, yield* remaining(key + "/remaining"));
           if (!(delay > 0)) return yield* expire();
         }
-        if (status) yield* status.hold(why === "busy" ? "Waiting until T3's records can be read" : "Waiting for the connection to recover");
+        if (status) yield* status.hold(why === "busy" ? "Waiting until T3's records can be read" : "Waiting for the connection to recover", { waitsFor: "machine" });
         yield* host.sleep("offline/" + (n + 1) + "/" + name, Duration.millis(delay));
       }
     });

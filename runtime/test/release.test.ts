@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { carriesFix, classify, globMatches, matchingTag, planSubscription, tagMatchesVersion, versionToken } from "../lib/v2g-release.ts";
+import { carriesFix, classify, globMatches, matchingTag, planSubscription, sameKind, tagMatchesVersion, versionToken } from "../lib/v2g-release.ts";
 
 const ev = (type: string, payload: Record<string, unknown>) => ({ number: 1, type, payload });
 
@@ -91,4 +91,11 @@ test("carriesFix: behind and identical contain the sha; ahead and diverged do no
 test("globMatches follows the connector: * is any run, ? is one character, the rest is literal", () => {
   for (const [glob, name] of [["*", "release/1.2"], ["v42.7?.?", "v42.74.0"], ["release/*", "release/4/x"]]) assert.equal(globMatches(glob, name), true, glob);
   for (const [glob, name] of [["v1.*", "v11.0"], ["v42.7?.?", "v42.7.0"], ["v1", "v1.0"]]) assert.equal(globMatches(glob, name), false, glob);
+});
+
+test("sameKind: only the numbers from the version on may differ, the rest of the name has to match", () => {
+  for (const [a, b] of [["v1.2.3", "v2.0.10"], ["kit2-v1.0", "kit2-v0.9"], ["pkg@1.2.3", "pkg@1.10.0"], ["4.1.0", "3.9.1"], ["v1.2.3-rc.1", "v1.2.4-rc.12"], ["v1", "v22"], ["release-2026.1", "release-2025.12"],
+    ["kit-1-v1.0", "kit-1-v7.2"], ["@s/kit2@v1.2.0", "@s/kit2@v1.0.0"], ["app-v2-1.2.3", "app-v2-1.3.0"], ["v1.2.3-rc.1.2", "v2.0.0-rc.3.4"], ["nightly", "nightly"]]) assert.ok(sameKind(a, b), `${a} ${b}`);
+  for (const [a, b] of [["v1.2.3", "vendor-v1.2.2"], ["kit2-v1.0", "kit1-v1.0"], ["kit-2-v1.2.3", "kit-1-v1.2.2"], ["v1.2.3", "x1.2.3"], ["4.1.0", "v4.1.0"], ["lib64-1.0", "lib32-1.0"], ["app-v2-1.0", "app-v3-1.0"],
+    ["v1.2.3", "v1.2.3-rc.1"], ["backup-1", "backup-2"], ["py3.11-v1.0", "py3.12-v1.0"], ["v1.2.3", "v1.2.#"], ["v1.2.3", "v1.2.*"]]) assert.ok(!sameKind(a, b), `${a} ${b}`);
 });

@@ -21,7 +21,7 @@ const Reading = Schema.Struct({
 const inventory = () => Effect.tryPromise({ try: () => activeOperations(), catch: () => new Error("Cannot read local workflow progress") });
 const on = () => Effect.map(enabled.get, v => Option.isSome(v) && v.value);
 
-export const check = workflow("operation-check", { version: 20, payload: Target }, Effect.fn(function* (p: typeof Target.Type) {
+export const check = workflow("operation-check", { version: 23, payload: Target }, Effect.fn(function* (p: typeof Target.Type) {
   const state = store.entry("operation-watch/sample/" + p.id, State);
   const reading = yield* step("observe", { returns: Schema.NullOr(Reading) }, Effect.gen(function* () {
     if (!(yield* on())) return null;
@@ -80,7 +80,7 @@ const tellRelease = Effect.gen(function* () {
 });
 
 export const clock = workflow("operation-watch", {
-  version: 20, concurrency: 1, payload: Tick, triggers: [every("5 minutes")],
+  version: 23, concurrency: 1, payload: Tick, triggers: [every("5 minutes")],
 }, Effect.fn(function* () {
   // A check that fails says nothing and is tried again at the next tick.
   yield* step.try("host", { returns: Schema.NullOr(Schema.String) }, Effect.orElseSucceed(tellRelease, () => null));

@@ -1,4 +1,5 @@
-// Wakes the owner thread once when the release is found, or once when the watch gives up without it.
+// Wakes the owner thread once when the release is found, or once when the watch gives up without it. With a known commit also once when
+// its tag stays without a release.
 // Plans, heads-ups, recovering gaps and a person's cancel stay quiet notes.
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
@@ -22,7 +23,7 @@ import { wakeOwner } from "./lib/owner-wake-v1.ts";
 //     for a repo without GitHub releases. There, for kind "jira", a successful GitHub deployment to
 //     `production` that contains the commit counts, now and every hour. A tag alone never does.
 //   - for kind "repo" with a sha and no GitHub release that matches, the oldest matching tag with the commit (lib/release-tags-v1.ts).
-//     Where matching GitHub releases exist and none has the commit, an older tag without a release is not looked at.
+//     Where tags of its kind (sameKind) get GitHub releases, it waits for its release like a new one (below).
 //   - for kind "jira" without a sha, the fixVersions the connector read as its baseline count as planned.
 //   - for kind "repo" without a sha, the tag of one exact version. Existing matches of a glob do not count.
 //   A check that fails is repeated every hour. What this cannot establish is said in the announce note.
@@ -37,6 +38,9 @@ import { wakeOwner } from "./lib/owner-wake-v1.ts";
 //   - `branches` (globs): branch.created and branch.moved. With `sha`, a tag, release or branch head counts only when it
 //     contains that commit (gh compare). Tags and releases are watched with `pattern`, or, without `branches`, with `sha`.
 //   workflow.started on `workflows` is passed on as an early heads-up.
+//   With a sha, a tag ends the watch only where tags of its kind get no GitHub releases. Elsewhere the release has to follow. When it has not
+//   after TAG_GRACE, the owner hears once of the tag without a release, and the watch goes on.
+//   A look at tags and releases of which one read fails counts as not made: it says nothing, and is made again.
 //   With a sha, when more tags match than the connector can list, the watch goes on without them and code looks at the newest tags on
 //   a timer, and once more at the deadline.
 // `pr` instead of `sha` (kind "repo"): first waits until that pull request merges (lib/pr-merge-v1.ts), then goes on with the merge
@@ -57,7 +61,7 @@ import { acceptsWake, segmentAtCutoff } from "./lib/v2h-pure.ts";
 import { acknowledge, checkBacklog, persistBatch, releaseEvidence } from "./lib/pending-v1.ts";
 import { classify, globMatches, planSubscription, versionToken } from "./lib/v2g-release.ts";
 import { followPull, pullProblem, pullUrl, TROUBLE } from "./lib/pr-merge-v1.ts";
-import { TagLook, tagWith, tooManyTags, withoutTags } from "./lib/release-tags-v1.ts";
+import { inTime, releaseOfTag, releasesOf, TagLook, TagRelease, tagWith, tooManyTags, withoutTags } from "./lib/release-tags-v1.ts";
 import { claimLeaseStrict } from "./lib/lease-strict.ts";
 import { guardSubscribe, pullBacklog, recordCancel, upkeepRelease } from "./lib/ml2-xng.ts";
 import { actionBy, backlogRange, isBacklog, isCancelled, isHeld, isLifecycle, isStalled, RESUMED, stopWho, whoText } from "./lib/ml2-pure.ts";
@@ -69,6 +73,7 @@ const NAME = "await-release";
 const MAX_WAKES = 2000;
 const HOUR = 3_600_000;
 const FIRST_LOOK = 5 * 60_000; // the connector's first poll is over by then
+const TAG_GRACE = 2 * HOUR; // how long a tag may wait for its release before the owner hears of it
 const TAG_DAYS = 180; // how long the timer looks at tags, once an hour and after two weeks every six hours
 const CUTOFF = "The deadline passed, and some late events could not be dated. A release may have been missed, so check whether it is out.";
 const ENDED_WITH_GAP = "Watch ended; releases may be missing";
@@ -138,6 +143,7 @@ const lines = (out: string) => out.split("\n").map((l) => l.trim()).filter(Boole
 const Existing = Schema.Struct({
   basis: Schema.Literals(["release", "deployment", "tag", "none"]), version: Schema.NullOr(Schema.String), link: Schema.NullOr(Schema.String),
   limit: Schema.optional(Schema.NullOr(Schema.String)),
+  tag: Schema.optional(Schema.NullOr(Schema.String)), // it has the commit, but no release yet
 });
 const productionDeployment = (repo: string, sha: string) =>
   Effect.gen(function* () {
@@ -153,22 +159,43 @@ const productionDeployment = (repo: string, sha: string) =>
     }
     return { basis: "deployment" as const, version: null, link: null };
   });
-const alreadyReleased = (p: Payload) =>
+// `known`: tags that had the commit. They can have been moved or deleted since.
+// A read that fails, fails the look as a whole: nothing of it counts, and it is made again.
+const alreadyReleased = (p: Payload, known: ReadonlySet<string> = new Set()) =>
   Effect.gen(function* () {
     // One pinned version: its tag is the release, as it is for a new event.
     if (!p.sha) return { basis: "release" as const, version: (yield* refExists(p.repo!, "tag", p.pattern!)).carries ? p.pattern! : null, link: releaseLink(p.repo!, p.pattern!) };
-    const releases = lines(yield* exec(GH, ["api", `repos/${p.repo}/releases?per_page=100`, "--jq", ".[] | select(.draft | not) | [.tag_name, .html_url] | @tsv"]));
-    if (!releases.length && p.kind === "jira") return yield* productionDeployment(p.repo!, p.sha!);
-    const matching = releases.filter((l) => globMatches(p.pattern ?? "*", l.split("\t")[0]));
-    if (!matching.length && p.kind === "repo") {
-      const { tag, limit } = yield* tagWith(p.repo!, p.sha, p.pattern);
-      return { basis: "tag" as const, version: tag, link: tag && releaseLink(p.repo!, tag), limit };
+    if (p.kind === "jira") {
+      const releases = lines(yield* exec(GH, ["api", `repos/${p.repo}/releases?per_page=100`, "--jq", ".[] | select(.draft | not) | [.tag_name, .html_url] | @tsv"]));
+      if (!releases.length) return yield* productionDeployment(p.repo!, p.sha!);
+      for (const [tag, link] of releases.map((l) => l.split("\t")).filter(([name]) => globMatches(p.pattern ?? "*", name)).slice(0, 5)) {
+        if ((yield* containsFix(p.repo!, tag, p.sha!)).carries) return { basis: "release" as const, version: tag, link: link ?? releaseLink(p.repo!, tag) };
+      }
+      return { basis: "release" as const, version: null, link: null };
     }
-    for (const row of matching.slice(0, 5)) {
-      const [tag, link] = row.split("\t");
-      if ((yield* containsFix(p.repo!, tag, p.sha!)).carries) return { basis: "release" as const, version: tag, link: link ?? releaseLink(p.repo!, tag) };
+    // A release can outlive its tag. Such a tag cannot be compared, and it has nothing to say.
+    const contains = (tag: string) => Effect.catch(containsFix(p.repo!, tag, p.sha!), (error: any) =>
+      Effect.gen(function* () { return (yield* refExists(p.repo!, "tag", tag)).carries ? yield* Effect.fail(error) : { carries: false }; }));
+    let waiting: string | null = null, bare = "";
+    for (const tag of known) {
+      if (!(yield* contains(tag)).carries) continue;
+      const { expected, link } = yield* releaseOfTag(p.repo!, tag, p.until);
+      if (link) return { basis: "release" as const, version: tag, link };
+      if (expected) waiting ??= tag;
+      else bare ||= tag;
     }
-    return { basis: "release" as const, version: null, link: null };
+    const matching = (yield* releasesOf(p.repo!)).all.filter((r) => globMatches(p.pattern ?? "*", r.tag));
+    for (const { tag, link } of matching.filter((r) => inTime(r.at, p.until)).slice(0, 5)) {
+      if ((yield* contains(tag)).carries) return { basis: "release" as const, version: tag, link };
+    }
+    if (bare) return { basis: "tag" as const, version: bare, link: releaseLink(p.repo!, bare) };
+    const { tag, limit } = yield* tagWith(p.repo!, p.sha, p.pattern, known);
+    const release = tag ? yield* releaseOfTag(p.repo!, tag, p.until) : null;
+    if (release?.link) return { basis: "release" as const, version: tag, link: release.link };
+    if (release?.expected) waiting ??= tag;
+    // Beside releases that match, only an event makes a tag of another kind count.
+    else if (tag && !matching.length) return { basis: "tag" as const, version: tag, link: releaseLink(p.repo!, tag), limit };
+    return matching.length || waiting ? { basis: "release" as const, version: null, link: null, tag: waiting } : { basis: "tag" as const, version: null, link: null, limit };
   });
 // The connector's own baseline, so nothing falls between it and the first fixVersions event. Fails until its first poll.
 const currentPlan = (id: string) =>
@@ -258,7 +285,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     const about = { workflow: NAME, runId: run.id, thread: p.then?.ownerThread };
     const channel = `pr-${run.id}`;
     const situation = (state: "waiting" | "working" | "blocked" | "done", now: string) => status(state, now, {
-      watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: "github-pr" } });
+      waitsFor: "pull-request", watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: "github-pr" } });
     const end = (slug: string, headline: string, detail: string, now: string, reason: string) => Effect.gen(function* () {
       yield* reportEnd(slug, detail, headline);
       yield* situation("done", now);
@@ -312,6 +339,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   const handled = new Map<string, number>();
   const planned = new Map<string, boolean>(); // jira without sha: version a fixVersions change named -> a real event named it
   const situation = (state: "waiting" | "working" | "blocked" | "done", now: string, facts?: StatusFact[]) => status(state, now, {
+    waitsFor: "release",
     facts: facts ?? (planned.size ? [{ label: "Planned version", value: plain([...planned.keys()].join(", ")), ok: null }] : []),
     // An ended run stays joined to its subscription but no longer honours the controls.
     watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: spec.connector },
@@ -348,6 +376,14 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   let faultTold = false;
   let noProof = ""; // the repo offers nothing that proves a release
   const limits: string[] = [];
+  const tagsKnown = new Set<string>(); // every tag with the commit that an event or a look showed
+  let tagWaiting = ""; // it has the commit, but its release is missing
+  let tagSeen = ""; // the tag that waits since `tagSince`
+  let tagSince = 0;
+  let tagTold = false;
+  // What the end has to say about the way there.
+  const leftOpen = () => [tagWaiting && `The tag ${tagWaiting} has the fix, but this watch saw no release for it.`,
+    byTag && unchecked && "The releases that already exist could not be read, so the fix may be out."].filter(Boolean).join(" ");
   const startEvidence = releaseEvidence(p.until, current, monitorNote);
   const released = (hit: typeof Existing.Type): Found | null => hit.version
     ? { version: hit.version, link: hit.link, event: `${p.repo} already has ${p.sha ? `the commit in ${hit.version}` : `the tag ${hit.version}`}`, at: "", real: true } : null;
@@ -355,11 +391,45 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   const judgeExisting = (existing: typeof Existing.Type) => {
     found = released(existing);
     started = existing.basis === "tag" && !!found;
+    unchecked = false;
+    tagWaiting = existing.tag ?? "";
+    if (!found) tagsKnown.clear(); // the others are gone, or wait as well and are found again
+    if (tagWaiting) tagsKnown.add(tagWaiting);
     byDeployment = p.kind === "jira" && existing.basis === "deployment";
     noProof = existing.basis === "tag" ? existing.limit ?? "" : existing.basis !== "none" ? ""
       : `${p.repo} publishes no GitHub releases or production deployments, so this watch cannot tell when the fix ships. Existing tags were not counted: a tag alone does not prove a deployment.`;
     return noProof ? [noProof] : [];
   };
+  // Every end at the deadline comes through here, also when a late event cuts the drain short.
+  const lastLooks = () => Effect.gen(function* () {
+    let unseen = "";
+    if (reduced) {
+      const look = yield* step.try("tags-final", { reconnect: false, returns: TagLook, retry: RETRY }, Effect.suspend(() => tagWith(p.repo!, p.sha!, p.pattern, tagsKnown)));
+      if (look.outcome === "done") yield* noteTagLimit("tags-limit-final", look.value.limit);
+      if (look.outcome === "done" && look.value.tag) { // whether it has its release, or needs none, is looked up below
+        tagWaiting ||= look.value.tag;
+        tagsKnown.add(look.value.tag);
+      }
+      unseen = look.outcome === "done" ? look.value.limit ?? "" : "The tags could not be read at the deadline, so the fix may already be in one.";
+    }
+    if (byTag && (tagsKnown.size || unchecked)) {
+      const read = yield* step.try("existing-final", { reconnect: false, returns: Existing, retry: RETRY }, alreadyReleased(p, tagsKnown));
+      if (read.outcome === "done") judgeExisting(read.value);
+      else unchecked = true;
+      // A tag has no time of its own. One that nobody saw before may be younger than the deadline.
+      if (found && read.outcome === "done" && read.value.basis === "tag" && !tagsKnown.has(found.version)) {
+        tagWaiting = found.version;
+        found = null;
+      }
+      if (found) return "";
+    }
+    return unseen;
+  });
+  const endAtCutoff = (held: boolean) => Effect.gen(function* () {
+    const unseen = held ? "" : yield* lastLooks();
+    if (found) return null;
+    return yield* giveUp("deadline", [CUTOFF, unseen, leftOpen()].filter(Boolean).join(" "), ENDED_WITH_GAP, "until passed without a release");
+  });
   // The versions Jira plans now count like those an event names. The loop then looks each one up.
   // A failed read is repeated every hour. Versions that events named meanwhile stay until it works.
   const readPlan = (slug: string, repeat = false) => Effect.gen(function* () {
@@ -509,7 +579,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     }
     const lifecycleAction = isHeld(action) || isBacklog(action) || isStalled(action);
     if (!expired && !failed && !lifecycleAction && !outage && action !== "retrying" && action !== "active") {
-      return yield* giveUp("failure", `The Exangelos subscription ${current} stopped (${action}). Releases may have been missed. Check whether it is out, then start a new watch if needed.`,
+      return yield* giveUp("failure", [`The Exangelos subscription ${current} stopped (${action}). Releases may have been missed.`, leftOpen(), "Check whether it is out, then start a new watch if needed."].filter(Boolean).join(" "),
         "Watch stopped; releases may be missing", `Release watch stopped for ${label(p)} (${current}): ${action}. Check coverage before relying on this watch.`);
     }
     if (!failed && !outage && warned) {
@@ -522,22 +592,40 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
       tagsFrom ||= now;
       // The last look at a deadline comes below, when the channel is empty.
       if (now >= tagsDue && !expired) {
-        const look = yield* step.try(`tags-${i}`, { reconnect: false, returns: TagLook, retry: RETRY }, Effect.suspend(() => tagWith(p.repo!, p.sha!, p.pattern)));
-        if (look.outcome === "done") {
+        const look = yield* step.try(`tags-${i}`, { reconnect: false, returns: TagLook, retry: RETRY }, Effect.suspend(() => tagWith(p.repo!, p.sha!, p.pattern, tagsKnown)));
+        const tag = look.outcome === "done" ? look.value.tag : null;
+        const release = tag ? yield* step.try(`tags-release-${i}`, { reconnect: false, returns: TagRelease, retry: RETRY }, releaseOfTag(p.repo!, tag, p.until)) : null;
+        if (look.outcome === "done" && (!release || release.outcome === "done")) {
           tagFails = 0;
           tagsDue = now + (now - tagsFrom < 14 * 24 * HOUR ? HOUR : 6 * HOUR);
           yield* noteTagLimit(`tags-limit-${i}`, look.value.limit);
-          if (look.value.tag) found = byTagFound(look.value.tag);
+          if (tag && release?.value.expected && !release.value.link) {
+            tagWaiting ||= tag;
+            tagsKnown.add(tag);
+          } else if (tag) found = byTagFound(tag);
         } else tagsDue = now + retryDelay(++tagFails);
         if (found) break;
       }
       if (now - tagsFrom >= TAG_DAYS * 24 * HOUR) {
         return yield* giveUp("tags-limit", [tagFails ? `This watch ended after ${TAG_DAYS} days. The tags could not be read at the end, so the fix may already be in one.`
-          : `This watch looked at the tags for ${TAG_DAYS} days and found none with the fix.`, tagLimit,
+          : !tagWaiting && `This watch looked at the tags for ${TAG_DAYS} days and found none with the fix.`, leftOpen(), tagLimit,
           (gap || action !== "active") && "The watch for releases was interrupted on the way.", "Check whether the fix is out. If it is not, start a new watch."].filter(Boolean).join(" "),
           "Watch limit reached, no release found", "tag timer limit");
       }
     }
+    let dueIn = Infinity; // until the tag has waited long enough for its release
+    let overdue = false;
+    if (tagWaiting && !tagTold && !expired && action === "active") {
+      const now = yield* step(`tag-clock-${i}`, { returns: Schema.Number }, Effect.sync(() => Date.now()));
+      if (tagSeen !== tagWaiting) {
+        tagSeen = tagWaiting;
+        tagSince = now;
+      }
+      overdue = now >= tagSince + TAG_GRACE;
+      if (overdue) pollDue = true;
+      else dueIn = tagSince + TAG_GRACE - now;
+    }
+    if (!tagWaiting) tagSeen = "";
     if (p.pr !== undefined || reduced) {
       if (!failed && !outage && !tagFails && !unchecked) {
         if (faultTold) yield* quietNote(`readable-${i}`, noteText(`Watch can read its source again: ${label(p)}`, "It goes on as before. Check for releases during the gap."));
@@ -553,17 +641,24 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
       }
     }
     const evidence = releaseEvidence(p.until, current, monitorNote);
-    const polling = byDeployment || unchecked || planUnread || (planned.size > 0 && !!p.repo);
+    const polling = byDeployment || unchecked || overdue || planUnread || (planned.size > 0 && !!p.repo);
     if (!expired && pollDue && polling && action === "active") {
       pollDue = false;
-      if (unchecked) {
-        const read = yield* evidence(`existing-${i}`, step.try(`existing-${i}`, { reconnect: false, returns: Existing, retry: RETRY }, alreadyReleased(p)));
+      if (unchecked || overdue) {
+        const read = yield* evidence(`existing-${i}`, step.try(`existing-${i}`, { reconnect: false, returns: Existing, retry: RETRY }, alreadyReleased(p, tagsKnown)));
         if (read?.outcome === "done") {
-          unchecked = false;
           const limit = judgeExisting(read.value);
           if (limit.length) yield* quietNote(`limits-${i}`, noteText(`Release watch has limits: ${label(p)}`, ...limit), "warn");
-        }
+        } else unchecked = true;
         if (found) break;
+        if (tagWaiting !== tagSeen) continue; // another tag waits, and its time starts now
+        if (overdue && !unchecked) {
+          tagTold = true;
+          const text = noteText(`Tag without a release: ${label(p)}`, `The tag ${tagWaiting} has the fix, but GitHub shows no release for it. It has been waiting for one for at least ${TAG_GRACE / HOUR} hours.`, releaseLink(p.repo!, tagWaiting),
+            "This watch goes on until a release with the fix is out. If the tag is all you need, or this repository gives not every tag a release, cancel the watch: " + `t3 workflow cancel ${run.id}`, why);
+          if (!p.invoked) yield* tellOwner("tag-without-release", text);
+          yield* quietNote("tag-without-release", text, "warn");
+        }
       } else if (planUnread) {
         if ((yield* readPlan(`replan-${i}`, true)) === 0) yield* quietNote(`limits-${i}`, noteText(`Release watch has limits: ${label(p)}`, noVersions), "warn");
         pollDue = false; // the versions are looked up right below
@@ -602,29 +697,21 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
       else if (outage || action === "retrying") yield* situation("waiting", `Waiting for ${spec.connector === "jira" ? "Jira" : "GitHub"} access to recover`);
       else yield* situation("waiting", goalOf(p, planned));
       const woke = yield* wait(`wake-${i}`, { channel, returns: Wake,
-        timeout: draining ? "1 second" : Duration.millis(Math.min(interval, remaining)) });
+        timeout: draining ? "1 second" : Duration.millis(Math.min(interval, remaining, dueIn)) });
       if (Option.isNone(woke)) {
         if (draining) {
           if (isHeld(action)) {
-            return yield* giveUp("deadline-held", "The deadline passed while the watch was paused. Releases during the pause were not watched.",
+            return yield* giveUp("deadline-held", ["The deadline passed while the watch was paused. Releases during the pause were not watched.", leftOpen()].filter(Boolean).join(" "),
               "Watch period ended while paused", "until passed while paused");
           }
-          let unseen = "";
-          if (reduced) {
-            const look = yield* step.try("tags-final", { reconnect: false, returns: TagLook, retry: RETRY }, Effect.suspend(() => tagWith(p.repo!, p.sha!, p.pattern)));
-            if (look.outcome === "done") yield* noteTagLimit("tags-limit-final", look.value.limit);
-            if (look.outcome === "done" && look.value.tag) {
-              found = byTagFound(look.value.tag);
-              break;
-            }
-            unseen = look.outcome === "done" ? look.value.limit ?? "" : "The tags could not be read at the deadline, so the fix may already be in one.";
-          }
+          const unseen = yield* lastLooks();
+          if (found) break;
           yield* checkBacklog(current, monitorNote);
           const missed = gap || action !== "active";
-          const blind = unseen ? unseen : unchecked ? "What was already released before the watch started could not be checked."
+          const blind = unseen ? unseen : unchecked && !byTag ? "What was already released before the watch started could not be checked."
             : planUnread ? "The versions planned in Jira could not be read."
             : noProof || (p.kind === "jira" && !p.sha && !planned.size ? noVersions : "");
-          return yield* giveUp("deadline", (missed ? "The deadline passed, and the watch was interrupted on the way. A release may have been missed, so check whether it is out." : "The deadline passed. The watch saw no matching release.") + (blind && " " + blind),
+          return yield* giveUp("deadline", (missed ? "The deadline passed, and the watch was interrupted on the way. A release may have been missed, so check whether it is out." : "The deadline passed. The watch saw no matching release.") + [blind, leftOpen()].filter(Boolean).map((text) => " " + text).join(""),
             missed ? ENDED_WITH_GAP : "Watch period ended, no release found", "until passed without a release");
         }
         pollDue = polling;
@@ -641,8 +728,10 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     // Process the confirmed prefix, but never advance past its first gap.
     if (cutoff) yield* monitorNote("cutoff-gap-" + i, cutoff);
     if (!t) {
-      if (cutoff) return yield* giveUp("deadline", CUTOFF, ENDED_WITH_GAP, "until passed without a release");
-      continue;
+      if (!cutoff) continue;
+      const ended = yield* endAtCutoff(isHeld(action));
+      if (found) break;
+      return ended;
     }
     if (t.ack) yield* persistBatch("release-" + i, current, t.through, t.fresh);
     if (t.real) recoveries = 0;
@@ -661,6 +750,8 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
         justPlanned.set(v, e);
       }
     }
+    // Events can come more often than every hour, and the wait for the hourly look then never runs out.
+    if (byTag && unchecked) pollDue = true;
     for (const [k, e] of t.fresh.entries()) {
       const a = classify(p, e);
       if (a.do === "heads-up") {
@@ -679,7 +770,15 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
         }
       } else if (a.do === "contains") {
         const verdict = yield* evidence(`contains-${i}-${k}`, step(`contains-${i}-${k}`, { reconnect: releaseRead, returns: Verdict }, containsFix(p.repo!, a.ref, p.sha!)));
-        if (verdict?.carries) found = { version: a.ref, link: e.link ?? null, event: `${e.type} #${e.number}: ${e.summary ?? ""} (${verdict.detail})`, at: e.occurredAt ?? "", real: t.real };
+        const tag = byTag && verdict?.carries && !e.type.startsWith("branch.") && !(t.real && e.type === "release.published") ? a.ref : null;
+        const release = tag ? yield* evidence(`tagged-${i}-${k}`, step.try(`tagged-${i}-${k}`, { reconnect: false, returns: TagRelease, retry: RETRY }, releaseOfTag(p.repo!, tag, p.until))) : null;
+        if (tag && (release?.outcome !== "done" || (release.value.expected && !release.value.link))) {
+          if (t.real) {
+            tagWaiting ||= tag;
+            tagsKnown.add(tag);
+          }
+          if (!t.real || release?.outcome !== "done") unchecked = true; // the hourly look finds out
+        } else if (verdict?.carries) found = { version: a.ref, link: e.link ?? null, event: `${e.type} #${e.number}: ${e.summary ?? ""} (${verdict.detail})`, at: e.occurredAt ?? "", real: t.real };
       } else if (a.do === "plan") {
         const added = a.added.filter((v) => planned.has(v)); // still planned after the whole wake
         const dropped = a.removed.length ? `Jira dropped ${a.removed.join(", ")} from fixVersions.` : "";
@@ -708,10 +807,14 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
         step(`ack-${i}`, { reconnect: true, returns: Schema.Void, retry: RETRY }, ack(wakeIn.subscription, t.through)), monitorNote);
     }
     if (t.advance) handled.set(wakeIn.subscription, t.through);
-    if (cutoff && !found) return yield* giveUp("deadline", CUTOFF, ENDED_WITH_GAP, "until passed without a release");
+    if (cutoff && !found) {
+      const ended = yield* endAtCutoff(isHeld(action));
+      if (found) break;
+      return ended;
+    }
   }
   if (!found) return yield* giveUp("limit-note", [`This watch reached its wake limit (${MAX_WAKES} waits) without a release. Start a new watch if it is still needed.`,
-    tagFails && "The tags could not be read at the end, so the fix may already be in one.", tagLimit].filter(Boolean).join(" "),
+    leftOpen(), tagFails && "The tags could not be read at the end, so the fix may already be in one.", tagLimit].filter(Boolean).join(" "),
     "Watch limit reached, no release found", "wake limit");
 
   const record: Found = found;
@@ -744,4 +847,4 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   return record;
 });
 
-export const awaitReleaseV32 = workflow(NAME, { version: 32, payload: Payload, onEnd }, body);
+export const awaitReleaseV35 = workflow(NAME, { version: 35, payload: Payload, onEnd }, body);

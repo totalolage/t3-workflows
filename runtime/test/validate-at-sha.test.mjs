@@ -118,6 +118,7 @@ test("pass: real exit 0 through a pipe, counts, log kept, inside the limit-1 poo
   const trail = statusTrail(r.log);
   assert.ok(r.log.findIndex(l=>l.name==="status/1") < r.log.findIndex(l=>l.kind==="within"));
   assert.equal(trail[0].value.now,"Waiting for a validation slot");
+  assert.equal(trail[0].value.waitsFor, "machine");
   assert.equal(trail.at(-1).value.now,"Validation passed");
   assert.equal(trail.at(-1).value.state,"done");
   assert.equal(trail.find(e=>e.value.now==="Checking the revision")?.value.state,"working");

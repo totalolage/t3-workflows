@@ -11,6 +11,7 @@
         "$TURBO_ROOT$/runtime/lib/machine-load.ts",
         "$TURBO_ROOT$/runtime/lib/network-v1.ts",
         "$TURBO_ROOT$/runtime/lib/reconnect-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/status-icons1.ts",
         "$TURBO_ROOT$/runtime/lib/status1.ts",
         "$TURBO_ROOT$/runtime/lib/work-alone.ts",
         "$TURBO_ROOT$/runtime/lib/worker-v1.ts",

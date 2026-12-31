@@ -57,6 +57,9 @@ const checkStatus = (result) => {
     assert.equal(value.watch.controls, value.state !== "done");
     assert.equal(value.watch.monitorOnly, true);
   }
+  for (const { value } of trail) assert.equal(value.waitsFor, value.state !== "waiting" ? undefined
+    : value.now === "Waiting for new messages" ? "reply" : value.now === "Waiting for the connection to recover" ? "machine"
+    : value.watch?.connector !== "slack" && value.watch?.connector !== "teams" ? "release" : "other", value.now);
   if (!result.error) assert.equal(trail.at(-1).value.state, "done", "the run ended with a live status");
   return trail.map((s) => s.value);
 };
@@ -2083,6 +2086,7 @@ test("status: an outside-hours cutoff preserves the report without an owner wake
   assert.deepEqual(names(r,"ask"),[]);
   assert.equal(world.deliveries,undefined);
   assert.ok(saidBy(r).some(([,text])=>text.includes("Holding new messages")));
+  checkStatus(r);
   assert.match(reportTexts(world)[0], /working hours/);
 });
 
@@ -2138,6 +2142,7 @@ test("status: an outage and its recovery are shown once, and only a release watc
     };
     const r = await run(mod, exp, { ...payload, until: new Date(t0 + 12 * 3600e3).toISOString() }, sc(t0, []), w);
     const said = saidBy(r);
+    checkStatus(r);
     assert.deepEqual(said.slice(1, 4), [["waiting", goal], ["waiting", down], ["waiting", goal]]);
     assert.equal(said.length, 6);
     assert.deepEqual(said.at(-1), ["done", ended]);

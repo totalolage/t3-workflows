@@ -15,7 +15,7 @@ const enabled = store.entry("dotfiles-repair/enabled", Schema.Boolean);
 const last = store.entry("dotfiles-repair/last", Schema.String);
 
 workflow("dotfiles-repair", {
-  version: 19, concurrency: 1, payload: Tick,
+  version: 22, concurrency: 1, payload: Tick,
 }, Effect.fn(function* () {
   const status = createStatus("Dotfiles");
   yield* status("working", "Checking the local installation");

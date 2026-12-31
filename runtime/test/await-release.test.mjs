@@ -207,6 +207,21 @@ test("jira with a sha deployed before the run started completes at once from the
   assert.ok(names(x.r, "step").indexOf("subscribe") < names(x.r, "step").indexOf("start-release"));
 });
 
+test("jira with a sha: only the newest releases count, and drafts alone leave the deployments as the proof", async () => {
+  const deployed = deployments(), asked = [];
+  // As GitHub answers: a full page of drafts, and an older release of something else behind it.
+  const gh = args => {
+    if (!args.join(" ").includes("/releases?")) return deployed(args);
+    asked.push(args[1]);
+    return args[1].includes("&page=") ? "other-1\thttps://example.test/other-1" : args.join(" ").includes('"~"') ? Array(100).fill("~").join("\n") : "";
+  };
+  const x = await go({ ...SHIPPED, until: until(2) }, { gh });
+  assert.equal(x.r.result?.version, "production deployment cdcdcdcdcd");
+  assert.deepEqual(asked, ["repos/o/r/releases?per_page=100"]);
+  const released = await go({ ...SHIPPED, until: until(2) }, { gh: args => args.join(" ").includes("/releases?") ? "v1.2.3\thttps://example.test/v1.2.3" : deployed(args) });
+  assert.deepEqual([released.r.result.version, released.r.result.link], ["v1.2.3", "https://example.test/v1.2.3"]);
+});
+
 test("a successful deployment without a link still counts", async () => {
   const x = await go(SHIPPED, { gh: deployments({ link: "" }) });
   assert.equal(x.r.result.version, "production deployment cdcdcdcdcd");
@@ -315,7 +330,9 @@ const elapsed = () => Date.now() - now;
 // GitHub as the workflow asks it. `pull`, `tags` and `releases` are functions of the time since the start.
 // A tag is [name, commit time, contains the commit, time of tagging when it is annotated]. The newest come first, as GitHub orders
 // them: an annotated tag by the time of tagging, another one by its commit.
-const github = ({ pull = () => ({ state: "OPEN" }), tags = () => [], releases = () => "", from = [], inMain = true, down = () => false, reads = {} } = {}) => args => {
+// `published` lists the GitHub releases as [tag, time, commit]. `runs` lists the workflow runs of a commit.
+const github = ({ pull = () => ({ state: "OPEN" }), tags = () => [], published = () => [], releases = t => published(t).map(([name, ms, , draft, undated]) => draft ? "~" : `${name}\thttps://example.test/${name}${undated ? "" : `\t${at(ms)}`}`).join("\n"),
+  contains = () => true, gone = () => false, from = [], inMain = true, down = () => false, reads = {} } = {}) => args => {
   const text = args.join("\n"), count = what => (reads[what] = (reads[what] ?? 0) + 1);
   if (down(text)) throw Error("HTTP 500: broken");
   const variable = name => args.find(a => a.startsWith(name + "="))?.slice(name.length + 1);
@@ -342,8 +359,21 @@ const github = ({ pull = () => ({ state: "OPEN" }), tags = () => [], releases = 
     }
     return answer(out);
   }
-  if (text.includes("releases?per_page")) return releases(elapsed());
-  if (text.includes("/compare/")) return text.includes("/compare/main...") ? (inMain ? "behind\n" : "diverged\n") : "behind\n";
+  if (text.includes("release(tagName:")) {
+    const x = published(elapsed()).find(([name]) => name === variable("t"));
+    return answer({ own: x ? { isDraft: !!x[3], url: `https://example.test/${x[0]}`, publishedAt: x[4] ? null : at(x[1]) } : null });
+  }
+  if (text.includes("/git/matching-refs/tags/")) {
+    const name = decodeURIComponent(/refs\/tags\/(\S+)/.exec(text)[1]);
+    return gone(name) ? "" : `refs/tags/${name}\n`;
+  }
+  if (text.includes("releases?per_page")) {
+    count("releases");
+    const size = Number(/per_page=(\d+)/.exec(text)[1]), from = (Number(/&page=(\d+)/.exec(text)?.[1] ?? 1) - 1) * size;
+    return releases(elapsed()).split("\n").slice(from, from + size).filter(l => l !== "~" || text.includes('"~"')).join("\n");
+  }
+  if (text.includes("/compare/") && gone(/compare\/(.+)\.\.\./.exec(text)[1])) throw Error("HTTP 404: Not Found");
+  if (text.includes("/compare/")) return text.includes("/compare/main...") ? (inMain ? "behind\n" : "diverged\n") : contains(/compare\/(.+)\.\.\./.exec(text)[1]) ? "behind\n" : "diverged\n";
   return assert.fail("unexpected request: " + text);
 };
 const merged = { state: "MERGED", mergedAt: at(0), mergeCommit: { oid: COMMIT } };
@@ -510,14 +540,17 @@ test("pr: a person's pause stops the reading, a cancel ends the run without a wa
   assert.deepEqual([gone.wakes, gone.inbox], [[], []]);
 });
 
-test("pr: a crash at any step, with its result lost, changes neither the outcome nor the one wake", async () => {
+const crashes = [["release", () => ({ gh: github({ pull: t => t < 2 * H ? { state: "OPEN" } : merged, tags: t => t > 5 * H ? [["v1.2.3", 9, true]] : [] }), setup: crowded(), wakes: [] })],
+  ["tag-without-release,release", () => ({ gh: github({ ...PUBLISHES, pull: t => t < 2 * H ? { state: "OPEN" } : merged }), setup: () => {},
+    wakes: [[4 * H, wake(2, "tag.created", { payload: { name: "v1.2.3" } }, "sub_2")], [8 * H, wake(3, "release.published", { payload: { tag: "v1.2.3" } }, "sub_2")]] })]];
+for (const [events, scene] of crashes) test(`pr: a crash at any step, with its result lost, changes neither the outcome nor the wakes: ${events}`, async () => {
   // The journal of the server: a step or wait that finished gives its stored result, the one that was cut off runs again.
   const { step, wait } = T3, journal = new Map(), Crash = class extends Error {};
   let left = Infinity;
-  const kept = (name, effect) => ({ run: async () => {
+  const kept = (name, effect, undo = () => {}) => ({ run: async () => {
     if (journal.has(name)) return journal.get(name);
     const value = await effect.run();
-    if (left-- <= 0) throw new Crash(name);
+    if (left-- <= 0) { undo(); throw new Crash(name); }
     journal.set(name, value);
     return value;
   }, [Symbol.iterator]: function* () { return yield this; } });
@@ -526,17 +559,22 @@ test("pr: a crash at any step, with its result lost, changes neither the outcome
     try { return { outcome: "done", value: await step(name, options, effect).run() }; }
     catch (e) { return { outcome: "failed", reason: e.message }; }
   } });
-  T3.wait = (name, options) => kept(name, wait(name, options));
+  // The server keeps a delivered event until the wait that took it is stored.
+  T3.wait = (name, options) => {
+    const open = globalThis.__SC.wakes.filter(w => !w.taken);
+    return kept(name, wait(name, options), () => open.forEach(w => { w.taken = false; }));
+  };
   try {
-    const module = AR + "?replay", { opts } = workflowOf(await import(module), "awaitRelease"), { onEnd } = opts;
+    const module = AR + "?replay-" + events.length, { opts } = workflowOf(await import(module), "awaitRelease"), { onEnd } = opts;
     const once = async crashAt => {
       journal.clear();
-      const world = makeWorld({ threads: { owner1: [] }, gh: github({ pull: t => t < 2 * H ? { state: "OPEN" } : merged, tags: t => t > 5 * H ? [["v1.2.3", 9, true]] : [] }) });
+      const { gh, setup, wakes, until } = scene();
+      const world = makeWorld({ threads: { owner1: [] }, gh });
       ending(() => 2 * H, "merged")(world);
-      crowded()(world);
+      setup(world);
       routeExec(world);
-      const scenario = { now, wakes: [{ at: now + 2 * H, wake: ended() }], store: new Map() };
-      const payload = { ...PR, intent: "Know when the fix ships", then: THEN };
+      const scenario = { now, wakes: [[2 * H, ended()], ...wakes].map(([ms, w]) => ({ at: now + ms, wake: w })), store: new Map() };
+      const payload = { ...PR, intent: "Know when the fix ships", then: THEN, ...(until && { until }) };
       left = crashAt;
       opts.onEnd = crashAt === Infinity ? onEnd : undefined; // a crash is not the end of the run
       let r = await runWorkflow(module, "awaitRelease", payload, scenario);
@@ -547,8 +585,8 @@ test("pr: a crash at any step, with its result lost, changes neither the outcome
         r = await runWorkflow(module, "awaitRelease", payload, scenario);
       }
       assert.equal(r.error, null, `crash at ${crashAt}`);
-      assert.equal(r.result?.version, "v1.2.3", `crash at ${crashAt}`);
-      assert.deepEqual([...new Set(world.wakes.map(w => [w.run, w.event, w.owner].join()))], ["run-A,release,owner1"], `crash at ${crashAt}`);
+      assert.equal(r.result?.version, events.endsWith("release") ? "v1.2.3" : undefined, `crash at ${crashAt}`);
+      assert.deepEqual([...new Set(world.wakes.map(w => [w.run, w.event, w.owner].join()))], events.split(",").map(e => `run-A,${e},owner1`), `crash at ${crashAt}`);
       assert.equal(subscribed(world).length, 2, `crash at ${crashAt}`);
       return { cut, steps: journal.size };
     };
@@ -780,4 +818,337 @@ test("6b: tags that stay unreadable for a day wake the owner once, and the timer
   assert.ok(reads.tags < 1100, String(reads.tags));
   const invoked = await go({ ...BARE, invoked: true }, { setup: crowded(), gh: github() });
   assert.deepEqual([invoked.wakes, invoked.inbox, invoked.r.stopped.kind], [[], [], "stop"]);
+});
+
+test("the status says that the watch waits for the pull request, and then for the release", async () => {
+  const x = await go({ ...PR, until: until(30) }, { gh: github({ pull: t => t < 5 * H ? { state: "OPEN" } : merged }) });
+  const seen = x.r.log.filter(l => l.value?.schema === "t3wf/status").map(l => [l.value.state, l.value.waitsFor]);
+  assert.deepEqual([...new Set(seen.filter(([state]) => state === "waiting").map(([, waitsFor]) => waitsFor))], ["pull-request", "release"]);
+  assert.ok(seen.every(([state, waitsFor]) => (state === "waiting") === !!waitsFor));
+});
+
+// ---------- a tag without its release ----------
+
+const OLD = "d".repeat(40);
+const unreadable = text => text.includes("releases?per_page") || text.includes("release(tagName:");
+const PUBLISHES = { published: () => [["v1.2.2", -29 * H, OLD]], contains: ref => ref !== "v1.2.2" };
+const shipped = (number, tag = "v1.2.3") => wake(number, "release.published", { payload: { tag } });
+const events = x => x.wakes.map(w => w.event);
+
+// An event after the deadline cuts the last drain short.
+const lateEvents = D => {
+  const event = (n, t) => { const w = wake(n, "workflow.started"); w.events[0].occurredAt = at(t); return w; };
+  return [event(1, D + 100), { ...event(1, 2 * MIN), events: [...event(1, 2 * MIN).events, ...event(2, D + 100).events], through: 2 }].map(w => [[D + 200, w]]);
+};
+
+test("7c: a release published after the deadline does not count, one before it does, however the watch ends", async () => {
+  const D = 4 * MIN;
+  const said = (time, wakes, setup, tagged = 0) => go({ ...BARE, until: at(D) }, { setup, wakes, gh: github({ ...PUBLISHES, tags: t => t >= tagged ? [["v1.2.3", 1, true]] : [],
+    published: t => [...(t >= time ? [["v1.2.3", time, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]] }) });
+  for (const setup of [() => {}, crowded()]) for (const wakes of [[], ...lateEvents(D)]) {
+    for (const time of [D, D + 100]) {
+      const x = await said(time, wakes, setup);
+      assert.deepEqual([events(x), x.r.result ?? null], [["gave-up"], null]);
+      assert.match(x.wakes[0].text, /The tag v1\.2\.3 has the fix, but this watch saw no release for it/);
+    }
+    // The timer sees this tag for the first time in the last look.
+    assert.deepEqual(events(await said(D + 100, wakes, crowded(), D - 50)), ["gave-up"]);
+    const y = await said(D - 50, wakes, setup);
+    assert.deepEqual([events(y), y.r.result?.version], [["release"], "v1.2.3"]);
+  }
+  // A paused watch looks at nothing.
+  const reads = {}, pause = world => { const exec = world.exec; world.exec = (cmd, args) => { if (world.subs[0]) world.subs[0].state = { _tag: "Paused", reason: { _tag: "Actor", actor: { _tag: "You" } } }; return exec(cmd, args); }; };
+  const held = await go({ ...BARE, until: at(D) }, { setup: pause, wakes: lateEvents(D)[0], gh: github({ ...PUBLISHES, reads, tags: () => [["v1.2.3", 1, true]] }) });
+  assert.deepEqual([events(held), reads.releases], [["gave-up"], 2]);
+});
+
+test("7c: where only tags count, the last look takes no tag that nobody had seen before", async () => {
+  const lists = text => text.includes("releases?per_page") && elapsed() < H;
+  for (const wakes of [[], ...lateEvents(H)]) {
+    const x = await go({ ...BARE, until: until(1) }, { wakes, gh: github({ tags: t => t >= H ? [["v1.2.3", 1, true]] : [], down: lists }) });
+    assert.deepEqual([events(x), x.r.result ?? null], [["gave-up"], null]);
+    assert.match(x.wakes[0].text, /The tag v1\.2\.3 has the fix/);
+  }
+  // Its event came in time, and GitHub could not be read until the end.
+  const seen = await go({ ...BARE, until: until(1) }, { wakes: [[H / 2, tag()]], gh: github({ tags: t => t >= H / 2 ? [["v1.2.3", 1, true]] : [], down: lists }) });
+  assert.deepEqual([events(seen), seen.r.result?.version], [["release"], "v1.2.3"]);
+  // It is gone at the end, and only a tag that an event had shown takes its place.
+  const other = wake(2, "tag.created", { payload: { name: "v1.2.4" } }), gone = name => name === "v1.2.3" && elapsed() >= H;
+  for (const [more, result] of [[[], undefined], [[[H * 3 / 4, other]], "v1.2.4"]]) {
+    const x = await go({ ...BARE, until: until(1) }, { wakes: [[H / 2, tag()], ...more], gh: github({ tags: t => t >= H ? [["v1.2.4", 1, true]] : [["v1.2.3", 1, true]], gone, down: lists }) });
+    assert.deepEqual([events(x), x.r.result?.version], [[result ? "release" : "gave-up"], result]);
+  }
+  // An older tag has the commit too: the known one counts.
+  const both = await go({ ...BARE, until: until(1) }, { wakes: [[H / 2, tag()]], gh: github({ tags: () => [["v1.2.3", 2, true], ["v1.2.0", 1, true]], down: lists }) });
+  assert.deepEqual([events(both), both.r.result?.version], [["release"], "v1.2.3"]);
+});
+
+test("7c: releases of another package say nothing about the watched tags", async () => {
+  for (const [pattern, own, other] of [["v1.*", "v1.2.3", "vendor-v1.2.2"], ["kit2-v1.*", "kit2-v1.2.3", "kit1-v1.2.2"], ["kit-2-v1.2.3", "kit-2-v1.2.3", "kit-1-v1.2.2"], ["kit-2-v*", "kit-2-v1.2.3", "kit-1-v1.2.2"], ["kit-*", "kit-2-v1.2.3", "kit-1-v1.2.2"], [undefined, "v1.2.3", "vendor-v1.2.2"]]) {
+    const gh = github({ published: () => [[other, -29 * H, OLD]], contains: ref => ref === own, tags: t => t >= H ? [[own, 1, true]] : [] });
+    const x = await go({ ...BARE, pattern }, { gh, wakes: [[H, wake(1, "tag.created", { payload: { name: own } })]] });
+    assert.deepEqual([events(x), x.r.result?.version, elapsed()], [["release"], own, H]);
+    // Every character of a tag counts.
+    const spaced = github({ published: () => [["\u00a0" + own.replace("1.2.3", "0.9.10"), -29 * H, OLD]], contains: ref => ref === own, tags: t => t >= H ? [[own, 1, true]] : [] });
+    assert.deepEqual(events(await go({ ...BARE, pattern }, { gh: spaced, wakes: [[H, wake(1, "tag.created", { payload: { name: own } })]] })), ["release"]);
+    // An older release of the same package does.
+    const same = github({ published: () => [[own.replace("1.2.3", "0.9.10"), -29 * H, OLD]], contains: ref => ref === own, tags: t => t >= H ? [[own, 1, true]] : [] });
+    const y = await go({ ...BARE, pattern, until: until(5) }, { gh: same, wakes: [[H, wake(1, "tag.created", { payload: { name: own } })]] });
+    assert.deepEqual(events(y), ["tag-without-release", "gave-up"]);
+  }
+});
+
+test("7c: beside releases that match, a tag of another kind counts only by its event, as before", async () => {
+  const tags = () => [["backup-1", 1, true]], event = wake(1, "tag.created", { payload: { name: "backup-1" } });
+  for (const [wakes, result] of [[[], undefined], [[[H, event]], "backup-1"]]) {
+    const x = await go({ ...BARE, pattern: undefined, until: until(4) }, { gh: github({ ...PUBLISHES, tags }), wakes });
+    assert.deepEqual([events(x), x.r.result?.version], [[result ? "release" : "gave-up"], result]);
+  }
+});
+
+test("7c: a waiting tag hides no other one that needs no release", async () => {
+  const other = "v1.2.4-rc.1", tags = from => t => [...(t >= from ? [[other, 2, true]] : []), ...(t >= H ? [["v1.2.3", 1, true]] : [])];
+  const event = [1.5 * H, wake(2, "tag.created", { payload: { name: other } })];
+  // Its event comes while GitHub cannot be read, for a moment or until the end.
+  for (const [end, at_] of [[1.6 * H, 2.5 * H], [4 * H, 4 * H + 1000]]) {
+    const x = await go({ ...BARE, until: until(4) }, { wakes: [[H, tag()], event], gh: github({ ...PUBLISHES, tags: tags(1.5 * H), down: text => unreadable(text) && elapsed() >= 1.5 * H && elapsed() < end }) });
+    assert.deepEqual([events(x), x.r.result?.version, elapsed()], [["release"], other, at_]);
+  }
+  // The timer finds it beside the first one, or in its place, during the watch and at the deadline.
+  for (const gone of [() => false, name => name === "v1.2.3" && elapsed() >= 1.5 * H]) for (const [from, end] of [[1.5 * H, 9], [4 * H - MIN, 4]]) {
+    const x = await go({ ...BARE, until: until(end) }, { setup: crowded(), gh: github({ ...PUBLISHES, gone, tags: t => tags(from)(t).filter(([name]) => !gone(name)) }) });
+    assert.deepEqual([x.r.result?.version, elapsed() <= from + H + MIN], [other, true]);
+    assert.equal(events(x).at(-1), "release");
+  }
+  // The timer also notices a tag that was deleted and came back.
+  const there = t => t >= H && (t < 2 * H || t >= 6 * H);
+  const back = await go({ ...BARE, until: until(12) }, { setup: crowded(), gh: github({ ...PUBLISHES, gone: () => !there(elapsed()), tags: t => there(t) ? [["v1.2.3", 1, true]] : [] }) });
+  assert.deepEqual(events(back), ["tag-without-release", "gave-up"]);
+});
+
+test("7c: any number of releases of other packages does not hide that a release has to follow", async () => {
+  const crowd = others => ({ ...PUBLISHES, published: () => [...Array.from({ length: others }, (_, i) => [`kit-${i}`, -i - 1, "f".repeat(40)]), ["v1.2.2", -29 * H, OLD]] });
+  for (const others of [40, 150, 450]) {
+    const x = await go(BARE, { gh: github(crowd(others)), wakes: [[H, tag()], [2 * H, shipped(2)]] });
+    assert.deepEqual([events(x), elapsed()], [["release"], 2 * H], String(others));
+  }
+  // All of them are of other packages: then the tag is the release.
+  const alone = await go(BARE, { gh: github({ ...crowd(0), published: () => crowd(150).published().slice(0, 150) }), wakes: [[H, tag()]] });
+  assert.deepEqual([events(alone), elapsed()], [["release"], H]);
+  // As many as are read, and all of other packages.
+  const full = await go(BARE, { gh: github({ ...crowd(0), published: () => crowd(1000).published().slice(0, 1000) }), wakes: [[H, tag()]] });
+  assert.deepEqual([events(full), elapsed()], [["release"], H]);
+  // More than are read: a tag alone is no proof then.
+  assert.deepEqual(events(await go({ ...BARE, until: until(9) }, { gh: github(crowd(1000)), wakes: [[H, tag()]] })), ["tag-without-release", "gave-up"]);
+  // A draft of the awaited release is not published yet. Drafts are no releases, but they fill a page.
+  const draft = { ...PUBLISHES, published: () => [["v1.2.3", 1, COMMIT, true], ["v1.2.2", -29 * H, OLD]] };
+  const drafts = Array.from({ length: 100 }, () => "~").join("\n") + "\nv1.2.2\thttps://example.test/v1.2.2";
+  for (const options of [draft, { ...PUBLISHES, releases: () => drafts }]) {
+    assert.deepEqual(events(await go({ ...BARE, until: until(5) }, { gh: github(options), wakes: [[H, tag()]] })), ["tag-without-release", "gave-up"]);
+  }
+  const every = await go({ ...BARE, pattern: undefined, until: until(5) }, { gh: github({ ...PUBLISHES, releases: () => "~", tags: () => [["v1.2.3", 1, true]] }) });
+  assert.deepEqual(events(every), ["release"]);
+  // A commit that shipped long ago: its tag has a release that is not among the newest five.
+  const old = { ...PUBLISHES, published: () => [...Array.from({ length: 6 }, (_, i) => [`v1.9.${i}`, -i - 1, "f".repeat(40)]), ["v1.2.3", -29 * H, OLD]], contains: () => false, tags: () => [["v1.2.3", 1, true]] };
+  const long = await go(BARE, { gh: github(old) });
+  assert.deepEqual([long.r.result.version, elapsed()], ["v1.2.3", 0]);
+});
+
+test("7c: a caller that reads the result, and an owner who cannot be told, leave a quiet note", async () => {
+  for (const options of [{ invoked: true }, { then: undefined }]) {
+    const x = await go({ ...BARE, ...options, until: until(5) }, { gh: github(PUBLISHES), wakes: [[H, tag()]] });
+    assert.ok(!events(x).includes("tag-without-release"));
+    assert.equal(x.notes.find(n => n.slug === "tag-without-release").inbox, false);
+  }
+});
+
+test("7c: a tag that replaces the waiting one gets its own two hours", async () => {
+  const x = await go({ ...BARE, until: until(6) }, { gh: github({ ...PUBLISHES, tags: t => [[t < 1.95 * H ? "v1.2.3" : "v1.2.4", 2, true]], gone: name => name === "v1.2.3" && elapsed() >= 1.95 * H }) });
+  assert.deepEqual(events(x), ["tag-without-release", "gave-up"]);
+  assert.match(x.wakes[0].text, /The tag v1\.2\.4 has the fix/);
+  assert.equal(Date.parse(x.r.log.find(l => l.name === "note/tag-without-release").t), now + 4 * H);
+});
+
+test("7c: a failed look at a new tag ends nothing, and the next regular look finds what is there", async () => {
+  const down = text => unreadable(text) && elapsed() >= H && elapsed() < H + 5 * MIN;
+  const said = options => go({ ...BARE, until: until(6) }, { wakes: [[H, tag()]], gh: github({ ...PUBLISHES, tags: t => t >= H ? [["v1.2.3", 1, true]] : [], down, ...options }) });
+  const there = await said({ published: t => [...(t >= H ? [["v1.2.3", H, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]] });
+  assert.deepEqual([events(there), there.r.result?.version, elapsed()], [["release"], "v1.2.3", 2 * H]);
+  const only = await said({ published: () => [] });
+  assert.deepEqual([events(only), only.r.result?.version], [["release"], "v1.2.3"]);
+  const missing = await said({});
+  assert.deepEqual(events(missing), ["tag-without-release", "gave-up"]);
+  assert.equal(Date.parse(missing.r.log.find(l => l.name === "note/tag-without-release").t), now + 3 * H);
+});
+
+test("7c: every read of a look has to work, and none of them alone says anything", async () => {
+  const published = t => [...(t >= 2.5 * H ? [["v1.2.3", 2.5 * H, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]], tags = t => t >= H ? [["v1.2.3", 1, true]] : [];
+  for (const read of ["releases?per_page", "release(tagName:", "TAG_COMMIT_DATE", "/compare/v1.2.3", "/compare/v1.2.2"]) {
+    const said = (end, until_) => go({ ...BARE, until: until(until_) }, { wakes: [[H, tag()]], gh: github({ ...PUBLISHES, published, tags, down: text => text.includes(read) && elapsed() >= H + MIN && elapsed() < end }) });
+    const back = await said(4.5 * H, 9);
+    assert.deepEqual([events(back), back.r.result?.version], [["release"], "v1.2.3"], read);
+    // Its own release is asked for first, so what fails after that no longer matters.
+    if (elapsed() < 4 * H) continue;
+    const dark = await said(99 * H, 6);
+    assert.deepEqual(events(dark), ["gave-up"], read);
+    assert.match(dark.wakes[0].text, /The tag v1\.2\.3 has the fix, but this watch saw no release for it\. The releases that already exist could not be read, so the fix may be out/, read);
+  }
+});
+
+test("7c: a comparison that failed is repeated every hour, also while a tag waits", async () => {
+  const published = () => [["v1.2.4", -1, COMMIT], ["v1.2.2", -29 * H, OLD]], tags = () => [["v1.2.3", -2, true]];
+  const said = (from, to, end = 6) => go({ ...BARE, until: until(end) }, { gh: github({ ...PUBLISHES, published, tags, down: text => text.includes("/compare/v1.2.4") && elapsed() >= from && elapsed() < to }) });
+  const early = await said(0, H / 2);
+  assert.deepEqual([events(early), early.r.result?.version, elapsed() <= 1.5 * H], [["release"], "v1.2.4", true]);
+  assert.match(early.notes.find(n => n.slug === "announce").text, /already exist could not be checked/);
+  const late = await said(0, 2.5 * H);
+  assert.deepEqual([events(late), late.r.result?.version], [["release"], "v1.2.4"]);
+  const never = await said(0, 9 * H);
+  assert.match(never.wakes.at(-1).text, /releases that already exist could not be read/);
+  // The last look is the first one that works, and finds nothing: then everything was checked.
+  const blind = to => go({ ...BARE, until: until(3.75) }, { gh: github({ ...PUBLISHES, published, tags, contains: name => name === "v1.2.3", down: text => text.includes("/compare/v1.2.4") && elapsed() < to }) });
+  assert.match((await blind(9 * H)).wakes.at(-1).text, /releases that already exist could not be read/);
+  assert.doesNotMatch((await blind(3.7 * H)).wakes.at(-1).text, /releases that already exist could not be read/);
+});
+
+test("7c: a tag that was gone and came back has two hours of its own", async () => {
+  const there = t => t < H || t >= 2.5 * H;
+  const x = await go({ ...BARE, until: until(6) }, { wakes: [[2.5 * H, tag()]], gh: github({ ...PUBLISHES, tags: t => there(t) ? [["v1.2.3", 0, true]] : [], gone: name => name === "v1.2.3" && !there(elapsed()) }) });
+  assert.equal(Date.parse(x.r.log.find(l => l.name === "note/tag-without-release").t), now + 4.5 * H);
+});
+
+test("7c: a comparison that fails only when the two hours are over is repeated an hour later", async () => {
+  const published = t => [...(t >= H ? [["v1.2.4", H, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]];
+  for (const wakes of [[], [[2.9 * H, wake(1, "workflow.started")], [3.8 * H, wake(2, "workflow.started")]]]) {
+    const x = await go({ ...BARE, workflows: ["release.yml"], until: until(8) }, { wakes, gh: github({ ...PUBLISHES, published, tags: () => [["v1.2.3", 0, true]], down: text => text.includes("/compare/v1.2.4") && elapsed() < 2.5 * H }) });
+    assert.deepEqual([x.r.result?.version, elapsed() <= 3 * H], ["v1.2.4", true]);
+  }
+});
+
+test("7c: other events do not hold up the hourly look at what already exists", async () => {
+  const at = new Set();
+  const x = await go({ ...BARE, workflows: ["release.yml"], until: until(7) }, { wakes: Array.from({ length: 13 }, (_, i) => [(i + 1) * H / 2, wake(i + 1, "workflow.started")]),
+    gh: github({ ...PUBLISHES, published: () => [["v1.2.4", -1, COMMIT], ["v1.2.2", -29 * H, OLD]], down: text => text.includes("/compare/v1.2.4") && !!at.add(elapsed()) && elapsed() < 2.1 * H }) });
+  assert.deepEqual([events(x), elapsed() <= 3.5 * H], [["release"], true]);
+  // They come shortly before every full hour here: the look still comes at the hour.
+  const steady = new Set();
+  await go({ ...BARE, workflows: ["release.yml"], until: until(5) }, { wakes: [58, 117, 176, 235].map((m, i) => [m * MIN, wake(i + 1, "workflow.started")]),
+    gh: github({ ...PUBLISHES, published: () => [["v1.2.4", -1, COMMIT], ["v1.2.2", -29 * H, OLD]], down: text => text.includes("/compare/v1.2.4") && !!steady.add(elapsed()) }) });
+  assert.ok([...steady].every((t, i, all) => !i || t - all[i - 1] <= H), String([...steady]));
+  const looks = [...at].filter(t => t > 5 * MIN);
+  assert.ok(looks.length >= 2 && looks.every((t, i) => !i || t - looks[i - 1] >= H / 2), String(looks));
+});
+
+test("7c: where tags get a GitHub release, the tag alone does not end the watch", async () => {
+  const x = await go(BARE, { gh: github(PUBLISHES), wakes: [[H, tag()], [H + 40 * MIN, shipped(2)]] });
+  assert.deepEqual(events(x), ["release"]);
+  assert.match(x.wakes[0].text, /release\.published #2/);
+  // The release can be there before the event of its tag is read.
+  const quick = await go(BARE, { gh: github({ ...PUBLISHES, published: t => [...(t > MIN ? [["v1.2.3", MIN, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]] }), wakes: [[H / 2, tag()]] });
+  assert.deepEqual([events(quick), quick.r.result.version], [["release"], "v1.2.3"]);
+  // A repository that only tags ends at the tag.
+  const bare = await go(BARE, { gh: github(), wakes: [[H, tag()]] });
+  assert.deepEqual([events(bare), elapsed()], [["release"], H]);
+});
+
+test("7c: the first release of a pinned version or a new line is judged by the earlier ones", async () => {
+  for (const pattern of ["v1.3.0", "v1.3.*", "v?.3.0"]) {
+    const before = { ...PUBLISHES, tags: t => t > -1 ? [["v1.3.0", 1, true]] : [] };
+    const x = await go({ ...BARE, pattern }, { gh: github({ ...before }), wakes: [[H, shipped(1, "v1.3.0")]] });
+    assert.deepEqual([events(x), elapsed()], [["release"], H], pattern);
+  }
+  // The same for a tag that appears during the watch.
+  const pinned = await go({ ...BARE, pattern: "v1.3.0" }, { gh: github(PUBLISHES), wakes: [[H, wake(1, "tag.created", { payload: { name: "v1.3.0" } })], [2 * H, shipped(2, "v1.3.0")]] });
+  assert.deepEqual([events(pinned), elapsed()], [["release"], 2 * H]);
+  // Releases of another package say nothing about this one.
+  const other = await go({ ...BARE, pattern: "kit-v1.3.0" }, { gh: github({ ...PUBLISHES, tags: () => [["kit-v1.3.0", 1, true]] }) });
+  assert.deepEqual([other.r.result.version, elapsed()], ["kit-v1.3.0", 0]);
+});
+
+test("7c: a tag that gets no release is told once after two hours, and the watch goes on", async () => {
+  const x = await go({ ...BARE, until: until(50) }, { gh: github(PUBLISHES), wakes: [[H, tag()], [5 * H, wake(2, "tag.created", { payload: { name: "v1.2.4" } })]] });
+  assert.deepEqual(events(x), ["tag-without-release", "gave-up"]);
+  assert.match(x.wakes[0].text, /^Tag without a release: o\/r v1\.\*[\s\S]*The tag v1\.2\.3 has the fix, but GitHub shows no release for it[\s\S]*tag\/v1\.2\.3[\s\S]*goes on[\s\S]*t3 workflow cancel run-A/);
+  const told = x.r.log.find(l => l.name === "note/tag-without-release").t;
+  assert.equal(Date.parse(told), now + 3 * H);
+  assert.match(x.wakes[1].text, /The tag v1\.2\.3 has the fix/);
+  assert.deepEqual(x.inbox, []);
+  const invoked = await go({ ...BARE, invoked: true, until: until(9) }, { gh: github(PUBLISHES), wakes: [[H, tag()]] });
+  assert.ok(!events(invoked).includes("tag-without-release") && invoked.notes.some(n => n.slug === "tag-without-release" && !n.inbox));
+  const later = await go(BARE, { gh: github(PUBLISHES), wakes: [[H, tag()], [9 * H, shipped(2, "v1.3.0")]] });
+  assert.deepEqual([events(later), later.r.result.version], [["tag-without-release", "release"], "v1.3.0"]);
+});
+
+test("7c: a hand-sent event proves neither a release nor another tag than the watched one", async () => {
+  const there = { ...PUBLISHES, tags: t => t > 0 ? [["v1.2.3", 1, true], ["v9.0.0", 2, true]] : [] };
+  const sent = async (event, options = {}) => { const x = await go({ ...BARE, until: until(5) }, { gh: github({ ...there, ...options }), wakes: [[H, { ...event, source: "manual" }]] }); return [events(x), elapsed()]; };
+  const other = { tags: t => t > 0 ? [["v9.0.0", 2, true]] : [] };
+  assert.deepEqual(await sent(shipped(1)), [["tag-without-release", "gave-up"], 5 * H + 1000]);
+  assert.deepEqual(await sent(shipped(1, "v9.0.0"), other), [["gave-up"], 5 * H + 1000]);
+  assert.deepEqual(await sent(wake(1, "tag.created", { payload: { name: "v9.0.0" } }), other), [["gave-up"], 5 * H + 1000]);
+  assert.deepEqual(await sent(shipped(1), { published: t => [...(t > MIN ? [["v1.2.3", MIN, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]] }), [["release"], H]);
+});
+
+test("7c: a release that came after the warning is found at the deadline, also without its event", async () => {
+  const late = t => [...(t > 5 * H ? [["v1.2.3", 5 * H, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]];
+  for (const setup of [() => {}, crowded()]) {
+    const x = await go({ ...BARE, until: until(8) }, { setup, gh: github({ ...PUBLISHES, published: late, tags: () => [["v1.2.3", 1, true]] }) });
+    assert.deepEqual([events(x), x.r.result?.version], [["tag-without-release", "release"], "v1.2.3"]);
+  }
+});
+
+test("7c: the release of the waiting tag itself counts, whatever older tag has the commit too", async () => {
+  // v1.0.9 has the commit but never got a release, and five newer releases without the commit hide the one of v1.2.3.
+  const line = Array.from({ length: 5 }, (_, i) => [`v1.9.${i}`, -i - 1, "f".repeat(40)]);
+  for (const from of [2 * H, 5 * H]) for (const setup of [() => {}, crowded()]) {
+    const x = await go({ ...BARE, until: until(8) }, { setup, wakes: [[H, tag()]], gh: github({ contains: ref => ref === "v1.2.3", published: t => [...line, ...(t > from ? [["v1.2.3", from, COMMIT]] : [])],
+      tags: t => t > 1.5 * H ? [["v1.2.3", 9, true], ["v1.0.9", 1, true]] : [] }) });
+    assert.deepEqual([events(x), x.r.result?.version], [from < 3 * H ? ["release"] : ["tag-without-release", "release"], "v1.2.3"]);
+  }
+});
+
+test("7c: a waiting tag that was moved off the commit or deleted proves nothing any more", async () => {
+  const out = from => t => [...(t > from ? [["v1.2.3", from, OLD]] : []), ["v1.2.2", -29 * H, OLD]];
+  // Moved before the time is over, and moved after the owner heard of it.
+  for (const [moved, told] of [[2 * H, []], [4 * H, ["tag-without-release"]]]) for (const deleted of [false, true]) {
+    const x = await go({ ...BARE, until: until(8) }, { wakes: [[H, tag()], ...(deleted ? [] : [[moved + MIN, shipped(2)]])], gh: github({ ...PUBLISHES, published: deleted ? PUBLISHES.published : out(moved),
+      contains: ref => ref === "v1.2.3" && elapsed() < moved, gone: ref => ref === "v1.2.3" && deleted && elapsed() >= moved }) });
+    assert.deepEqual(events(x), [...told, "gave-up"], `${moved / H} ${deleted}`);
+    assert.doesNotMatch(x.wakes.at(-1).text, /v1\.2\.3/);
+  }
+  // Another tag that has the commit now waits in its place, for its own two hours.
+  const next = await go({ ...BARE, until: until(8) }, { wakes: [[H, tag()]], gh: github({ ...PUBLISHES, contains: ref => ref === "v1.2.4" || (ref === "v1.2.3" && elapsed() < 2 * H), tags: t => t > 2 * H ? [["v1.2.4", 9, true]] : [] }) });
+  assert.deepEqual(events(next), ["tag-without-release", "gave-up"]);
+  assert.match(next.wakes[0].text, /The tag v1\.2\.4 has the fix/);
+  assert.equal(Date.parse(next.r.log.find(l => l.name === "note/tag-without-release").t), now + 5 * H);
+});
+
+test("7c: a release that could not be looked up is never called missing", async () => {
+  const dark = { ...PUBLISHES, tags: t => t > 5 * H - MIN ? [["v1.2.3", 9, true]] : [], down: text => unreadable(text) && elapsed() >= 5 * H - MIN };
+  const x = await go({ ...BARE, until: until(5) }, { setup: crowded(), gh: github(dark) });
+  assert.match(x.wakes[0].text, /The tag v1\.2\.3 has the fix, but this watch saw no release for it\. The releases that already exist could not be read/);
+  const y = await go({ ...BARE, until: until(4) }, { gh: github({ ...PUBLISHES, down: text => unreadable(text) && elapsed() > 2 * H }), wakes: [[H, tag()]] });
+  assert.deepEqual(events(y), ["gave-up"]);
+  assert.match(y.wakes[0].text, /could not be read, so the fix may be out/);
+});
+
+test("7c: a tag from before the start waits the same way; a missed event is caught when the time is over", async () => {
+  const old = { ...PUBLISHES, tags: () => [["v1.2.3", 1, true]] };
+  assert.deepEqual(events(await go({ ...BARE, until: until(9) }, { gh: github(old) })), ["tag-without-release", "gave-up"]);
+  const x = await go(BARE, { gh: github({ ...old, published: t => [...(t > H ? [["v1.2.3", H, COMMIT]] : []), ["v1.2.2", -29 * H, OLD]] }) });
+  assert.deepEqual([events(x), x.r.result.version, elapsed()], [["release"], "v1.2.3", 2 * H]);
+  // An unreadable GitHub is never a missing release.
+  const dark = await go({ ...BARE, until: until(6) }, { gh: github({ ...old, down: text => unreadable(text) && elapsed() > H && elapsed() < 4 * H }) });
+  assert.deepEqual(events(dark), ["tag-without-release", "gave-up"]);
+  assert.ok(Date.parse(dark.r.log.find(l => l.name === "note/tag-without-release").t) >= now + 4 * H);
+});
+
+test("7c: the same holds when code looks at the tags on a timer", async () => {
+  const tags = t => t > 1.5 * H ? [["v1.2.3", 9, true]] : [];
+  const x = await go({ ...BARE, until: until(9) }, { setup: crowded(), gh: github({ ...PUBLISHES, tags }) });
+  assert.deepEqual(events(x), ["tag-without-release", "gave-up"]);
+  const y = await go(BARE, { setup: crowded(), gh: github({ ...PUBLISHES, tags }), wakes: [[4 * H, shipped(1)]] });
+  assert.deepEqual([events(y), y.r.result.version], [["release"], "v1.2.3"]);
+  const last = await go({ ...BARE, until: until(5) }, { setup: crowded(), gh: github({ ...PUBLISHES, tags: t => t > 5 * H - MIN ? [["v1.2.3", 9, true]] : [] }) });
+  assert.match(last.wakes[0].text, /The tag v1\.2\.3 has the fix, but this watch saw no release/);
 });
