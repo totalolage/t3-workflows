@@ -1,7 +1,7 @@
 // Which tag of a repository already contains a commit. For repositories that publish no GitHub releases, and for those with more
-// matching tags than the github-repo connector can list. Everything here only reads, inside a step.
+// matching tags than the github-repo connector can list. Also which runs for a commit failed. Everything here only reads, inside a step.
 import { exec, GH, xng } from "./exangelos.ts";
-import { globMatches, sameKind } from "./v2g-release.ts";
+import { globMatches, publishFailed, sameKind } from "./v2g-release.ts";
 
 // `tag`: the oldest matching tag with the commit. `limit`: what could not be checked. Without a tag, a limit never means "not released".
 export const TagLook = Schema.Struct({ tag: Schema.NullOr(Schema.String), limit: Schema.NullOr(Schema.String) });
@@ -102,6 +102,47 @@ export const releaseOfTag = (repo: string, tag: string, until?: string) => Effec
   const { own } = yield* ask(repo, `query($o: String!, $r: String!, $t: String!) { repository(owner: $o, name: $r) { own: release(tagName: $t) { isDraft url publishedAt } } }`, { t: tag });
   if (own === undefined) return yield* bad(`The release of a tag of ${repo} could not be read`);
   return { expected, link: own && !own.isDraft && inTime(own.publishedAt, until) ? String(own.url) : null };
+});
+
+const RUNS = "{workflow_runs: [.workflow_runs[] | {id, name, run_attempt, run_number, conclusion, updated_at, html_url}]}";
+const runsOf = (repo: string, workflow: string, commit: string) => Effect.gen(function* () {
+  const runs: any[] = [];
+  // GitHub lists at most 1,000 runs.
+  for (let page = 1; page <= 10; page++) {
+    const out = yield* exec(GH, ["api", `repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=100&head_sha=${commit}${page > 1 ? `&page=${page}` : ""}`, "--jq", RUNS]);
+    const some = yield* Effect.try({ try: () => JSON.parse(out)?.workflow_runs, catch: (e) => e as Error });
+    if (!Array.isArray(some)) return yield* bad(`The workflow runs of ${repo} could not be read`);
+    runs.push(...some);
+    if (some.length < 100) return runs;
+  }
+  return yield* bad(`${repo} has more workflow runs than can be listed`);
+});
+// The full name of a commit, as the events and the runs give it.
+const commitNamed = (repo: string, sha: string) => Effect.gen(function* () {
+  const seen = yield* ask(repo, "query($o: String!, $r: String!, $s: String!) { repository(owner: $o, name: $r) { object(expression: $s) { ... on Commit { oid } } } }", { s: sha });
+  const oid = String(seen.object?.oid ?? "");
+  return /^[0-9a-f]{40}$/.test(oid) ? oid : yield* bad(`The commit could not be read in ${repo}`);
+});
+
+// The failed runs of these workflows for the commit, and in `made` the successful ones, which can have made up for a failure.
+// The connector tells nothing about a run that was over before its first poll. Only the newest attempt of a run counts: whoever repeated an
+// earlier one had seen it. With `until`, neither a failure nor a success after it counts.
+export const FailedRun = Schema.Struct({ id: Schema.Number, attempt: Schema.Number, workflow: Schema.String, number: Schema.Number, name: Schema.String, conclusion: Schema.String, link: Schema.String });
+export const FailedRuns = Schema.Struct({ commit: Schema.String, failed: Schema.Array(FailedRun), made: Schema.Array(Schema.Struct({ id: Schema.Number, attempt: Schema.Number, workflow: Schema.String })) });
+export const failedRuns = (repo: string, sha: string, workflows: ReadonlyArray<string>, until?: string) => Effect.gen(function* () {
+  const commit = /^[0-9a-f]{40}$/.test(sha) ? sha : yield* commitNamed(repo, sha);
+  const runs: any[] = [];
+  for (const workflow of workflows) {
+    for (const run of yield* runsOf(repo, workflow, commit)) {
+      if (inTime(run.updated_at, until)) runs.push({ ...run, attempt: { id: run.id, attempt: run.run_attempt ?? 1, workflow } });
+    }
+  }
+  return {
+    commit,
+    made: runs.filter((run) => run.conclusion === "success").map((run) => run.attempt),
+    failed: runs.filter((run) => publishFailed(run.conclusion)).sort((a, b) => a.id - b.id)
+      .map((run) => ({ ...run.attempt, number: run.run_number, name: String(run.name ?? run.attempt.workflow), conclusion: String(run.conclusion), link: String(run.html_url) })),
+  };
 });
 
 // The connector lists at most 1,000 refs, and GitHub narrows a pattern by its text anywhere in the name. It then fails every read with

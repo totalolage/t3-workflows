@@ -31,6 +31,9 @@ test("planSubscription: repo supports a pattern, branches, both, and a bare sha"
   assert.ok(bare.args.includes(`tags=["*"]`));
   const wf = planSubscription({ kind: "repo", repo: "o/r", pattern: "v*", workflows: ["release.yml"] });
   assert.match(wf.args.at(-1) ?? "", /workflow\.started$/);
+  const fails = planSubscription({ kind: "repo", repo: "o/r", sha: "abc", workflows: ["release.yml", "release.yml"] });
+  assert.equal(fails.args.at(-1), "tag.created,release.published,workflow.started,workflow.completed");
+  assert.ok(fails.args.includes(`workflows=["release.yml"]`));
 });
 
 test("versionToken and tagMatchesVersion: the version inside a name, never a prerelease of it", () => {
