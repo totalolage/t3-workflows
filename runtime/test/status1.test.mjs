@@ -288,3 +288,96 @@ test("a retry needs nobody, and the phase it interrupted needs its person again"
   await run();
   assert.deepEqual([...journal],before);
 });
+
+const MIN=60_000, iso=ms=>new Date(now+ms).toISOString();
+// Writes [minute, state, text, details] one after the other, and gives when each wait began, in minutes.
+const told=async(list,{earlier,after=0}={})=>{
+  reset();
+  const run=async()=>{
+    const status=createStatus("PR #1");
+    let i=0;
+    for (const [minute,...args] of list) {
+      if (i++===after && earlier!==undefined) status.continues(earlier);
+      __SC.now=now+minute*MIN;
+      await (args[0]==="hold" ? status.hold(...args.slice(1)) : args[0]==="restore" ? status.restore() : status(...args)).run();
+    }
+  };
+  await run();
+  const records=[...journal.values()], before=structuredClone(records);
+  used=[];
+  await run();
+  assert.deepEqual([...journal.values()],before,"a replay writes the same");
+  assert.deepEqual(records.map(x=>x.at),[...records.map(x=>x.at)].sort());
+  return records.map(x=>x.state==="waiting" ? (Date.parse(x.since??x.at)-now)/MIN : x.since===undefined ? x.state : assert.fail("only a wait has a start"));
+};
+const DRAFT=["waiting","Waiting for the draft",{waitsFor:"approval",needsPerson:true}], REVIEW=["waiting","Waiting for a review",{waitsFor:"review"}], DEEP=["waiting","Waiting for the deep review",{waitsFor:"review"}];
+const LOOK=["working","Checking"], BUSY=["hold","Waiting because the machine is busy",{waitsFor:"machine"}];
+
+test("a regular check, changed facts and a busy machine do not begin a wait anew, also over many hours", async()=>{
+  assert.deepEqual(await told([[0,...DRAFT],[30,...LOOK],[30.1,...DRAFT],[60,...LOOK],[60.1,...DRAFT],[600,...LOOK],[600.1,...DRAFT]]),[0,"working",0,"working",0,"working",0]);
+  assert.deepEqual(await told([[0,"waiting","A",{waitsFor:"review",facts}],[300,"waiting","A",{waitsFor:"review"}],[301,...LOOK],[302,"waiting","B",{waitsFor:"review"}]]),[0,0,"working",0]);
+  assert.deepEqual(await told([[0,...REVIEW],[60,...BUSY],[70,"restore"],[80,...LOOK],[81,...BUSY],[82,"restore"],[83,...REVIEW]]),[0,60,0,"working",60,"working",0]);
+  assert.ok(!("since" in journal.get("status/1")));
+  assert.deepEqual([journal.get("status/3").at,journal.get("status/3").since],[iso(70*MIN),iso(0)]);
+});
+
+test("after more than 15 minutes the same wait begins anew", async()=>{
+  for (const [minutes,since] of [[15,0],[15.01,75.01]]) {
+    assert.deepEqual(await told([[0,...REVIEW],[60,...LOOK],[60+minutes,...REVIEW]]),[0,"working",since]);
+    assert.deepEqual(await told([[0,...REVIEW],[60,...BUSY],[60+minutes,"restore"]]),[0,60,since]);
+  }
+  // Several short interruptions in a row are one when the wait was not there in between.
+  assert.deepEqual(await told([[0,...REVIEW],[60,...LOOK],[68,...DRAFT],[76,...REVIEW]]),[0,"working",68,76]);
+});
+
+test("another reason, a question and a wait that needs somebody else are not the same wait", async()=>{
+  const twice=(a,b)=>told([[0,...a],[5,...b]]).then(x=>x[1]);
+  assert.equal(await twice(REVIEW,["waiting","Waiting for a review",{waitsFor:"checks"}]),5);
+  assert.equal(await twice(REVIEW,["waiting","Waiting for a review",{waitsFor:"review",needsPerson:true}]),5);
+  assert.equal(await twice(REVIEW,["waiting","Waiting for a review"]),5);
+  assert.equal(await twice(["waiting","A",{waitsFor:"other"}],["waiting","B",{waitsFor:"other"}]),5);
+  assert.equal(await twice(["waiting","A",{waitsFor:"other"}],["waiting","A",{waitsFor:"other",facts}]),0);
+  assert.equal(await twice(["waiting","A"],["waiting","B"]),5);
+  for (const word of ["review","checks"]) for (const pair of [["other",word],[word,"other"]]) assert.equal(await twice(...pair.map(waitsFor=>["waiting","A",{waitsFor}])),5,pair.join());
+  // Without a word the run may have a question open. A wait that needs somebody has none open.
+  assert.equal(await twice(["waiting","A"],["waiting","A",{waitsFor:"review"}]),5);
+  assert.equal(await twice(["waiting","A",{waitsFor:"review"}],["waiting","A"]),5);
+  assert.equal(await twice(["waiting","A"],["waiting","A",{facts}]),5);
+  assert.deepEqual(await told([[0,"waiting","Draft ready"],[1,...LOOK],[2,"waiting","Draft ready"]]),[0,"working",2]);
+  assert.deepEqual(await told([[0,"waiting","Draft ready",{needsPerson:true}],[30,...LOOK],[31,"waiting","Draft ready",{needsPerson:true}],[32,...LOOK],[33,"waiting","Changed",{needsPerson:true}]]),[0,"working",0,"working",33]);
+  assert.deepEqual(await told([[0,"blocked","Question"],[1,...LOOK],[2,"blocked","Question"],[3,"waiting","Question"],[4,"blocked","Question"]]),["blocked","working","blocked",3,"blocked"]);
+});
+
+test("a run that takes over keeps the time of the same wait, also after a short first wait with the same word", async()=>{
+  const earlier={schema:"t3wf/status",v:1,about:"PR #1",now:"Waiting for a review, in older words",state:"waiting",waitsFor:"review",at:iso(-60*MIN),since:iso(-3000*MIN)};
+  for (const after of [0,1,2,3]) {
+    const said=await told([[0,...LOOK],[0.1,...DEEP],[0.2,...LOOK],[1,...REVIEW],[40,...LOOK],[41,...REVIEW]],{earlier,after});
+    assert.deepEqual(said,["working",after<2?-3000:0.1,"working",-3000,"working",-3000],String(after));
+  }
+  // Its own time counts when nothing earlier is on record, and an older version without a word is known by its text.
+  const {since,waitsFor,...plain}=earlier;
+  assert.deepEqual(await told([[0,...LOOK],[1,...REVIEW]],{earlier:{...plain,waitsFor}}),["working",-60]);
+  assert.deepEqual(await told([[0,...LOOK],[1,...REVIEW]],{earlier:plain}),["working",1]);
+  assert.deepEqual(await told([[0,...LOOK],[1,...REVIEW]],{earlier:{...plain,now:REVIEW[1]}}),["working",-60]);
+  // A question of the new run has nothing earlier, and neither has another wait with the text of an "other" one.
+  assert.deepEqual(await told([[0,...LOOK],[1,"waiting",REVIEW[1]]],{earlier:{...plain,now:REVIEW[1]}}),["working",1]);
+  assert.deepEqual(await told([[0,...LOOK],[1,...REVIEW]],{earlier:{...plain,now:REVIEW[1],waitsFor:"other"}}),["working",1]);
+  // The deep review of a draft that waits for its owner has another reason.
+  assert.deepEqual(await told([[0,...LOOK],[0.1,...DEEP],[0.2,...LOOK],[1,...DRAFT]],{earlier:{...earlier,now:DRAFT[1],waitsFor:"approval",needsPerson:true}}),["working",0.1,"working",-3000]);
+  // The 15 minutes count from the first status of the run, whenever the earlier one was read.
+  for (const [minute,start] of [[15,-3000],[15.01,15.01]]) for (const after of [0,1]) assert.deepEqual(await told([[0,...LOOK],[minute,...REVIEW]],{earlier,after}),["working",start]);
+  assert.deepEqual(await told([[0,...LOOK],[10,"working","Reading comments"],[20,...REVIEW]],{earlier}),["working","working",20]);
+});
+
+test("a wait on record gets the earlier time with its next report, once", async()=>{
+  const earlier={now:"x",state:"waiting",waitsFor:"review",at:iso(-60*MIN)};
+  assert.deepEqual(await told([[0,...REVIEW],[1,...REVIEW],[2,...REVIEW]],{earlier,after:1}),[0,-60]);
+  assert.deepEqual(await told([[0,...REVIEW],[1,...REVIEW]],{earlier:{...earlier,at:iso(MIN)},after:1}),[0]);
+  assert.deepEqual(await told([[0,...REVIEW],[1,...REVIEW]],{earlier:{...earlier,waitsFor:"checks"},after:1}),[0]);
+});
+
+test("an earlier status that is missing, unreadable, of another state or from the future changes nothing", async()=>{
+  const good={now:"Waiting for a review",state:"waiting",waitsFor:"review",at:iso(-MIN)};
+  for (const earlier of [null,"cut off…",7,[],{},{...good,at:"yesterday"},{...good,at:undefined},{...good,at:1},{...good,at:"1"},{...good,at:{toString:null}},{...good,at:"2025-99-99T00:00:00.000Z"},{...good,at:"2025-02-29T00:00:00.000Z"},{...good,since:{toString:null}},{...good,now:null},{...good,state:"blocked"},{...good,state:"working"},{...good,state:"done"},{...good,at:iso(9*MIN)},{...good,needsPerson:true}])
+    assert.deepEqual(await told([[0,...LOOK],[1,...REVIEW]],{earlier}),["working",1],JSON.stringify(earlier));
+});

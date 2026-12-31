@@ -61,6 +61,13 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // The connector's tag globs: "*" is any run of characters, "/" included, and "?" is one character.
 export const globMatches = (glob: string, name: string) =>
   new RegExp(`^${escapeRe(glob).replaceAll("\\*", ".*").replaceAll("\\?", ".")}$`).test(name);
+// Are these two tags of the same kind, so that only the numbers from the version on differ? "kit2-v1.0" and "kit2-v1.10" are, "kit1-v1.0" is of
+// another kind. A name without a clear version, such as "nightly-3", is of a kind of its own.
+const kindOf = (tag: string) => {
+  const version = [...tag.matchAll(/(?<![a-z\d.])(?:v\d|\d+\.\d)/gi)].at(-1)?.index ?? tag.length;
+  return tag.slice(0, version) + tag.slice(version).replace(/\d+/g, "~"); // "~" is in no tag
+};
+export const sameKind = (a: string, b: string) => kindOf(a) === kindOf(b);
 // Does a tag or release name stand for this version? "v1.2.3", "1.2.3", "pkg@1.2.3", "release/1.2.3"; never "1.2.3-rc.1".
 export const tagMatchesVersion = (tag: string, version: string) => {
   const v = version.trim().replace(/^[vV]/, "");

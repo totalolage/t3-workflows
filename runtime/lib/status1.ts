@@ -28,8 +28,9 @@ const WAITS_FOR = [
 ] as const;
 export type WaitsFor = typeof WAITS_FOR[number];
 // needsPerson: the run waits for something only the person it belongs to can do, and no question about it is open.
-// Leave it out while a question is open or when somebody else is awaited.
+// Leave it out while a question is open or when somebody else is awaited. An open question has no waitsFor either.
 // waitsFor counts only in the state "waiting". In any other state, and for an unknown word, it is left out.
+// at: when the record was written. since: when the wait began, if that was earlier.
 // icon: a Lucide name for a situation that none of the words fits. Without it, or when it is no such name, the record gets the icon of
 // `waitsFor`, or the one for the state "working".
 type Details = { about?: string; facts?: readonly StatusFact[]; watch?: StatusWatch; needsPerson?: boolean; waitsFor?: WaitsFor; icon?: string };
@@ -50,7 +51,18 @@ const Status = Schema.Struct({
   waitsFor: Schema.optional(Schema.Literals(WAITS_FOR)),
   icon: Schema.optional(Schema.Struct({ kind: Schema.Literals(["lucide"]), name: Schema.String })),
   at: Schema.String,
+  since: Schema.optional(Schema.String),
 });
+
+// A wait that comes back within this time is still the same one, whatever came in between: a check, a busy machine, another short wait, or
+// a new run that took over. Known limit: a wait for a review that begins again after such a quick fix counts from before the fix.
+const SAME_WAIT = 15 * 60_000;
+type Wait = Pick<typeof Status.Type, "state" | "now" | "waitsFor" | "needsPerson"> & { since: string; seen?: number }; // seen: when it was last on
+// A run that waits without a word for it may have a question open, and a question neither keeps nor passes on a time.
+const isWait = (w: Pick<Wait, "state" | "waitsFor" | "needsPerson">) => w.state === "waiting" && !!(w.waitsFor || w.needsPerson);
+// Texts change between versions, so they count only where no word tells the wait.
+const sameWait = (earlier: Omit<Wait, "since">, next: Omit<Wait, "since">) => isWait(next) && !!earlier.needsPerson === !!next.needsPerson &&
+  (!earlier.waitsFor || earlier.waitsFor === next.waitsFor) && (!!earlier.waitsFor && earlier.waitsFor !== "other" || earlier.now === next.now);
 
 // Bound the escaped record as well as the visible text. Never shorten a routing key.
 function line(text: string, limit: number) {
@@ -85,12 +97,23 @@ export function createStatus(about: string, branch?: string) {
   type Snapshot = { state: StatusState; now: string; about: string; facts?: StatusFact[]; watch?: StatusWatch; needsPerson?: true; waitsFor?: WaitsFor; icon?: StatusIcon };
   let current: Snapshot | undefined;
   let beforeWait: Snapshot | undefined;
+  let begun = 0; // when this run wrote its first status
+  let waits: Wait[] = [];
+  let on: Wait | undefined; // the wait on record now
   const write = Effect.fn(function* (snapshot: Snapshot) {
     const key = JSON.stringify(snapshot);
     if (previous === key) return;
-    yield* T3.step(prefix + ++changes, { returns: Status }, Effect.sync(() => ({
-      schema: "t3wf/status" as const, v: 1 as const, ...snapshot, at: new Date(Date.now()).toISOString(),
-    })));
+    const recent = (at: number) => waits.filter((w) => w === on || at - (w.seen ?? (begun || at)) <= SAME_WAIT);
+    const record = yield* T3.step(prefix + ++changes, { returns: Status }, Effect.sync(() => {
+      const now = Date.now(), at = new Date(now).toISOString(), since = recent(now).filter((w) => sameWait(w, snapshot)).map((w) => w.since).sort()[0];
+      return { schema: "t3wf/status" as const, v: 1 as const, ...snapshot, at, ...(since < at ? { since } : {}) };
+    }));
+    const at = Date.parse(record.at);
+    begun ||= at;
+    waits = recent(at);
+    if (on) on.seen = at;
+    on = isWait(snapshot) ? { ...snapshot, since: record.since ?? record.at } : undefined;
+    if (on) waits.push(on);
     previous = key;
     current = snapshot;
   });
@@ -112,6 +135,16 @@ export function createStatus(about: string, branch?: string) {
   // a wait ends by itself, so nobody is needed until the phase is back. It
   // waits for something of its own.
   return Object.assign(report, {
+    // For a run that takes over from another: `earlier` is the last status of that one apart from "working", read in a step. When this run
+    // reports the same wait within SAME_WAIT of its first status, the wait began when it did there. Anything else is ignored.
+    continues: (earlier: unknown) => {
+      const e = (earlier ?? {}) as Partial<typeof Status.Type>, start: unknown = e.since ?? e.at;
+      const began = typeof start === "string" ? Date.parse(start) : NaN;
+      if (e.state !== "waiting" || typeof e.now !== "string" || !Number.isFinite(began) || new Date(began).toISOString() !== start) return;
+      const wait: Wait = { state: e.state, now: e.now, waitsFor: e.waitsFor, needsPerson: e.needsPerson, since: start };
+      waits.push(wait);
+      if (on && sameWait(wait, on) && wait.since < on.since) previous = ""; // the next report of it writes the earlier time
+    },
     hold: Effect.fn(function* (now: string, details: Pick<Details, "waitsFor" | "icon"> = {}) {
       if (!current) return;
       beforeWait ??= current;

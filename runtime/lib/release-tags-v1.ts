@@ -1,7 +1,7 @@
 // Which tag of a repository already contains a commit. For repositories that publish no GitHub releases, and for those with more
 // matching tags than the github-repo connector can list. Everything here only reads, inside a step.
 import { exec, GH, xng } from "./exangelos.ts";
-import { globMatches } from "./v2g-release.ts";
+import { globMatches, sameKind } from "./v2g-release.ts";
 
 // `tag`: the oldest matching tag with the commit. `limit`: what could not be checked. Without a tag, a limit never means "not released".
 export const TagLook = Schema.Struct({ tag: Schema.NullOr(Schema.String), limit: Schema.NullOr(Schema.String) });
@@ -26,7 +26,8 @@ const ask = (repo: string, query: string, vars: Record<string, string>) => Effec
 
 // A tag that contains the commit points to it or to a later one. So the listing, newest commit first, ends a day before the commit:
 // clocks differ. The pattern comes before the cut, because a repository can tag many packages.
-export const tagWith = (repo: string, sha: string, pattern = "*") => Effect.gen(function* () {
+// `except`: tags that were looked at already.
+export const tagWith = (repo: string, sha: string, pattern = "*", except: ReadonlySet<string> = new Set()) => Effect.gen(function* () {
   const names: string[] = [];
   let after = "", oid = "", floor = 0, more = true, ended = false;
   for (let page = 0; more && page < PAGES; page++) {
@@ -55,7 +56,7 @@ export const tagWith = (repo: string, sha: string, pattern = "*") => Effect.gen(
     names.length > MOST && `Only the newest ${MOST} matching tags of ${repo} were checked. An older one may already have the fix.`,
     ended && `Not every tag of ${repo} from before ${new Date(floor).toISOString()} was checked.`,
   ].filter(Boolean).join(" ") || null;
-  const oldestFirst = names.slice(0, MOST).reverse();
+  const oldestFirst = names.slice(0, MOST).reverse().filter((name) => !except.has(name));
   for (let i = 0; i < oldestFirst.length; i += BATCH) {
     const some = oldestFirst.slice(i, i + BATCH);
     const answer = yield* ask(repo, compareQuery(some.length), { s: oid, ...Object.fromEntries(some.map((name, n) => [`t${n}`, "refs/tags/" + name])) });
@@ -68,6 +69,39 @@ export const tagWith = (repo: string, sha: string, pattern = "*") => Effect.gen(
     }
   }
   return { tag: null as string | null, limit };
+});
+
+// The published GitHub releases, newest first: one page of them, or with `tag` as many as it takes to see one of its kind. `expected`: there is
+// one, or there are more releases than were read, so nobody knows.
+const RELEASE_PAGES = 10;
+const releaseRows = (repo: string, size: number, page: number) => Effect.map(
+  exec(GH, ["api", `repos/${repo}/releases?per_page=${size}${page > 1 ? `&page=${page}` : ""}`, "--jq", '.[] | if .draft then "~" else ([.tag_name, .html_url, .published_at] | @tsv) end']),
+  (out: string) => out.split("\n").filter((l) => l !== ""));
+export const releasesOf = (repo: string, tag?: string) => Effect.gen(function* () {
+  // "~", which no tag can contain, stands for a draft, so that a full page is known as one.
+  const all: Array<{ tag: string; link: string; at: string }> = [];
+  let more = true, expected = false;
+  for (let page = 1; more && !expected && page <= (tag ? RELEASE_PAGES : 1); page++) {
+    const rows: string[] = yield* releaseRows(repo, 100, page);
+    for (const [name, link, at] of rows.map((l) => l.split("\t"))) if (name !== "~") all.push({ tag: name, link: link ?? `https://github.com/${repo}/releases/tag/${encodeURIComponent(name)}`, at: at ?? "" });
+    expected = !!tag && all.some((r) => sameKind(tag, r.tag));
+    more = rows.length >= 100;
+  }
+  if (tag && more && !expected) more = (yield* releaseRows(repo, 1, RELEASE_PAGES * 100 + 1)).length > 0;
+  return { all, expected: expected || more };
+});
+
+// A tag of a repository that gives its tags a GitHub release proves only that a release was begun.
+// `expected`: this repository publishes releases for tags of this kind, or that could not be ruled out. `link`: the release this tag already
+// has. One that did not come before `until` does not count.
+export const TagRelease = Schema.Struct({ expected: Schema.Boolean, link: Schema.NullOr(Schema.String) });
+export const inTime = (at: unknown, until?: string) => !until || Date.parse(String(at)) < Date.parse(until);
+export const releaseOfTag = (repo: string, tag: string, until?: string) => Effect.gen(function* () {
+  const { expected } = yield* releasesOf(repo, tag);
+  if (!expected) return { expected, link: null };
+  const { own } = yield* ask(repo, `query($o: String!, $r: String!, $t: String!) { repository(owner: $o, name: $r) { own: release(tagName: $t) { isDraft url publishedAt } } }`, { t: tag });
+  if (own === undefined) return yield* bad(`The release of a tag of ${repo} could not be read`);
+  return { expected, link: own && !own.isDraft && inTime(own.publishedAt, until) ? String(own.url) : null };
 });
 
 // The connector lists at most 1,000 refs, and GitHub narrows a pattern by its text anywhere in the name. It then fails every read with
