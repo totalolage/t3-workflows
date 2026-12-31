@@ -37,14 +37,14 @@ export const planSubscription = (p: ReleaseInput): Plan => {
   const tagsOn = p.pattern !== undefined || (!!p.sha && !branchesOn);
   if (!tagsOn && !branchesOn) throw new Error("kind repo needs `pattern`, `branches` or `sha`");
   const globs = JSON.stringify([p.pattern ?? "*"]);
-  const types = [...(tagsOn ? ["tag.created", "release.published"] : []), ...(branchesOn ? ["branch.created", "branch.moved"] : []), ...(has(p.workflows) ? ["workflow.started"] : [])];
+  const types = [...(tagsOn ? ["tag.created", "release.published"] : []), ...(branchesOn ? ["branch.created", "branch.moved"] : []), ...(has(p.workflows) ? ["workflow.started", ...(p.sha ? ["workflow.completed"] : [])] : [])];
   return {
     connector: "github-repo",
     args: [
       p.repo,
       ...(tagsOn ? [`tags=${globs}`, `releases=${globs}`] : []),
       ...(branchesOn ? [`branches=${JSON.stringify(p.branches)}`] : []),
-      ...(has(p.workflows) ? [`workflows=${JSON.stringify(p.workflows)}`] : []),
+      ...(has(p.workflows) ? [`workflows=${JSON.stringify([...new Set(p.workflows)])}`] : []),
       "--types",
       types.join(","),
     ],
@@ -76,6 +76,23 @@ export const tagMatchesVersion = (tag: string, version: string) => {
   return t.replace(/^[vV]/, "") === v || new RegExp(`[@/_-][vV]?${escapeRe(v)}$`).test(t);
 };
 export const matchingTag = (version: string, names: ReadonlyArray<string>) => names.find((n) => tagMatchesVersion(n, version)) ?? null;
+
+// How a run ends that published nothing and should have. A skipped or neutral one had nothing to publish.
+export const publishFailed = (conclusion: unknown) => typeof conclusion === "string" && !["success", "skipped", "neutral"].includes(conclusion);
+// `at`: when it ended.
+type Ended = { readonly workflow: string; readonly at: string };
+// Whether `made`, a successful attempt, ended after the failed one. The numbers of the runs do not tell: an older run can be started again.
+export const madeUpFor = (failed: Ended, made: Ended) => made.workflow === failed.workflow && Date.parse(made.at) > Date.parse(failed.at);
+// The finished runs of these workflows for this commit among the events of one wake. The events name it in full and in lower case, the caller perhaps
+// not. The selectors of a subscription can be changed.
+const finishedRuns = (events: ReadonlyArray<WakeEventLike & { link?: string | null }>, commit: string, workflows: ReadonlyArray<string>, counts: (conclusion: unknown) => boolean) => events
+  .filter((e) => e.type === "workflow.completed" && String(pl(e).sha).startsWith(commit.toLowerCase()) && workflows.includes(String(pl(e).workflow)) && counts(pl(e).conclusion))
+  .map((e) => ({ e, x: pl(e), id: Number(pl(e).runId), attempt: Number(pl(e).attempt), workflow: String(pl(e).workflow), at: e.occurredAt ?? "" }));
+export const succeededRunsOf = (events: ReadonlyArray<WakeEventLike>, commit: string, workflows: ReadonlyArray<string>): Ended[] =>
+  finishedRuns(events, commit, workflows, (c) => c === "success").map(({ workflow, at }) => ({ workflow, at }));
+export const failedRunsOf = (events: ReadonlyArray<WakeEventLike & { link?: string | null }>, commit: string, workflows: ReadonlyArray<string>) =>
+  finishedRuns(events, commit, workflows, publishFailed)
+    .map(({ e, x, id, attempt, workflow, at }) => ({ id, attempt, workflow, at, number: Number(x.runNumber), name: String(x.name), conclusion: String(x.conclusion), link: str(x.url) ?? e.link ?? "" }));
 
 // A name list of a Jira field as the connector prints it ("v1.2.3" or "v1.2.3, v2.0.0"); null and "" are empty.
 const names = (x: unknown): string[] =>

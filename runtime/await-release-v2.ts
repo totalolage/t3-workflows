@@ -1,5 +1,5 @@
 // Wakes the owner thread once when the release is found, or once when the watch gives up without it. With a known commit also once when
-// its tag stays without a release.
+// its tag stays without a release, and once for each failed run of a workflow in `workflows` for it.
 // Plans, heads-ups, recovering gaps and a person's cancel stay quiet notes.
 import { retryDelay } from "./lib/reconnect-v1.ts";
 import { safeRuntime } from "./lib/runtime-v1.ts";
@@ -38,9 +38,11 @@ import { wakeOwner } from "./lib/owner-wake-v1.ts";
 //   - `branches` (globs): branch.created and branch.moved. With `sha`, a tag, release or branch head counts only when it
 //     contains that commit (gh compare). Tags and releases are watched with `pattern`, or, without `branches`, with `sha`.
 //   workflow.started on `workflows` is passed on as an early heads-up.
+//   With a sha, a failed run of one of these `workflows` for exactly that commit wakes the owner once per attempt, and the watch goes on. It
+//   never starts a run again. A run started on another commit is not noticed.
 //   With a sha, a tag ends the watch only where tags of its kind get no GitHub releases. Elsewhere the release has to follow. When it has not
 //   after TAG_GRACE, the owner hears once of the tag without a release, and the watch goes on.
-//   A look at tags and releases of which one read fails counts as not made: it says nothing, and is made again.
+//   A look at tags, releases or runs of which one read fails counts as not made: it says nothing, and is made again.
 //   With a sha, when more tags match than the connector can list, the watch goes on without them and code looks at the newest tags on
 //   a timer, and once more at the deadline.
 // `pr` instead of `sha` (kind "repo"): first waits until that pull request merges (lib/pr-merge-v1.ts), then goes on with the merge
@@ -57,11 +59,11 @@ import { wakeOwner } from "./lib/owner-wake-v1.ts";
 //
 import { ack, cancelOwn, exec, GH, Wake, xng, type WakeEvent } from "./lib/exangelos.ts";
 import { subscribeV2, Sub2, retireLegacyOrFail, Retired, containsFix, refExists, publishedFor, Published, Admission, releaseLease } from "./lib/v2g-xng.ts";
-import { acceptsWake, segmentAtCutoff } from "./lib/v2h-pure.ts";
+import { acceptsWake, segmentAtCutoff, takeWake } from "./lib/v2h-pure.ts";
 import { acknowledge, checkBacklog, persistBatch, releaseEvidence } from "./lib/pending-v1.ts";
-import { classify, globMatches, planSubscription, versionToken } from "./lib/v2g-release.ts";
+import { classify, failedRunsOf, globMatches, madeUpFor, planSubscription, succeededRunsOf, versionToken } from "./lib/v2g-release.ts";
 import { followPull, pullProblem, pullUrl, TROUBLE } from "./lib/pr-merge-v1.ts";
-import { inTime, releaseOfTag, releasesOf, TagLook, TagRelease, tagWith, tooManyTags, withoutTags } from "./lib/release-tags-v1.ts";
+import { FailedRun, FailedRuns, failedRuns, inTime, releaseOfTag, releasesOf, TagLook, TagRelease, tagWith, tooManyTags, withoutTags } from "./lib/release-tags-v1.ts";
 import { claimLeaseStrict } from "./lib/lease-strict.ts";
 import { guardSubscribe, pullBacklog, recordCancel, upkeepRelease } from "./lib/ml2-xng.ts";
 import { actionBy, backlogRange, isBacklog, isCancelled, isHeld, isLifecycle, isStalled, RESUMED, stopWho, whoText } from "./lib/ml2-pure.ts";
@@ -87,7 +89,7 @@ const Payload = Schema.Struct({
   sha: Schema.optional(Schema.String), // the fix commit
   pr: Schema.optional(Schema.Number), // or the pull request that brings it, by its number in `repo`
   stopAtMerge: Schema.optional(Schema.Boolean), // with `pr`: the merge is all the owner waits for
-  workflows: Schema.optional(Schema.Array(Schema.String)), // release workflow files for an early workflow.started
+  workflows: Schema.optional(Schema.Array(Schema.String)), // release workflow files: an early workflow.started, and with a commit the failures
   intent: Schema.String,
   until: Schema.optional(Schema.String),
   invoked: Schema.optional(Schema.Boolean), // a calling workflow reads the result and tells the owner itself
@@ -211,6 +213,11 @@ const foundEntry = (runId: string) => store.entry(`${NAME}/found/${runId}`, Foun
 const specOf = (p: Payload) =>
   Effect.gen(function* () {
     const plan = yield* Effect.try({ try: () => planSubscription(p), catch: (e) => e as Error }); // keep the reason readable
+    // The connector could read nothing at all with a name that does not exist.
+    for (const name of p.kind === "repo" ? new Set(p.workflows) : []) {
+      yield* Effect.catch(exec(GH, ["api", `repos/${p.repo}/actions/workflows/${encodeURIComponent(name)}`, "--jq", ".id"]),
+        (e) => /HTTP 404/.test(String(e)) ? Effect.fail(new Error(`${p.repo} has no workflow ${name}`)) : Effect.succeed(""));
+    }
     const h = p.then;
     return {
       connector: plan.connector,
@@ -319,6 +326,8 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   }
   const channel = `wake-${run.id}`;
   const spec = yield* step("spec", { returns: Spec }, specOf(p));
+  const publishers = p.kind === "repo" && p.sha ? [...new Set(p.workflows)] : [];
+  let commit = p.sha ?? ""; // the first look at the runs gives it in full
   let options = { runId: run.id, workflow: NAME, channel, connector: spec.connector, args: [...spec.args], intent: `${p.intent} (workflow ${NAME})`, until: p.until, similarOk: p.replaces ? [...p.replaces] : undefined };
   const sub = yield* step("subscribe", { reconnect: setupRead, returns: Sub2, retry: RETRY },
     guardSubscribe({ workflow: NAME, runId: run.id, connector: spec.connector }, subscribeV2(options)));
@@ -345,6 +354,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: spec.connector },
   });
   const giveUp = (slug: string, detail: string, now: string, reason: string) => Effect.gen(function* () {
+    for (const failed of lateFailures) yield* tellFailed(failed, true);
     yield* reportEnd(slug, detail);
     yield* situation("done", now);
     return yield* stop(reason);
@@ -377,13 +387,41 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   let noProof = ""; // the repo offers nothing that proves a release
   const limits: string[] = [];
   const tagsKnown = new Set<string>(); // every tag with the commit that an event or a look showed
+  const toldRuns = new Set<string>();
+  const lateFailures: Array<typeof FailedRun.Type> = []; // reported after the deadline. The last look may show their success, so they are told at the end
+  const succeeded: Array<typeof FailedRuns.Type["made"][number]> = []; // every successful attempt that was seen: a failure that ended before one is not told
+  let looked = ""; // the subscription whose earlier runs were looked at
+  let looks = 0;
+  let looksAt = 0; // when the next look is due
+  let runsUnread = false;
   let tagWaiting = ""; // it has the commit, but its release is missing
   let tagSeen = ""; // the tag that waits since `tagSince`
   let tagSince = 0;
   let tagTold = false;
   // What the end has to say about the way there.
   const leftOpen = () => [tagWaiting && `The tag ${tagWaiting} has the fix, but this watch saw no release for it.`,
-    byTag && unchecked && "The releases that already exist could not be read, so the fix may be out."].filter(Boolean).join(" ");
+    byTag && unchecked && "The releases that already exist could not be read, so the fix may be out.",
+    runsUnread && `The runs of ${publishers.join(", ")} could not be read, so a failed one may not have been reported.`].filter(Boolean).join(" ");
+  const tellFailed = (failed: typeof FailedRun.Type, last = false) => Effect.gen(function* () {
+    const id = `${failed.id}-${failed.attempt}`;
+    if (toldRuns.has(id) || succeeded.some((made) => madeUpFor(failed, made))) return;
+    toldRuns.add(id);
+    const text = noteText(`Publishing failed: ${label(p)}`,
+      `${failed.name} run #${failed.number}, attempt ${failed.attempt}, for the awaited commit ended with "${failed.conclusion}".`, failed.link,
+      `As far as this watch can see, no release with the fix ${last ? "was published before the deadline" : "has been published"}.` + (unchecked ? " It could not read the releases that already exist." : ""),
+      `${last ? "This watch has reached its deadline and ends now." : "This watch goes on and tells you when the release is out."} It starts nothing again: whether to rerun is your decision.`, why);
+    if (!p.invoked) yield* tellOwner(`publish-failed-${id}`, text);
+    yield* quietNote(`publish-failed-${id}`, text, "warn");
+  });
+  // One look at the runs the connector may have missed.
+  const lookAtRuns = (name: string, last = false) => Effect.gen(function* () {
+    const look = yield* step.try(name, { reconnect: false, returns: FailedRuns, retry: RETRY }, Effect.suspend(() => failedRuns(p.repo!, commit, publishers, p.until)));
+    runsUnread = look.outcome !== "done";
+    if (look.outcome !== "done") return;
+    commit = look.value.commit;
+    succeeded.push(...look.value.made);
+    for (const failed of look.value.failed) yield* tellFailed(failed, last);
+  });
   const startEvidence = releaseEvidence(p.until, current, monitorNote);
   const released = (hit: typeof Existing.Type): Found | null => hit.version
     ? { version: hit.version, link: hit.link, event: `${p.repo} already has ${p.sha ? `the commit in ${hit.version}` : `the tag ${hit.version}`}`, at: "", real: true } : null;
@@ -423,6 +461,8 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
       }
       if (found) return "";
     }
+    // The connector may not have reported a run that failed shortly before the deadline.
+    if (publishers.length) yield* lookAtRuns("runs-final", true);
     return unseen;
   });
   const endAtCutoff = (held: boolean) => Effect.gen(function* () {
@@ -613,7 +653,22 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
           "Watch limit reached, no release found", "tag timer limit");
       }
     }
-    let dueIn = Infinity; // until the tag has waited long enough for its release
+    let dueIn = Infinity; // until the next look at the runs, or until the tag has waited long enough for its release
+    if (looked !== current) {
+      looked = current;
+      looks = 2; // now, and once more after the connector's first poll
+      looksAt = 0;
+    }
+    // The first look asks GitHub itself, so it needs no connector. The second one only counts once the connector works.
+    if (publishers.length && looks && !expired && (action === "active" || (looks === 2 && !isHeld(action)))) {
+      const now = yield* step(`runs-clock-${i}`, { returns: Schema.Number }, Effect.sync(() => Date.now()));
+      if (now >= looksAt) {
+        yield* lookAtRuns(`runs-${i}`);
+        looksAt = now + (runsUnread ? 900_000 : FIRST_LOOK);
+        if (!runsUnread) looks--;
+      }
+      if (looks) dueIn = Math.max(1000, looksAt - now);
+    }
     let overdue = false;
     if (tagWaiting && !tagTold && !expired && action === "active") {
       const now = yield* step(`tag-clock-${i}`, { returns: Schema.Number }, Effect.sync(() => Date.now()));
@@ -623,7 +678,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
       }
       overdue = now >= tagSince + TAG_GRACE;
       if (overdue) pollDue = true;
-      else dueIn = tagSince + TAG_GRACE - now;
+      else dueIn = Math.min(dueIn, tagSince + TAG_GRACE - now);
     }
     if (!tagWaiting) tagSeen = "";
     if (p.pr !== undefined || reduced) {
@@ -724,6 +779,12 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     if (!acceptsWake(wakeIn, current, spec.connector, sub.subject)) continue;
     const late = p.until && (yield* step(`late-${i}`, { returns: Schema.Boolean },
       Effect.sync(() => Date.now() >= Date.parse(p.until!))));
+    const whole = takeWake(handled, wakeIn);
+    if (late && whole.real) { // runs end in another order than their events come, so one from after the deadline hides none behind it
+      const before = whole.fresh.filter((e) => inTime(e.occurredAt, p.until));
+      succeeded.push(...succeededRunsOf(before, commit, publishers));
+      lateFailures.push(...failedRunsOf(before, commit, publishers));
+    }
     const { part: t, gap: cutoff } = segmentAtCutoff(handled, wakeIn, late ? p.until : undefined);
     // Process the confirmed prefix, but never advance past its first gap.
     if (cutoff) yield* monitorNote("cutoff-gap-" + i, cutoff);
@@ -750,7 +811,9 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
         justPlanned.set(v, e);
       }
     }
-    // Events can come more often than every hour, and the wait for the hourly look then never runs out.
+    // Runs for other commits can come often and say nothing about this one.
+    if (t.fresh.every((e) => e.type === "workflow.completed")) quiet++;
+    // Events can also come more often than every hour, and the wait for the hourly look then never runs out.
     if (byTag && unchecked) pollDue = true;
     for (const [k, e] of t.fresh.entries()) {
       const a = classify(p, e);
@@ -801,6 +864,10 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
         }
       }
     }
+    if (!found && !late && t.real && publishers.length) {
+      succeeded.push(...succeededRunsOf(t.fresh, commit, publishers));
+      for (const failed of failedRunsOf(t.fresh, commit, publishers)) yield* tellFailed(failed);
+    }
     if (found) yield* situation("working", "Recording the release");
     if (t.ack) {
       yield* acknowledge(String(i), current, p.until,
@@ -847,4 +914,4 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   return record;
 });
 
-export const awaitReleaseV35 = workflow(NAME, { version: 35, payload: Payload, onEnd }, body);
+export const awaitReleaseV38 = workflow(NAME, { version: 38, payload: Payload, onEnd }, body);
