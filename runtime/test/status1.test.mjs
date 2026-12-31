@@ -129,6 +129,107 @@ test("an outage keeps facts and binding, records one wait and restores the previ
   assert.deepEqual([...journal],before);
 });
 
+test("waitsFor is on record only while the run waits, and each word is accepted", async()=>{
+  reset();
+  const status=createStatus("PR #1"), words=["review","approval","checks","pull-request","dependency","release","qa","reply","meeting","machine","other"];
+  for (const waitsFor of words) await status("waiting","Waiting",{facts,watch,waitsFor}).run();
+  assert.deepEqual([...journal.values()].map(x=>x.waitsFor),words);
+  await status("waiting","Waiting",{facts,watch,waitsFor:"other"}).run();
+  assert.equal(used.length,words.length);
+  for (const [state,details] of [["waiting",{}],["working",{waitsFor:"review"}],["blocked",{waitsFor:"review"}],["done",{waitsFor:"review"}],["waiting",{waitsFor:"tea"}]]) {
+    await status(state,"Next",details).run();
+    assert.deepEqual(Object.keys(journal.get(used.at(-1))).sort(),["about","at",...(state==="working"?["icon"]:[]),"now","schema","state","v"]);
+  }
+});
+
+test("a retry waits for something of its own, and the phase it interrupted gets its word back", async()=>{
+  reset();
+  async function run(){
+    const status=createStatus("PR #1");
+    await status("waiting","Waiting for a review",{facts,watch,needsPerson:true,waitsFor:"review"}).run();
+    await status.hold("Waiting for quota",{waitsFor:"machine"}).run();
+    await status.hold("Waiting for the connection to recover").run();
+    await status.restore().run();
+    await status.hold("Waiting for quota",{waitsFor:"machine"}).run();
+    await status("working","Merging").run();
+    await status.hold("Waiting for quota",{waitsFor:"machine"}).run();
+    await status.restore().run();
+  }
+  await run();
+  assert.deepEqual([...journal.values()].map(x=>[x.state,x.waitsFor,x.needsPerson]),[["waiting","review",true],["waiting","machine",undefined],
+    ["waiting",undefined,undefined],["waiting","review",true],["waiting","machine",undefined],["working",undefined,undefined],["waiting","machine",undefined],["working",undefined,undefined]]);
+  const before=structuredClone([...journal]);
+  used=[];
+  await run();
+  assert.deepEqual([...journal],before);
+});
+
+test("a run whose earlier records have no waitsFor and no icon goes on without writing them again", async()=>{
+  reset();
+  await createStatus("PR #1")("waiting","Waiting for a review",{facts,watch}).run();
+  assert.ok(!("icon" in journal.get("status/1")));
+  const old=structuredClone([...journal]);
+  used=[];
+  __LOG.length=0;
+  const status=createStatus("PR #1");
+  await status("waiting","Waiting for a review",{facts,watch,waitsFor:"review"}).run();
+  await status("waiting","Waiting for checks",{facts,watch,waitsFor:"checks"}).run();
+  assert.deepEqual([...journal].slice(0,1),old);
+  assert.deepEqual(__LOG.map(x=>x.name),["status/2"]);
+  assert.equal(journal.get("status/2").waitsFor,"checks");
+});
+
+test("the record carries the icon of its word or of the state working, and a caller passes nothing for it", async()=>{
+  reset();
+  const status=createStatus("PR #1"), icons={review:"eye",approval:"thumbs-up",checks:"list-checks","pull-request":"git-pull-request-arrow",dependency:"link",release:"tag",
+    qa:"flask-conical",reply:"message-circle",meeting:"calendar",machine:"cpu",other:"hourglass"};
+  for (const waitsFor of Object.keys(icons)) await status("waiting","Waiting",{waitsFor}).run();
+  assert.deepEqual(Object.fromEntries([...journal.values()].map(x=>[x.waitsFor,x.icon])),Object.fromEntries(Object.entries(icons).map(([word,name])=>[word,{kind:"lucide",name}])));
+  await status("working","Merging").run();
+  assert.deepEqual(journal.get(used.at(-1)).icon,{kind:"lucide",name:"pickaxe"});
+  for (const [state,details] of [["waiting",{}],["waiting",{waitsFor:"constructor"}],["blocked",{waitsFor:"review"}],["done",{}]]) {
+    await status(state,"Next",details).run();
+    assert.ok(!("icon" in journal.get(used.at(-1))),state);
+  }
+});
+
+test("a workflow's own icon comes first, and one that cannot be a Lucide name is left out", async()=>{
+  reset();
+  const status=createStatus("PR #1"), icon=async(...args)=>{ await status(...args).run(); return journal.get(used.at(-1)).icon?.name; };
+  for (const name of ["rocket","chart-no-axes-column","clock-12","a-arrow-down"]) for (const state of ["working","waiting","blocked","done"]) assert.equal(await icon(state,name,{icon:name,waitsFor:"review"}),name);
+  for (const name of ["Rocket","rocket-","a b","<svg>","https://example.test/a.svg","","a".repeat(65),7,null,{kind:"lucide",name:"rocket"}]) {
+    assert.equal(await icon("waiting",String(name),{icon:name,waitsFor:"review"}),"eye");
+    assert.equal(await icon("blocked",String(name),{icon:name}),undefined);
+  }
+  const count=used.length;
+  await status("waiting","Same",{waitsFor:"other"}).run();
+  await status("waiting","Same",{waitsFor:"other",icon:"hourglass"}).run();
+  assert.equal(used.length,count+1);
+  await status("waiting","Same",{waitsFor:"other",icon:"rocket"}).run();
+  assert.equal(used.length,count+2);
+});
+
+test("a retry has its own icon, and the phase it interrupted gets its icon back, also on replay", async()=>{
+  reset();
+  async function run(){
+    const status=createStatus("PR #1");
+    await status("waiting","Waiting for a review",{waitsFor:"review",icon:"rocket"}).run();
+    await status.hold("Waiting for quota",{waitsFor:"machine"}).run();
+    await status.hold("Waiting for the connection to recover").run();
+    await status.hold("Waiting for a slot",{waitsFor:"machine",icon:"timer"}).run();
+    await status.restore().run();
+    await status("working","Merging").run();
+    await status.hold("Waiting").run();
+    await status.restore().run();
+  }
+  await run();
+  assert.deepEqual([...journal.values()].map(x=>x.icon?.name),["rocket","cpu",undefined,"timer","rocket","pickaxe",undefined,"pickaxe"]);
+  const before=structuredClone([...journal]);
+  used=[];
+  await run();
+  assert.deepEqual([...journal],before);
+});
+
 test("labels and refs cannot display raw run or subscription identifiers", async()=>{
   reset();
   const sha="dc731e0127".repeat(4);

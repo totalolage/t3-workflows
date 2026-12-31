@@ -187,6 +187,7 @@ const { workflow, tracking, wait } = safeRuntime(T3);
 const status = createStatus("PR #" + p.pr);
 const { step, agent } = tracking(status);
 yield* status("waiting", "Checks passed, waiting for a review", {
+  waitsFor: "review",
   facts: [{ label: "Checks", value: "Passed", ok: true }],
 });
 ```
@@ -196,6 +197,10 @@ Use the returned `step` for reconnecting reads and `agent` for guarded work. A r
 Each completed `status/<slug>` is a full `t3wf/status` v1 snapshot. Read the latest in journal order. It includes `about`, `now`, `at` and `state` (`working`, `waiting`, `blocked` or `done`). Reserve `blocked` for work requiring outside help. Keep identifiers, message contents, log output and hashes out of display text. A fact's `ok` is `null` when unknown or neutral. Omitted facts and watches clear previous ones.
 
 Pass `needsPerson: true` while the run waits for something that only the person it belongs to can do and no question about it is open, such as marking a draft ready. The record has the field only then. Leave it out when somebody else is awaited. A usage limit or an outage in between takes it out by itself and brings it back.
+
+Pass `waitsFor` with every `waiting` status: `review`, `approval`, `checks`, `pull-request`, `dependency`, `release`, `qa`, `reply`, `meeting`, `machine` or `other`. [`status1.ts`](runtime/lib/status1.ts) says what each word means. The record has the field only in that state. `status.hold` takes a word of its own, such as `{ waitsFor: "machine" }`, and `restore` brings the earlier one back.
+
+The record carries its `icon`, such as `{ "kind": "lucide", "name": "eye" }`, so a list needs no table of its own. `createStatus` takes it from [`status-icons1.ts`](runtime/lib/status-icons1.ts), by the `waitsFor` word or for the state `working`. Change an icon only there. When none of the words fits, pass a [Lucide](https://lucide.dev/icons) name in the details, such as `icon: "rocket"`. A name that is not spelled like one is left out. A reader needs a fallback for a missing or unknown icon.
 
 Include `watch` only after confirming the subscription channel. `monitorOnly` joins a pure watch to the subscription row. Enable `controls` only when the workflow honours pause, resume and cancel. Set `cancelStopsRun` when cancellation ends monitoring. The frontend gives native decisions, pauses, errors and terminal state priority, including when a forced stop prevents a final record. An ended run has no controls.
 

@@ -503,7 +503,8 @@ test("a start that was turned away for hours begins within about a minute once t
 });
 
 test("a start tells what it waits for, and only a busy machine and a missing network are looked at each minute", async t => {
-  const log = [], status = () => ({ hold: x => lazy(async () => { log.push(x); }), restore: () => lazy(async () => { log.push("restore"); }) });
+  const log = [], status = () => ({ hold: (x, details) => lazy(async () => { log.push(x); waitsFor.add(details?.waitsFor); }), restore: () => lazy(async () => { log.push("restore"); }) });
+  const waitsFor = new Set();
   let world;
   const at = () => world.now - T0;
   const w = await scene(t, {}, { status, before: (_, x) => { world = x; }, on: { network: () => at() < 10 * MIN || at() > 30 * MIN, load: async () => ({ ready: at() > 60 * MIN }) } });
@@ -516,6 +517,7 @@ test("a start tells what it waits for, and only a busy machine and a missing net
   log.length = 0;
   const low = await scene(t, {}, { status, ...loaded(5 * MIN), quota: { codex: now => (now > T0 + 3 * MIN && now < T0 + 2 * HOUR ? 3 : 90) } });
   assert.deepEqual([[...new Set(log)], low.sleeps.length > 0, low.result.outcome], [["Waiting because the machine is busy", "Waiting for the model's quota", "restore"], true, "done"]);
+  assert.deepEqual([...waitsFor], ["machine"]);
 });
 
 test("the wait for room ends at the deadline, and soon after its run was cancelled", async t => {

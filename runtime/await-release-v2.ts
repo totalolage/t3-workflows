@@ -258,7 +258,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
     const about = { workflow: NAME, runId: run.id, thread: p.then?.ownerThread };
     const channel = `pr-${run.id}`;
     const situation = (state: "waiting" | "working" | "blocked" | "done", now: string) => status(state, now, {
-      watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: "github-pr" } });
+      waitsFor: "pull-request", watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: "github-pr" } });
     const end = (slug: string, headline: string, detail: string, now: string, reason: string) => Effect.gen(function* () {
       yield* reportEnd(slug, detail, headline);
       yield* situation("done", now);
@@ -312,6 +312,7 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   const handled = new Map<string, number>();
   const planned = new Map<string, boolean>(); // jira without sha: version a fixVersions change named -> a real event named it
   const situation = (state: "waiting" | "working" | "blocked" | "done", now: string, facts?: StatusFact[]) => status(state, now, {
+    waitsFor: "release",
     facts: facts ?? (planned.size ? [{ label: "Planned version", value: plain([...planned.keys()].join(", ")), ok: null }] : []),
     // An ended run stays joined to its subscription but no longer honours the controls.
     watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: spec.connector },
@@ -744,4 +745,4 @@ const body = Effect.fn(function* (input: Payload, run: { id: string }) {
   return record;
 });
 
-export const awaitReleaseV31 = workflow(NAME, { version: 31, payload: Payload, onEnd }, body);
+export const awaitReleaseV33 = workflow(NAME, { version: 33, payload: Payload, onEnd }, body);

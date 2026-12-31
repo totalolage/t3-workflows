@@ -336,7 +336,7 @@ const readTail = (path: string, bytes: number) => {
 export const validateAtSha = workflow(
   NAME,
   {
-    version: 48,
+    version: 50,
     payload: ValidateAtShaPayload,
     returns: ValidateAtShaResult,
     // Only a cancel stops a running check: kill its supervisor and drain its process group. Elapsed time never does.
@@ -403,7 +403,7 @@ export const validateAtSha = workflow(
 
     // The label may be a command or contain a private path. Keep it in the detailed report.
     const status = createStatus("Validation");
-    yield* status("waiting", "Waiting for a validation slot");
+    yield* status("waiting", "Waiting for a validation slot", { waitsFor: "machine" });
     const ran = yield* within(
       POOL,
       { limit: 1 },

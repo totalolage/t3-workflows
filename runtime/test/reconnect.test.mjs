@@ -335,7 +335,7 @@ test("busy records are no lost connection, are read again soon and fail as what 
   assert.deepEqual([busy, wrapped, Error("lookup", { cause: busy })].map(failedRead), ["busy", "busy", "busy"]);
 
   const second = 1000, held = [];
-  const status = { hold: text => Effect.sync(() => held.push(text)), restore: () => Effect.sync(() => held.push("restored")) };
+  const status = { hold: (text, details) => Effect.sync(() => { assert.deepEqual(details, { waitsFor: "machine" }); held.push(text); }), restore: () => Effect.sync(() => held.push("restored")) };
   for (const optional of [false, true]) {
     clock(); held.length = 0;
     const step = reconnectingSteps(T3, status), run = optional ? step.try : step;

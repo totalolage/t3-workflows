@@ -35,7 +35,7 @@ import { safeRuntime } from "./lib/runtime-v1.ts";
 //
 import { note as workflowNote, noteText } from "./lib/report1.ts";
 import { closeNotes, NoteRef } from "./lib/report-end1.ts";
-import { createStatus } from "./lib/status1.ts";
+import { createStatus, type WaitsFor } from "./lib/status1.ts";
 import { ack, cancelOwn, Wake } from "./lib/exangelos.ts";
 import { Sub2, retireLegacy, Retired, releaseLease, Admission } from "./lib/v2g-xng.ts";
 import { claimLeaseStrict } from "./lib/lease-strict.ts";
@@ -99,7 +99,7 @@ const routes = (id: string) => Effect.gen(function* () {
 // Older parents reference this name. Keep the name closed to new requests while
 // their original, version-pinned handlers drain on online installations.
 export const conversationTopicQuestion = workflow("conversation-topic-question", {
-  version: 37, payload: Schema.Struct({}),
+  version: 39, payload: Schema.Struct({}),
 }, Effect.fn(function* () {
   const status = createStatus("Conversation watch");
   yield* status("done", "Incoming messages no longer create reminders");
@@ -169,7 +169,8 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   }
 
   // Only now does the subscription wake this run's channel.
-  const situation = (state: "waiting" | "working" | "blocked" | "done", now: string) => status(state, now, {
+  const situation = (state: "waiting" | "working" | "blocked" | "done", now: string, waitsFor?: WaitsFor) => status(state, now, {
+    waitsFor,
     // An ended run stays joined to its subscription but no longer honours the controls.
     watch: { channel, controls: state !== "done", monitorOnly: true, cancelStopsRun: true, connector: p.connector },
   });
@@ -267,7 +268,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       }));
       if (delay < 0) return "closed";
       if (delay > 0) {
-        yield* situation("waiting", "Holding matched messages until working hours");
+        yield* situation("waiting", "Holding matched messages until working hours", "other");
         yield* sleep(`delivery-window-${key}`, Duration.millis(delay));
         yield* situation("working", "Delivering matched messages");
       }
@@ -467,7 +468,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
 
     // Batch until the window opens; wakes keep buffering on the channel meanwhile, and are taken in before summarising.
     if (batch.length && clock.openInMs > 0) {
-      yield* situation("waiting", "Holding new messages until working hours");
+      yield* situation("waiting", "Holding new messages until working hours", "other");
       yield* sleep(`window-${i}`, Duration.millis(left === null ? clock.openInMs : Math.min(clock.openInMs, left)));
       yield* drain(`late-${i}`, null, "1 second");
       continue;
@@ -530,7 +531,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       stalls = isStalled(action) ? stalls + 1 : 0;
       // The first blocked check is only a status. It was tried again 15 minutes later: only a person can resume it now.
       if (stalls === 2 && !resumeAsked) resumeAsked = yield* statusNote(`resume-needed-${i}`, noteText(`Resume the watch: ${aboutOf(p)}`, link, "", `Exangelos subscription ${current} is paused or expired and could not be resumed (${action.slice(8)}). New messages are not seen until you resume it in Exangelos.`), true);
-      yield* (isStalled(action) ? situation("blocked", "Conversation watch needs to be resumed") : situation("waiting", "Waiting for new messages"));
+      yield* (isStalled(action) ? situation("blocked", "Conversation watch needs to be resumed") : situation("waiting", "Waiting for new messages", "reply"));
       const hold = isStalled(action) ? 900_000 : 3_600_000;
       const woke = yield* wait(`wake-${i}`, { channel, returns: Wake, timeout: Duration.millis(Math.min(left ?? hold, hold)) });
       if (Option.isNone(woke)) {
@@ -565,7 +566,7 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
       return yield* finish(reason);
     }
     yield* situation("waiting", failed ? "Waiting to recheck the conversation watch"
-      : outage || action === "retrying" ? `Waiting for ${service(p.connector)} access to recover` : "Waiting for new messages");
+      : outage || action === "retrying" ? `Waiting for ${service(p.connector)} access to recover` : "Waiting for new messages", failed || outage || action === "retrying" ? "other" : "reply");
     const interval = failed ? retryDelay(failures) : action === "retrying" ? 15 * 60_000 : 3_600_000;
     const timeout = Duration.millis(Math.min(left ?? interval, interval));
     const woke = yield* wait(`wake-${i}`, { channel, returns: Wake, timeout });
@@ -583,6 +584,6 @@ const body = Effect.fn(function* (p: Payload, run: { id: string }) {
   return yield* finish("wake limit");
 });
 
-export const conversationWatchV50 = workflow(NAME, {
-  version: 50, payload: Payload, onEnd,
+export const conversationWatchV52 = workflow(NAME, {
+  version: 52, payload: Payload, onEnd,
 }, body);

@@ -24,6 +24,7 @@
         "$TURBO_ROOT$/runtime/lib/report-file-v1.ts",
         "$TURBO_ROOT$/runtime/lib/report1.ts",
         "$TURBO_ROOT$/runtime/lib/runtime-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/status-icons1.ts",
         "$TURBO_ROOT$/runtime/lib/status1.ts",
         "$TURBO_ROOT$/runtime/lib/v2g-release.ts",
         "$TURBO_ROOT$/runtime/lib/v2g-xng.ts",

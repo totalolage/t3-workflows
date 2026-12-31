@@ -310,7 +310,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         if (waiting && status && (instead || gate.kind === "late")) yield* status.restore();
         if (gate.kind === "late") return failed("The time for this step passed before it could start.", { expired: true });
         if (instead) return yield* other(held || n > 1);
-        if (status) yield* status.hold(gate.kind === "off" ? "Waiting because new agents are switched off" : gate.kind === "low" ? "Waiting for the model's quota" : SOON[gate.kind] ?? "Waiting until an agent can start");
+        if (status) yield* status.hold(gate.kind === "off" ? "Waiting because new agents are switched off" : gate.kind === "low" ? "Waiting for the model's quota" : SOON[gate.kind] ?? "Waiting until an agent can start", { waitsFor: "machine" });
         held = waiting = true;
         checked = false;
         if (SOON[gate.kind]) { soon = gate.kind === "behind" ? "busy" : gate.kind; continue; }
@@ -346,7 +346,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
           break;
         }
         if (expired) break;
-        if (status) yield* status.hold("Waiting for the agent's last turn to end");
+        if (status) yield* status.hold("Waiting for the agent's last turn to end", { waitsFor: "machine" });
         paused = true;
         yield* host.sleep(`limits/look/${i}/${step}`, pause(i, at));
       }
@@ -371,7 +371,7 @@ export function limitedAgent(host: typeof T3, run: { id: string }, status?: Stat
         const wait = seen.reset === null ? NO_RESET : Math.max(seen.reset - now + 1000, limits ? retryDelay(limits) : 1000);
         limits++;
         if (late(now + wait)) return failed("The usage limit ends after the time for this step.", { expired: true, thread: { threadId: receipt.thread } });
-        if (status) yield* status.hold("Waiting until the usage limit resets");
+        if (status) yield* status.hold("Waiting until the usage limit resets", { waitsFor: "machine" });
         since = (now + wait) / 1000;
         yield* host.sleep(`limits/reset/${step}`, Duration.millis(wait));
         if (status) yield* status.restore();

@@ -781,3 +781,10 @@ test("6b: tags that stay unreadable for a day wake the owner once, and the timer
   const invoked = await go({ ...BARE, invoked: true }, { setup: crowded(), gh: github() });
   assert.deepEqual([invoked.wakes, invoked.inbox, invoked.r.stopped.kind], [[], [], "stop"]);
 });
+
+test("the status says that the watch waits for the pull request, and then for the release", async () => {
+  const x = await go({ ...PR, until: until(30) }, { gh: github({ pull: t => t < 5 * H ? { state: "OPEN" } : merged }) });
+  const seen = x.r.log.filter(l => l.value?.schema === "t3wf/status").map(l => [l.value.state, l.value.waitsFor]);
+  assert.deepEqual([...new Set(seen.filter(([state]) => state === "waiting").map(([, waitsFor]) => waitsFor))], ["pull-request", "release"]);
+  assert.ok(seen.every(([state, waitsFor]) => (state === "waiting") === !!waitsFor));
+});
