@@ -1,0 +1,7 @@
+{
+  "name": "dotfiles-installer",
+  "private": true,
+  "scripts": {
+    "test": "node ../../.test/reads/run.mjs 'cd runtime && HOME=$REAL_HOME python3.15 -B test/dotfiles-repair.py'"
+  }
+}

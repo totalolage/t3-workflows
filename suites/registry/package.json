@@ -1,0 +1,7 @@
+{
+  "name": "registry",
+  "private": true,
+  "scripts": {
+    "test": "node ../../.test/reads/run.mjs 'node --test test_registry.mjs'"
+  }
+}

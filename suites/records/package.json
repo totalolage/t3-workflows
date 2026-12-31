@@ -1,0 +1,7 @@
+{
+  "name": "records",
+  "private": true,
+  "scripts": {
+    "test": "node ../../.test/reads/run.mjs 'cd runtime && node --test --test-reporter=spec test/records.test.mjs'"
+  }
+}

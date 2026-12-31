@@ -419,6 +419,11 @@ class Install(unittest.TestCase):
         for name in pkg.TEST_OUTPUT:
             (self.package / name).mkdir()
         (self.package / "node_modules/turbo").symlink_to(self.temp)
+        suite = self.package / "suites/example"
+        (suite / ".turbo").mkdir(parents=True)
+        (suite / ".turbo/turbo-test.log").write_text("passed")
+        (suite / "node_modules").mkdir()
+        (suite / "node_modules/tool").symlink_to(self.temp)
 
     def test_test_output_is_refused_inside_the_library(self):
         (self.runtime / "node_modules").mkdir()
@@ -444,6 +449,11 @@ class Install(unittest.TestCase):
         self.assertEqual(pkg.select(self.package, overlay)[0], files)
         self.leave_test_output()
         self.assertEqual(pkg.select(self.package, overlay)[0], files)
+        changed = self.package / "suites/example/package.json"
+        changed.write_text("unreviewed")
+        with self.assertRaisesRegex(ValueError, "Pinned package"):
+            pkg.select(self.package, overlay)
+        changed.unlink()
         (self.package / "unexpected.txt").write_text("unreviewed")
         with self.assertRaisesRegex(ValueError, "Pinned package"):
             pkg.select(self.package, overlay)

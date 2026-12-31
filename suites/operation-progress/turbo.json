@@ -1,0 +1,16 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/lib/boot-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-progress-v2.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-rules-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-rules.json",
+        "$TURBO_ROOT$/runtime/test/operation-progress.test.mjs"
+      ]
+    }
+  }
+}

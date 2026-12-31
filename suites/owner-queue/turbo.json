@@ -1,0 +1,17 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/conversation-watch-support/delivery.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-support/owner-queue.ts",
+        "$TURBO_ROOT$/runtime/lib/hours.ts",
+        "$TURBO_ROOT$/runtime/lib/owner-wake-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/worker-v1.ts",
+        "$TURBO_ROOT$/runtime/test/owner-queue.test.mjs"
+      ]
+    }
+  }
+}

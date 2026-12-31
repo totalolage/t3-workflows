@@ -52,6 +52,8 @@ def source_files(tree, checkout=False, package=False):
                 continue
             if package and folder == tree and file.name in TEST_OUTPUT:
                 continue
+            if package and folder.parent == tree / "suites" and file.name in {".turbo", "node_modules"}:
+                continue
             relative = file.relative_to(tree).as_posix()
             lower = relative.casefold()
             require(lower not in seen and file.name.lower() not in (".git", ".private", "__pycache__"),

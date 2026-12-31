@@ -1,0 +1,7 @@
+{
+  "name": "assembly",
+  "private": true,
+  "scripts": {
+    "test": "node ../../.test/reads/run.mjs 'python3.15 -B setup.py'"
+  }
+}

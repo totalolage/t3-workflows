@@ -1,0 +1,7 @@
+{
+  "name": "next-versions",
+  "private": true,
+  "scripts": {
+    "test": "node ../../.test/reads/run.mjs 'python3.15 -B -m unittest test_next_versions'"
+  }
+}

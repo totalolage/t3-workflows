@@ -1,0 +1,15 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/**"
+      ],
+      "env": [
+        "T3WF_DOTFILES"
+      ]
+    }
+  }
+}

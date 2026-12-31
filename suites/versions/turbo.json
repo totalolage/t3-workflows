@@ -1,0 +1,14 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/test_versions",
+        "$TURBO_ROOT$/test_versions.py",
+        "$TURBO_ROOT$/versions.py"
+      ]
+    }
+  }
+}

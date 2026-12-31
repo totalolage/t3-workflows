@@ -1,0 +1,13 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/lib/machine-load.ts",
+        "$TURBO_ROOT$/runtime/test/machine-load.test.mjs"
+      ]
+    }
+  }
+}
