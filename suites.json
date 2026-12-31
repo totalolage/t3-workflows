@@ -1,0 +1,121 @@
+{
+  "tree": "runtime",
+  "extraInputs": {
+    "worker-control": [
+      "runtime/**"
+    ],
+    "linux-host": [
+      "runtime/**"
+    ],
+    "registration": [
+      "runtime/**"
+    ],
+    "runtime-policy": [
+      "runtime/**"
+    ],
+    "report1": [
+      "runtime/**"
+    ],
+    "validate-at-sha": [
+      "runtime/**"
+    ],
+    "operation-progress": [
+      "runtime/lib/operation-rules.json"
+    ],
+    "operation-watch": [
+      "runtime/lib/operation-rules.json"
+    ]
+  },
+  "suites": {
+    "tasks": {
+      "command": "node --test test_tasks.mjs",
+      "inputs": [
+        "**"
+      ]
+    },
+    "registry": {
+      "command": "node --test test_registry.mjs",
+      "inputs": [
+        "*.mjs",
+        "*.json"
+      ]
+    },
+    "linux": {
+      "command": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_linux",
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "hosts.json",
+        "sources.json",
+        "test_linux"
+      ]
+    },
+    "online": {
+      "command": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_online",
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "hosts.json",
+        "sources.json",
+        "test_online"
+      ]
+    },
+    "setup": {
+      "command": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_setup",
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "hosts.json",
+        "sources.json",
+        "test_setup"
+      ]
+    },
+    "versions": {
+      "command": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_versions",
+      "inputs": [
+        "versions.py",
+        "test_versions"
+      ]
+    },
+    "next-versions": {
+      "command": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_next_versions",
+      "inputs": [
+        "runtime/audit/*.mjs",
+        "*.py",
+        "hosts.json",
+        "test_next_versions"
+      ]
+    },
+    "prepare-host": {
+      "command": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_prepare_host",
+      "inputs": [
+        "runtime/support/worker/stock.py",
+        "*.py",
+        "hosts.json",
+        "test_prepare_host",
+        "check"
+      ]
+    },
+    "assembly": {
+      "command": "\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B setup.py",
+      "inputs": [
+        "runtime/**",
+        "*.py",
+        "*.mjs",
+        "sources.json"
+      ]
+    },
+    "dotfiles-installer": {
+      "command": "cd runtime && HOME=${REAL_HOME:-$HOME} \"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B test/dotfiles-repair.py",
+      "inputs": [
+        "runtime/**"
+      ],
+      "env": [
+        "T3WF_DOTFILES"
+      ]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/*.mjs",
+        "$TURBO_ROOT$/*.py",
+        "$TURBO_ROOT$/hosts.json",
+        "$TURBO_ROOT$/runtime/**",
+        "$TURBO_ROOT$/sources.json",
+        "$TURBO_ROOT$/test_online"
+      ]
+    }
+  }
+}

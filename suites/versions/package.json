@@ -1,0 +1,7 @@
+{
+  "name": "versions",
+  "private": true,
+  "scripts": {
+    "test": "node ../../.test/reads/run.mjs '\"${T3WF_PYTHON:-$(command -v python3.15 || command -v python3)}\" -B -m unittest test_versions'"
+  }
+}

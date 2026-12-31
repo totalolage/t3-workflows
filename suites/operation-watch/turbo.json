@@ -1,0 +1,30 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/conversation-watch-support/delivery.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-support/owner-queue.ts",
+        "$TURBO_ROOT$/runtime/lib/boot-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/host-notice-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/hours.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-progress-v2.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-rules-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-rules.json",
+        "$TURBO_ROOT$/runtime/lib/operation-watch-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/owner-wake-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/reconnect-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/runtime-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/status1.ts",
+        "$TURBO_ROOT$/runtime/lib/worker-v1.ts",
+        "$TURBO_ROOT$/runtime/operation-watch.ts",
+        "$TURBO_ROOT$/runtime/test/operation-watch.test.mjs",
+        "$TURBO_ROOT$/runtime/test/support/mock.mjs",
+        "$TURBO_ROOT$/runtime/test/support/notes.mjs",
+        "$TURBO_ROOT$/runtime/test/support/status.mjs"
+      ]
+    }
+  }
+}

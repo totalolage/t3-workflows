@@ -1,0 +1,17 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/lib/hours.ts",
+        "$TURBO_ROOT$/runtime/lib/thread-activity-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/worker-v1.ts",
+        "$TURBO_ROOT$/runtime/test/records.test.mjs",
+        "$TURBO_ROOT$/runtime/test/support/mock.mjs",
+        "$TURBO_ROOT$/runtime/test/support/notes.mjs"
+      ]
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/lib/exangelos.ts",
+        "$TURBO_ROOT$/runtime/lib/hours.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-exec-v2.ts",
+        "$TURBO_ROOT$/runtime/lib/v2h-pure.ts",
+        "$TURBO_ROOT$/runtime/test/pure.test.ts"
+      ]
+    }
+  }
+}

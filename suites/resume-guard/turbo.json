@@ -1,0 +1,19 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/lib/exangelos.ts",
+        "$TURBO_ROOT$/runtime/lib/hours.ts",
+        "$TURBO_ROOT$/runtime/lib/ml2-ctl.ts",
+        "$TURBO_ROOT$/runtime/lib/ml2-pure.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-exec-v2.ts",
+        "$TURBO_ROOT$/runtime/test/resume-guard.test.mjs",
+        "$TURBO_ROOT$/runtime/test/support/mock.mjs",
+        "$TURBO_ROOT$/runtime/test/support/notes.mjs"
+      ]
+    }
+  }
+}

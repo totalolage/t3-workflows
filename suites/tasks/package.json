@@ -1,0 +1,7 @@
+{
+  "name": "tasks",
+  "private": true,
+  "scripts": {
+    "test": "node ../../.test/reads/run.mjs 'node --test test_tasks.mjs'"
+  }
+}

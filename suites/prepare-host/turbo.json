@@ -1,0 +1,16 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/*.py",
+        "$TURBO_ROOT$/check",
+        "$TURBO_ROOT$/hosts.json",
+        "$TURBO_ROOT$/runtime/support/worker/stock.py",
+        "$TURBO_ROOT$/test_prepare_host"
+      ]
+    }
+  }
+}

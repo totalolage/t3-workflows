@@ -1,0 +1,13 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/support/worker/quota-events.ts",
+        "$TURBO_ROOT$/runtime/test/quota-v1.test.mjs"
+      ]
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_ROOT$/runtime/await-release-v2.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-support/context.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-support/delivery.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-support/earlier.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-support/events.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-support/owner-queue.ts",
+        "$TURBO_ROOT$/runtime/conversation-watch-v2.ts",
+        "$TURBO_ROOT$/runtime/lib/agent-limits-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/cw4-xng.ts",
+        "$TURBO_ROOT$/runtime/lib/drone1.ts",
+        "$TURBO_ROOT$/runtime/lib/exangelos.ts",
+        "$TURBO_ROOT$/runtime/lib/hours.ts",
+        "$TURBO_ROOT$/runtime/lib/lease-strict.ts",
+        "$TURBO_ROOT$/runtime/lib/machine-load.ts",
+        "$TURBO_ROOT$/runtime/lib/ml2-ctl.ts",
+        "$TURBO_ROOT$/runtime/lib/ml2-pure.ts",
+        "$TURBO_ROOT$/runtime/lib/ml2-xng.ts",
+        "$TURBO_ROOT$/runtime/lib/network-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/operation-exec-v2.ts",
+        "$TURBO_ROOT$/runtime/lib/owner-wake-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/pending-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/pr-merge-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/reconnect-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/release-tags-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/report-end1.ts",
+        "$TURBO_ROOT$/runtime/lib/report-file-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/report1.ts",
+        "$TURBO_ROOT$/runtime/lib/runtime-v1.ts",
+        "$TURBO_ROOT$/runtime/lib/status1.ts",
+        "$TURBO_ROOT$/runtime/lib/v2g-release.ts",
+        "$TURBO_ROOT$/runtime/lib/v2g-xng.ts",
+        "$TURBO_ROOT$/runtime/lib/v2h-pure.ts",
+        "$TURBO_ROOT$/runtime/lib/work-alone.ts",
+        "$TURBO_ROOT$/runtime/lib/worker-v1.ts",
+        "$TURBO_ROOT$/runtime/support/worker/quota-events.ts",
+        "$TURBO_ROOT$/runtime/support/worker/switch.ts",
+        "$TURBO_ROOT$/runtime/test/flows.test.mjs",
+        "$TURBO_ROOT$/runtime/test/support/mock.mjs",
+        "$TURBO_ROOT$/runtime/test/support/notes.mjs",
+        "$TURBO_ROOT$/runtime/test/support/status.mjs"
+      ]
+    }
+  }
+}
